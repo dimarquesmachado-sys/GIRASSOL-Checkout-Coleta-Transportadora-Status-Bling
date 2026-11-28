@@ -203,7 +203,7 @@ function renderProblemaList(){
 
 // ═══ ENCERRAR PARCIAL ═══
 function showEncerrar(){
-  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1;});
+  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1&&!pedidoCancelado(p);});
   document.getElementById('encerrarBtn').classList.remove('show');
   document.getElementById('motivoArea').classList.add('show');
   document.getElementById('motivoText').value='';
@@ -227,7 +227,7 @@ function confirmarEncerrarParcial(){
   document.getElementById('encerrarBtn').classList.remove('show');
   // Coloca o motivo já preenchido no campo de obs do lote
   document.getElementById('confirmArea').classList.add('show');
-  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1;});
+  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1&&!pedidoCancelado(p);});
   document.getElementById('confirmText').innerHTML=
     '<b style="color:var(--am)">⚠ Encerramento parcial</b><br>'+
     '<span style="color:var(--gr)">'+colSession.length+' bipados</span> · '+
@@ -257,8 +257,22 @@ function voltarDoEncerrar(){
 // ═══ FINALIZAR ═══
 function finalizeColeta(){
   if(!activeMkt||colSession.length===0) return;
+  // 28/11 — TRAVA: lote com pedido CANCELADO no Bling não fecha. Fechar marcaria o
+  // pacote como entregue e mandaria o pedido pra "Despachado" (tirando do cancelamento).
+  // O estoquista tira o pacote do carro, toca no botão e fecha o lote com os demais.
+  var cancLote=canceladosNoLote();
+  if(cancLote.length>0){
+    openModal('<div style="padding:20px">'+
+      '<div style="font-size:17px;font-weight:800;color:var(--rd);margin-bottom:10px">🚫 '+cancLote.length+' pedido(s) CANCELADO(S) neste lote</div>'+
+      '<div style="font-size:13px;color:var(--th);margin-bottom:12px">Foram cancelados no Bling. <b>NÃO ENTREGAR</b> — tire do carro:</div>'+
+      cancLote.map(function(p){return '<div style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--rd);padding:6px 0;border-bottom:1px solid var(--b1)">• '+numLimpo(p.numero)+(p.nf?' · NF '+numLimpo(p.nf):'')+'</div>';}).join('')+
+      '<button onclick="closeTopModal();tirarCanceladosDoLote();" style="width:100%;padding:14px;background:var(--rd);color:#fff;border:none;border-radius:8px;margin-top:16px;font-weight:800;font-size:14px;cursor:pointer">Tirei do carro — tirar do lote</button>'+
+      '<button onclick="closeTopModal();" style="width:100%;padding:12px;background:var(--b2);color:var(--tm);border:none;border-radius:8px;margin-top:8px;cursor:pointer">Voltar</button>'+
+      '</div>');
+    toast(cancLote.length+' pedido(s) CANCELADO(S) no lote!','err'); beepError(); return;
+  }
   var pend=getPkgsAtivos().filter(function(p){
-    return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1&&problemaPkgs.indexOf(p.etiqueta)===-1;
+    return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1&&problemaPkgs.indexOf(p.etiqueta)===-1&&!pedidoCancelado(p);
   });
   // Só bloqueia se NÃO for encerramento parcial (com motivo já informado)
   if(pend.length>0&&!encerrandoParcial){
@@ -350,7 +364,8 @@ function despacharNoServidor(blingIds){
   .then(function(d){ console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)'); })
   .catch(function(e){
     console.warn('⚠ /despachar indisponível ('+e.message+') — usando fallback local');
-    blingIds.forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id);},idx*1200); });
+    // plano B local: pedido cancelado no Bling nunca é movido pra Despachado
+    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id);},idx*1200); });
   });
 }
 

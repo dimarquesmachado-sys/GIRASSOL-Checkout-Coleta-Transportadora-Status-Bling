@@ -253,6 +253,8 @@ function renderPkgList(){
     var sc=colSession.indexOf(p.etiqueta)!==-1;
     var col=p.status==='coletado';
     var ativo=sc||col;
+    // 28/11: pedido cancelado no Bling (e ainda não coletado) aparece marcado
+    var canc=!col&&pedidoCancelado(p);
     // Busca foto do scan desta etiqueta
     var scanItem=null;
     for(var i=0;i<scans.length;i++){
@@ -268,7 +270,7 @@ function renderPkgList(){
         fotoHtml='<div class="pkg-photo-placeholder" title="Sem foto">📷</div>';
       }
     }
-    return '<div class="pkg-row '+(ativo?'scanned':'')+'" data-etiqueta="'+p.etiqueta+'">'+
+    return '<div class="pkg-row '+(ativo?'scanned':'')+'" data-etiqueta="'+p.etiqueta+'"'+(canc?' style="border-color:var(--rd)"':'')+'>'+
       fotoHtml+
       '<div style="flex:1;min-width:0">'+
       // Linha 1: número do pedido Bling (principal). No card FLEX (que mistura vários
@@ -283,7 +285,8 @@ function renderPkgList(){
       '</div>'+
       '<div class="pkg-dest">'+p.destinatario+'</div>'+
       '</div>'+
-      '<span class="pkg-badge '+(ativo?'b-scan':'b-pend')+'">'+(ativo?'✓':'—')+'</span>'+
+      (canc?'<span class="pkg-badge" style="background:var(--rd2);color:var(--rd);border:1px solid var(--rd);font-weight:800">🚫 CANCELADO</span>':
+            '<span class="pkg-badge '+(ativo?'b-scan':'b-pend')+'">'+(ativo?'✓':'—')+'</span>')+
       (sc?'<button class="unscan-btn" data-et="'+p.etiqueta+'" onclick="cancelarScan(this.dataset.et)" title="Cancelar bipagem">✕</button>':'')+
       '</div>';
   }).join('');
@@ -292,7 +295,7 @@ function renderPkgList(){
 
 function renderProgress(){
   if(!activeMkt){document.getElementById('progArea').style.display='none';return;}
-  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1;});
+  var pend=getPkgsAtivos().filter(function(p){return p.status==='pendente'&&colSession.indexOf(p.etiqueta)===-1&&!pedidoCancelado(p);});
   var total=pend.length+colSession.length;
   if(total===0) return;
   var pct=Math.round(colSession.length/total*100);
