@@ -602,7 +602,11 @@ app.get('/health', (req, res) => {
     scans: sharedScans.length,
     despacho_pendente: despachoFila.length,
     bling_em_pausa: blingPausado() ? blingSegundosRestantes() + 's' : false,
-    porteiro_ritmo: RITMO_ATIVO ? RITMO_URL : 'desligado (sem BLING_RITMO_URL/KEY)'
+    porteiro_ritmo: RITMO_ATIVO ? RITMO_URL : 'desligado (sem BLING_RITMO_URL/KEY)',
+    // 28/11: a lista de pedidos cancelados no Bling que o app usa pra travar a bipagem
+    pedidos_cancelados: cancelados.ids.length,
+    cancelados_lidos_em: cancelados.em ? new Date(cancelados.em).toISOString() : null,
+    cancelados_erro: cancelados.erro
   });
 });
 
@@ -1482,9 +1486,17 @@ app.get('/sync/data', requireAuth, (req, res) => {
   // JANELA LEVE por padrão (13/08). Antes devolvia TUDO — 6.656 pacotes e 10.230
   // bipes — a cada 30s, por aparelho. O histórico completo só vai quando a tela de
   // Histórico pede (?full=1), uma vez, em vez de em todo ciclo de sincronização.
+  // 28/11: junto, os pedidos que estão CANCELADOS no Bling (o app trava a bipagem e o
+  // fechamento do lote). A renovação roda em segundo plano; a resposta não espera.
+  renovarCanceladosSePreciso();
+  // Só os que ESTÃO na expedição vão pro aparelho (a lista do Bling cobre 37 dias de vendas; o que nunca entrou aqui
+  // não tem o que travar). Comparação exata pelo id do pedido no Bling.
+  const naExpedicao = new Set();
+  sharedPackages.forEach(p => { if (p && p.blingId != null) naExpedicao.add(String(p.blingId)); });
+  const canc = { cancelados: cancelados.ids.filter(id => naExpedicao.has(id)), canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
   if (req.query.full === '1') {
-    return res.json({ packages: sharedPackages, scans: sharedScans, activeUsers: active,
-      removidos: Object.keys(pacotesRemovidos), completo: true });
+    return res.json(Object.assign({ packages: sharedPackages, scans: sharedScans, activeUsers: active,
+      removidos: Object.keys(pacotesRemovidos), completo: true }, canc));
   }
   const lim = new Date(Date.now() - SYNC_JANELA_DIAS * 86400000)
                 .toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
@@ -1494,7 +1506,9 @@ app.get('/sync/data', requireAuth, (req, res) => {
     scans: sharedScans.filter(recente),
     activeUsers: active,
     removidos: Object.keys(pacotesRemovidos),
-    completo: false
+    completo: false,
+    cancelados: canc.cancelados,
+    canceladosEm: canc.canceladosEm
   });
 });
 
@@ -1704,6 +1718,112 @@ if (despachoFila.length) {
   setTimeout(processarFilaDespacho, 5000);
 }
 setInterval(processarFilaDespacho, 5 * 60 * 1000);
+
+// ── PEDIDOS CANCELADOS NO BLING (28/11) ──────────────────────────────────────
+// O dono: "se a NF for cancelada, pedido de venda tiver cancelado, status no bling
+// cancelado, tinha q bloquear ou avisar na tela de expedição, antes de deixar fechar
+// o lote, a entrega pro motorista."
+// O pedido entra aqui em VERIFICADO e fica na lista do aparelho; se o marketplace
+// cancela depois, o Bling muda a situação — mas o pacote continuava bipável.
+// Esta lista é o que o app usa pra travar: os IDs dos pedidos que estão HOJE numa
+// situação de cancelamento no Bling (vendas dos últimos 37 dias: os 30 que o app importa + folga).
+// A regra é do PEDIDO: pedido ativo com nota nova (o conserto de endereço, em que
+// a nota antiga é cancelada e sai outra) NÃO entra — ele não está cancelado.
+//
+// Custo no Bling: 1 leitura por situação de cancelamento, no máximo a cada 5 min,
+// e SÓ enquanto algum aparelho está sincronizando (ninguém usando = zero chamadas).
+// Falha, pausa por 429 ou lista incompleta NÃO limpam o que já se sabia: a lista
+// anterior continua valendo até uma leitura completa substituí-la.
+const CANCELADOS_RENOVA_MS = 5 * 60 * 1000;
+// Codex #36: a janela é pela DATA DA VENDA, e o app importa pra expedição vendas de até 30 dias atrás (o pacote entra
+// com a data de HOJE). Uma venda de 10 dias atrás, verificada hoje e cancelada depois, tem que aparecer — por isso
+// 30 dias + uma semana de folga, e não a janela de 7 dias do sync.
+const CANCELADOS_JANELA_DIAS = 37;
+const CANCELADOS_PAGINAS_MAX = 10; // 37 dias de vendas: folga pra não cair em "lista incompleta"
+let sitCancel = { ids: [], em: 0 };                       // situações de cancelamento (descobertas pelo nome; 12 h)
+let cancelados = { ids: [], em: 0, tentou: 0, erro: null };  // em = última leitura COMPLETA
+let canceladosRodando = false;
+
+async function descobrirSitCancel() {
+  if (sitCancel.ids.length && (Date.now() - sitCancel.em) < 12 * 3600 * 1000) return sitCancel.ids;
+  // contorno por env, se um dia a descoberta pelo nome falhar: BLING_SIT_CANCELADO=12,34
+  const fixo = String(process.env.BLING_SIT_CANCELADO || '').split(',').map(x => Number(x.trim())).filter(n => Number.isInteger(n) && n > 0);
+  try {
+    const rm = await blingFetch(BLING_BASE + '/situacoes/modulos');
+    const mods = (rm.ok && (await rm.json()).data) || [];
+    const modVenda = mods.find(m => /venda/i.test(String((m && (m.nome || m.descricao)) || '')));
+    if (modVenda && modVenda.id) {
+      const rs = await blingFetch(BLING_BASE + '/situacoes/modulos/' + modVenda.id);
+      const sits = (rs.ok && (await rs.json()).data) || [];
+      const ids = sits.filter(x => /cancel/i.test(String((x && (x.nome || x.descricao)) || ''))).map(x => Number(x.id)).filter(n => Number.isInteger(n) && n > 0);
+      if (ids.length) { sitCancel = { ids, em: Date.now() }; console.log('🚫 Situações de cancelamento no Bling: ' + ids.join(', ')); return ids; }
+    }
+  } catch (e) { /* cai no contorno abaixo, se houver */ }
+  if (fixo.length) { sitCancel = { ids: fixo, em: Date.now() }; return fixo; }
+  return [];
+}
+
+async function atualizarCancelados() {
+  if (canceladosRodando) return;
+  canceladosRodando = true;
+  cancelados.tentou = Date.now();
+  try {
+    if (!accessToken) { cancelados.erro = 'sem token do Bling'; return; }
+    if (blingPausado()) { cancelados.erro = 'Bling em pausa'; return; }
+    const sids = await descobrirSitCancel();
+    if (!sids.length) { cancelados.erro = 'não achei a situação de cancelamento no Bling'; return; }
+    const fmt = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    // até AMANHÃ: com dataFinal = hoje o Bling omite as vendas do próprio dia
+    const de = fmt(Date.now() - CANCELADOS_JANELA_DIAS * 86400000), ate = fmt(Date.now() + 86400000);
+    const achados = new Set();
+    for (const sid of sids) {
+      for (let pag = 1; pag <= CANCELADOS_PAGINAS_MAX; pag++) {
+        const r = await blingFetch(BLING_BASE + '/pedidos/vendas?idsSituacoes=' + sid + '&dataInicial=' + de + '&dataFinal=' + ate + '&limite=100&pagina=' + pag);
+        const d = r.ok ? await r.json() : null;
+        // página que não veio = lista INCOMPLETA: não substitui a que já temos
+        if (!d || !Array.isArray(d.data)) { cancelados.erro = 'o Bling não devolveu a página ' + pag + ' da situação ' + sid + ' (' + r.status + ')'; return; }
+        d.data.forEach(o => { if (o && o.id != null && /^[0-9]{1,20}$/.test(String(o.id))) achados.add(String(o.id)); });
+        if (d.data.length < 100) break;
+        if (pag === CANCELADOS_PAGINAS_MAX) { cancelados.erro = 'mais de ' + (CANCELADOS_PAGINAS_MAX * 100) + ' cancelados na situação ' + sid + ' — lista incompleta'; return; }
+      }
+    }
+    cancelados = { ids: [...achados], em: Date.now(), tentou: Date.now(), erro: null };
+  } catch (e) {
+    cancelados.erro = String((e && e.message) || e).slice(0, 160);
+  } finally { canceladosRodando = false; }
+}
+
+// Chamado a cada /sync/data: renova em segundo plano se a última TENTATIVA tem mais
+// de 5 min. Nunca segura a resposta do sync, e erro daqui não derruba ninguém.
+function renovarCanceladosSePreciso() {
+  if (canceladosRodando || (Date.now() - cancelados.tentou) < CANCELADOS_RENOVA_MS) return;
+  atualizarCancelados().catch(() => {});
+}
+
+// ── CONSULTA: ESTE PEDIDO FOI EXPEDIDO? (28/11) ──────────────────────────────
+// Pro checkout (Mover-Pedidos) perguntar, antes de tratar a nota de uma venda
+// cancelada: "saiu do galpão?". Tudo é bipado aqui antes de ir pro motorista,
+// então este é o registro mais forte que existe.
+//   GET /info/expedido?ids=<id do pedido no Bling>[,<id>…]&k=ADMIN_KEY   (até 20)
+//   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado } } }
+//   conhecido=false = o pedido nunca entrou na expedição (ou saiu da guarda de 45 dias).
+// Só leitura da memória (nenhuma chamada ao Bling). Sem dado de cliente.
+app.get('/info/expedido', (req, res) => {
+  if (!adminOk(req)) return res.status(404).send('Not found');
+  const ids = String(req.query.ids || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (!ids.length || ids.length > 20 || ids.some(x => !/^[0-9]{1,20}$/.test(x))) return res.status(400).json({ ok: false, erro: 'use ?ids=<id do pedido no Bling>[,<id>…] (até 20)' });
+  const pedidos = {};
+  ids.forEach(id => {
+    const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === id);
+    if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false }; return; }
+    // bipagem: casamento EXATO pelo número do pedido (nada de "contém")
+    const num = String(p.numero == null ? '' : p.numero);
+    const bipe = num ? sharedScans.find(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : null;
+    pedidos[id] = { conhecido: true, status: p.status || null, coletado: p.status === 'coletado',
+      coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: !!bipe };
+  });
+  res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });
+});
 
 // ── BACKUP dos dados operacionais (protegido por ?k=ADMIN_KEY) ──────────────
 // Baixa um JSON com packages + scans compartilhados (o conteúdo do disco /data).
