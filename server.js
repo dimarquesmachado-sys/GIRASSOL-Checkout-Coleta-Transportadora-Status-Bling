@@ -1489,7 +1489,11 @@ app.get('/sync/data', requireAuth, (req, res) => {
   // 28/11: junto, os pedidos que estão CANCELADOS no Bling (o app trava a bipagem e o
   // fechamento do lote). A renovação roda em segundo plano; a resposta não espera.
   renovarCanceladosSePreciso();
-  const canc = { cancelados: cancelados.ids, canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
+  // Só os que ESTÃO na expedição vão pro aparelho (a lista do Bling cobre 37 dias de vendas; o que nunca entrou aqui
+  // não tem o que travar). Comparação exata pelo id do pedido no Bling.
+  const naExpedicao = new Set();
+  sharedPackages.forEach(p => { if (p && p.blingId != null) naExpedicao.add(String(p.blingId)); });
+  const canc = { cancelados: cancelados.ids.filter(id => naExpedicao.has(id)), canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
   if (req.query.full === '1') {
     return res.json(Object.assign({ packages: sharedPackages, scans: sharedScans, activeUsers: active,
       removidos: Object.keys(pacotesRemovidos), completo: true }, canc));
@@ -1722,7 +1726,7 @@ setInterval(processarFilaDespacho, 5 * 60 * 1000);
 // O pedido entra aqui em VERIFICADO e fica na lista do aparelho; se o marketplace
 // cancela depois, o Bling muda a situação — mas o pacote continuava bipável.
 // Esta lista é o que o app usa pra travar: os IDs dos pedidos que estão HOJE numa
-// situação de cancelamento no Bling (últimos 7 dias, a mesma janela do sync).
+// situação de cancelamento no Bling (vendas dos últimos 37 dias: os 30 que o app importa + folga).
 // A regra é do PEDIDO: pedido ativo com nota nova (o conserto de endereço, em que
 // a nota antiga é cancelada e sai outra) NÃO entra — ele não está cancelado.
 //
@@ -1731,8 +1735,11 @@ setInterval(processarFilaDespacho, 5 * 60 * 1000);
 // Falha, pausa por 429 ou lista incompleta NÃO limpam o que já se sabia: a lista
 // anterior continua valendo até uma leitura completa substituí-la.
 const CANCELADOS_RENOVA_MS = 5 * 60 * 1000;
-const CANCELADOS_JANELA_DIAS = SYNC_JANELA_DIAS;
-const CANCELADOS_PAGINAS_MAX = 5;
+// Codex #36: a janela é pela DATA DA VENDA, e o app importa pra expedição vendas de até 30 dias atrás (o pacote entra
+// com a data de HOJE). Uma venda de 10 dias atrás, verificada hoje e cancelada depois, tem que aparecer — por isso
+// 30 dias + uma semana de folga, e não a janela de 7 dias do sync.
+const CANCELADOS_JANELA_DIAS = 37;
+const CANCELADOS_PAGINAS_MAX = 10; // 37 dias de vendas: folga pra não cair em "lista incompleta"
 let sitCancel = { ids: [], em: 0 };                       // situações de cancelamento (descobertas pelo nome; 12 h)
 let cancelados = { ids: [], em: 0, tentou: 0, erro: null };  // em = última leitura COMPLETA
 let canceladosRodando = false;
