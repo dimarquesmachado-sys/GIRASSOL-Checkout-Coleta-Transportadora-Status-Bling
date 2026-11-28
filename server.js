@@ -997,9 +997,23 @@ async function processarFilaDespacho() {
   despachoRodando = true;
   let reprocessar = false;
   try {
-    // 28/11: confere os cancelados ANTES de qualquer PATCH, em todo caminho (POST, retomada
-    // pos-restart, timer, retomada apos pausa). Nunca rejeita; se falhar segue com a lista atual.
+    // 28/11 — ANTES DE QUALQUER PATCH, em TODO caminho que chega aqui (o POST /despachar, a
+    // retomada depois de um deploy, o timer de 5 min, a volta de uma pausa): confere os
+    // cancelados de novo se a última leitura tem mais de 1 min. A fila já está no disco;
+    // isto só atrasa o despacho uns segundos (no máximo 20).
     await canceladosFrescos(60000, 20000);
+    // Nunca li a lista (primeiro boot, sem o arquivo) e o Bling não respondeu: NÃO SEI quem
+    // está cancelado — não despacho às cegas, o timer de 5 min tenta de novo. Só que a
+    // operação não pode ficar refém disso: passada meia hora do boot sem conseguir ler,
+    // segue (como era antes desta trava) e registra.
+    if (!cancelados.em) {
+      if ((Date.now() - BOOT_EM) < CANCELADOS_ESPERA_MAX_MS) {
+        console.warn('⏳ Fila de despacho adiada: ainda não consegui ler os cancelados do Bling (' + (cancelados.erro || 'sem resposta') + ') — ' + despachoFila.length + ' pendente(s)');
+        return;
+      }
+      console.warn('⚠ Despachando SEM a lista de cancelados (meia hora sem conseguir ler): ' + (cancelados.erro || 'sem resposta'));
+    }
+    if (blingPausado()) return;   // a leitura acima pode ter batido no limite; o finally reagenda
     const lote = despachoFila.slice(); // snapshot: uma passada por rodada
     for (const item of lote) {
       if (blingPausado()) {   // entrou em pausa no meio: para a rodada aqui
@@ -1109,10 +1123,7 @@ app.post('/despachar', requireAuth, (req, res) => {
     return res.status(500).json({ ok: false, erro: 'não foi possível gravar a fila de despacho' });
   }
   res.json({ ok: true, total: ids.length, naFila: despachoFila.length });
-  // Antes de mexer no Bling, confere os cancelados de novo se a última leitura tem mais de
-  // 1 min (a fila já está no disco; isto só atrasa o despacho uns segundos, no máximo 20).
-  // Leitura que falha não segura o despacho: segue com a lista que já tinha.
-  processarFilaDespacho();   // o worker ja confere os cancelados antes de despachar
+  processarFilaDespacho();
 });
 
 // Consulta o que ainda não foi despachado (e o que desistiu)
@@ -1801,6 +1812,26 @@ const CANCELADOS_PAGINAS_MAX = 10; // 37 dias de vendas: folga pra não cair em 
 let sitCancel = { ids: [], em: 0 };                       // situações de cancelamento (descobertas pelo nome; 12 h)
 let cancelados = { ids: [], em: 0, tentou: 0, erro: null };  // em = última leitura COMPLETA
 let canceladosRodando = false;
+const BOOT_EM = Date.now();
+const CANCELADOS_ESPERA_MAX_MS = 30 * 60 * 1000;
+// A última leitura COMPLETA fica no disco: depois de um deploy o servidor já sobe sabendo
+// quem está cancelado (a fila de despacho é retomada 5 s depois do boot).
+const CANCELADOS_FILE = '/data/cancelados-bling.json';
+function loadCancelados() {
+  try {
+    if (!fs.existsSync(CANCELADOS_FILE)) return;
+    const d = JSON.parse(fs.readFileSync(CANCELADOS_FILE, 'utf8')) || {};
+    const ids = Array.isArray(d.ids) ? d.ids.map(String).filter(x => /^[0-9]{1,20}$/.test(x)) : null;
+    const em = Number(d.em);
+    if (ids && em > 0 && em <= Date.now()) cancelados = { ids, em, tentou: 0, erro: null };
+  } catch (e) { console.warn('⚠ Erro ao ler os cancelados guardados:', e.message); }
+}
+function saveCancelados() {
+  const tmp = CANCELADOS_FILE + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify({ ids: cancelados.ids, em: cancelados.em })); fs.renameSync(tmp, CANCELADOS_FILE); }
+  catch (e) { console.warn('⚠ Erro ao guardar os cancelados:', e.message); }
+}
+loadCancelados();
 
 async function descobrirSitCancel() {
   if (sitCancel.ids.length && (Date.now() - sitCancel.em) < 12 * 3600 * 1000) return sitCancel.ids;
@@ -1866,6 +1897,7 @@ async function lerCancelados() {
       }
     }
     cancelados = { ids: [...achados], em: Date.now(), tentou: Date.now(), erro: null };
+    saveCancelados();
   } catch (e) {
     cancelados.erro = String((e && e.message) || e).slice(0, 160);
   } finally { canceladosRodando = false; }

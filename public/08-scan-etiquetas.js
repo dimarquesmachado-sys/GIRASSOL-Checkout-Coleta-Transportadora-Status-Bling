@@ -46,6 +46,23 @@ function avisoCancelado(p){
   toast('CANCELADO: '+numLimpo(p.numero)+' — NÃO ENTREGAR!','err');
   beepError();
 }
+// O código lido é de um pacote que JÁ SAIU da lista? Aqui a comparação é EXATA em
+// todos os campos (nada de "contém"/"termina com" do casamento da lista do dia):
+// um falso positivo travaria, como cancelado, o pacote de OUTRO pedido.
+function codigoDoCancelado(info,c){
+  if(!info||!c) return false;
+  function igual(v){
+    if(v==null||typeof v==='object') return false;
+    var t=String(v).toUpperCase().replace(/\s/g,'');
+    return t!==''&&(t===c||mesmoNumero(t,c));
+  }
+  if(igual(info.etiqueta)||igual(info.numero)||igual(info.blingId)) return true;
+  if(igual(info.numeracao)||igual(info.numLoja)||igual(info.nf)||igual(info.nfChave)) return true;
+  if(info.codigosBip&&info.codigosBip.length){
+    for(var i=0;i<info.codigosBip.length;i++){ if(igual(info.codigosBip[i])) return true; }
+  }
+  return false;
+}
 // Chamado pela sincronização com a resposta do servidor. Servidor antigo (sem o
 // campo) não mexe em nada.
 function aplicarCancelados(d){
@@ -218,11 +235,7 @@ function handleScan(rawCode,photo){
   else if(!pkg&&wrongPkg&&pedidoCancelado(wrongPkg)) cancP=wrongPkg;
   else if(!pkg&&!already&&!wrongPkg){
     for(var ci2=0;ci2<canceladosInfo.length;ci2++){
-      var cI=canceladosInfo[ci2]; if(!cI) continue;
-      // comparacao EXATA (sem substring): um cancelado nao pode travar outro pedido
-      var cc=code.toUpperCase().replace(/\s/g,''), kk=['etiqueta','numero','blingId','numeracao','numLoja','nf','nfChave'], hit=false;
-      for(var ck=0;ck<kk.length;ck++){ if(cI[kk[ck]]!=null&&String(cI[kk[ck]]).toUpperCase().replace(/\s/g,'')===cc){ hit=true; break; } }
-      if(hit){ cancP=cI; break; }
+      if(codigoDoCancelado(canceladosInfo[ci2],code)){ cancP=canceladosInfo[ci2]; break; }
     }
   }
   if(cancP){ avisoCancelado(cancP); return; }
