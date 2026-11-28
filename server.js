@@ -997,6 +997,9 @@ async function processarFilaDespacho() {
   despachoRodando = true;
   let reprocessar = false;
   try {
+    // 28/11: confere os cancelados ANTES de qualquer PATCH, em todo caminho (POST, retomada
+    // pos-restart, timer, retomada apos pausa). Nunca rejeita; se falhar segue com a lista atual.
+    await canceladosFrescos(60000, 20000);
     const lote = despachoFila.slice(); // snapshot: uma passada por rodada
     for (const item of lote) {
       if (blingPausado()) {   // entrou em pausa no meio: para a rodada aqui
@@ -1109,7 +1112,7 @@ app.post('/despachar', requireAuth, (req, res) => {
   // Antes de mexer no Bling, confere os cancelados de novo se a última leitura tem mais de
   // 1 min (a fila já está no disco; isto só atrasa o despacho uns segundos, no máximo 20).
   // Leitura que falha não segura o despacho: segue com a lista que já tinha.
-  canceladosFrescos(60000, 20000).then(processarFilaDespacho, processarFilaDespacho);
+  processarFilaDespacho();   // o worker ja confere os cancelados antes de despachar
 });
 
 // Consulta o que ainda não foi despachado (e o que desistiu)
