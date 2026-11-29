@@ -315,6 +315,8 @@ function loadFromServer(cb, completo){
 
     // Atualiza indicador de quem está fazendo expedição
     if(d.activeUsers) renderActiveUsers(d.activeUsers);
+    // 28/11: pedidos cancelados no Bling (trava da bipagem e do fechamento do lote)
+    if(typeof aplicarCancelados==='function'){ try{ aplicarCancelados(d); }catch(eC){ console.warn('⚠ cancelados:',eC&&eC.message); } }
     // Lápides do servidor: pedido removido lá some daqui também, senão este
     // celular continuaria mostrando (e deixando bipar) um pedido que já saiu.
     // FORA do if de serverPkgs: quando a remoção zera a lista, o servidor devolve

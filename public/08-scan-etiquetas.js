@@ -18,6 +18,95 @@ function mesmoNumero(a,b){
   return a.replace(/^0+/,'')===b.replace(/^0+/,'');
 }
 
+// ═══ PEDIDO CANCELADO NO BLING (28/11) ═══
+// O servidor manda, a cada sincronização, os pedidos da expedição que estão
+// CANCELADOS no Bling (olha o PEDIDO, não a nota: pedido ativo com nota reemitida
+// passa normal). Aqui: não deixa bipar, marca na lista e não deixa fechar o lote
+// com um deles dentro. Guardado no aparelho pra valer mesmo se a rede cair.
+var canceladosIds=ld('expv5_cancelados',{});      // blingId -> 1
+var canceladosInfo=ld('expv5_cancelados_info',[]); // códigos dos que já saíram da lista
+if(!canceladosIds||typeof canceladosIds!=='object') canceladosIds={};
+if(!canceladosInfo||!canceladosInfo.length) canceladosInfo=[];
+var canceladosAvisados={};                         // já gritou por este pedido no lote
+function pedidoCancelado(p){ return !!(p&&p.blingId!=null&&canceladosIds[String(p.blingId)]); }
+function numLimpo(n){ return String(n==null?'':n).replace(/[^0-9A-Za-z\-]/g,'').substring(0,30); }
+// Pacotes BIPADOS no lote em andamento cujo pedido está cancelado.
+function canceladosNoLote(){
+  var out=[];
+  for(var i=0;i<packages.length;i++){
+    if(colSession.indexOf(packages[i].etiqueta)!==-1&&pedidoCancelado(packages[i])) out.push(packages[i]);
+  }
+  return out;
+}
+function avisoCancelado(p){
+  var t=document.getElementById('wrongTitle'); if(t) t.textContent='🚫 PEDIDO CANCELADO!';
+  document.getElementById('wrongBody').innerHTML='O pedido <b>'+numLimpo(p.numero)+'</b> está <b>CANCELADO</b> no Bling.<br><span style="font-size:14px">NÃO ENTREGAR — separe o pacote.</span>';
+  document.getElementById('wrongAlert').classList.add('show');
+  showFb('🚫 CANCELADO: '+numLimpo(p.numero)+' — não entregar','err');
+  toast('CANCELADO: '+numLimpo(p.numero)+' — NÃO ENTREGAR!','err');
+  beepError();
+}
+// O código lido é de um pacote que JÁ SAIU da lista? Aqui a comparação é EXATA em
+// todos os campos (nada de "contém"/"termina com" do casamento da lista do dia):
+// um falso positivo travaria, como cancelado, o pacote de OUTRO pedido.
+function codigoDoCancelado(info,c){
+  if(!info||!c) return false;
+  function igual(v){
+    if(v==null||typeof v==='object') return false;
+    var t=String(v).toUpperCase().replace(/\s/g,'');
+    return t!==''&&(t===c||mesmoNumero(t,c));
+  }
+  if(igual(info.etiqueta)||igual(info.numero)||igual(info.blingId)) return true;
+  if(igual(info.numeracao)||igual(info.numLoja)||igual(info.nf)||igual(info.nfChave)) return true;
+  if(info.codigosBip&&info.codigosBip.length){
+    for(var i=0;i<info.codigosBip.length;i++){ if(igual(info.codigosBip[i])) return true; }
+  }
+  return false;
+}
+// Chamado pela sincronização com a resposta do servidor. Servidor antigo (sem o
+// campo) não mexe em nada.
+function aplicarCancelados(d){
+  if(!d||!Array.isArray(d.cancelados)) return;
+  var novo={}, mudou=false, i;
+  for(i=0;i<d.cancelados.length;i++) novo[String(d.cancelados[i])]=1;
+  for(var k in novo){ if(!canceladosIds[k]){ mudou=true; break; } }
+  if(!mudou){ for(var k2 in canceladosIds){ if(!novo[k2]){ mudou=true; break; } } }
+  canceladosIds=novo;
+  canceladosInfo=Array.isArray(d.canceladosInfo)?d.canceladosInfo:[];
+  sv('expv5_cancelados',canceladosIds);
+  sv('expv5_cancelados_info',canceladosInfo);
+  // Cancelou DEPOIS de bipado: avisa uma vez (o fechamento do lote também trava).
+  var noLote=canceladosNoLote();
+  for(i=0;i<noLote.length;i++){
+    var kb=String(noLote[i].blingId);
+    if(!canceladosAvisados[kb]){ canceladosAvisados[kb]=1; avisoCancelado(noLote[i]); }
+  }
+  if(mudou&&activeMkt&&typeof renderPkgList==='function') renderPkgList();
+}
+// Tira do lote em andamento os pedidos cancelados (o pacote já saiu do carro).
+// Mesma limpeza do "cancelar bipagem", sem a pergunta.
+function tirarCanceladosDoLote(){
+  var lista=canceladosNoLote(), today=todayStr();
+  for(var i=0;i<lista.length;i++){
+    var et=lista[i].etiqueta, ix=colSession.indexOf(et);
+    if(ix!==-1) colSession.splice(ix,1);
+    for(var j=scans.length-1;j>=0;j--){
+      if(scans[j].etiqueta===et&&scans[j].date===today&&scans[j].tipo!=='lote'&&!scans[j].loteId){
+        registrarRemocaoScan(scans[j]); scans.splice(j,1);
+      }
+    }
+    var ip=problemaPkgs.indexOf(et); if(ip!==-1) problemaPkgs.splice(ip,1);
+  }
+  svScans();
+  salvarSessaoColeta();
+  syncToServer();
+  document.getElementById('wrongAlert').classList.remove('show');
+  document.getElementById('desfazerBar').classList.remove('show');
+  if(colSession.length===0) document.getElementById('confirmArea').classList.remove('show');
+  toast(lista.length+' cancelado(s) fora do lote','warn');
+  renderPkgList();
+}
+
 function handleScan(rawCode,photo){
   if(!rawCode||!activeMkt) return;
   var code=rawCode.trim().replace(/\s/g,'');
@@ -138,6 +227,19 @@ function handleScan(rawCode,photo){
     }
   }
 
+  // PEDIDO CANCELADO NO BLING (28/11): não entra no lote. Vale pro pacote que ainda
+  // está na lista e pro que já saiu dela (o Bling tira o cancelado de Verificado,
+  // mas o pacote continua na bancada) — este só quando o código não é de mais ninguém.
+  var cancP=null;
+  if(pkg&&pedidoCancelado(pkg)) cancP=pkg;
+  else if(!pkg&&wrongPkg&&pedidoCancelado(wrongPkg)) cancP=wrongPkg;
+  else if(!pkg&&!already&&!wrongPkg){
+    for(var ci2=0;ci2<canceladosInfo.length;ci2++){
+      if(codigoDoCancelado(canceladosInfo[ci2],code)){ cancP=canceladosInfo[ci2]; break; }
+    }
+  }
+  if(cancP){ avisoCancelado(cancP); return; }
+
   // inSession: verifica pela etiqueta canônica
   var inSession=false;
   if(pkg&&colSession.indexOf(pkg.etiqueta)!==-1) inSession=true;
@@ -149,6 +251,7 @@ function handleScan(rawCode,photo){
   }
   if(wrongPkg){
     var wInfo=MKT[wrongPkg.mkt]||{icon:'?',n:wrongPkg.mkt};
+    var _wt=document.getElementById('wrongTitle'); if(_wt) _wt.textContent='🚫 MARKETPLACE ERRADO!';
     document.getElementById('wrongBody').innerHTML='Este pacote é de <b>'+wInfo.icon+' '+wInfo.n+'</b><br><span style="font-size:14px">'+wrongPkg.numero+'</span>';
     document.getElementById('wrongAlert').classList.add('show');
     toast('ERRADO: '+wrongPkg.numero+' é '+wInfo.n+'!','err');
@@ -159,7 +262,7 @@ function handleScan(rawCode,photo){
     // Só mostra picker se for QR Magalu detectado (VAPT/FLEX usa QR, não código de barras)
     if(isMagaluQR){
       var magaluPend=packages.filter(function(p){
-        return p.mkt==='magalu'&&p.status==='pendente'&&!p.numeracao&&colSession.indexOf(p.etiqueta)===-1;
+        return p.mkt==='magalu'&&p.status==='pendente'&&!p.numeracao&&colSession.indexOf(p.etiqueta)===-1&&!pedidoCancelado(p);
       });
       if(magaluPend.length>0){
         showMagaluPicker(magaluPend,code,photo);

@@ -997,6 +997,23 @@ async function processarFilaDespacho() {
   despachoRodando = true;
   let reprocessar = false;
   try {
+    // 28/11 — ANTES DE QUALQUER PATCH, em TODO caminho que chega aqui (o POST /despachar, a
+    // retomada depois de um deploy, o timer de 5 min, a volta de uma pausa): confere os
+    // cancelados de novo se a última leitura tem mais de 1 min. A fila já está no disco;
+    // isto só atrasa o despacho uns segundos (no máximo 20).
+    await canceladosFrescos(60000, 20000);
+    // Nunca li a lista (primeiro boot, sem o arquivo) e o Bling não respondeu: NÃO SEI quem
+    // está cancelado — não despacho às cegas, o timer de 5 min tenta de novo. Só que a
+    // operação não pode ficar refém disso: passada meia hora do boot sem conseguir ler,
+    // segue (como era antes desta trava) e registra.
+    if (!cancelados.em) {
+      if ((Date.now() - BOOT_EM) < CANCELADOS_ESPERA_MAX_MS) {
+        console.warn('⏳ Fila de despacho adiada: ainda não consegui ler os cancelados do Bling (' + (cancelados.erro || 'sem resposta') + ') — ' + despachoFila.length + ' pendente(s)');
+        return;
+      }
+      console.warn('⚠ Despachando SEM a lista de cancelados (meia hora sem conseguir ler): ' + (cancelados.erro || 'sem resposta'));
+    }
+    if (blingPausado()) return;   // a leitura acima pode ter batido no limite; o finally reagenda
     const lote = despachoFila.slice(); // snapshot: uma passada por rodada
     for (const item of lote) {
       if (blingPausado()) {   // entrou em pausa no meio: para a rodada aqui
@@ -1004,6 +1021,15 @@ async function processarFilaDespacho() {
         break;
       }
       if (!despachoFila.some(x => x.id === item.id)) continue; // já saiu da fila
+      // 28/11: pedido CANCELADO no Bling não é despachado — o PATCH tiraria a venda do
+      // cancelamento. Sai da fila e fica registrado nas desistências (rota admin).
+      if (pedidoEstaCancelado(item.id)) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        despachoFalhas.push({ id: item.id, tentativas: 0, tentativasPerm: 0, cancelado: true, ultimoErro: 'pedido CANCELADO no Bling — não foi despachado', em: new Date().toISOString() });
+        console.warn('🚫 Despacho do #' + item.id + ' recusado: pedido está CANCELADO no Bling');
+        saveDespachoFila();
+        continue;
+      }
       let sucesso = false, erro = '', transitorio = false;
       try {
         // timeout explícito: sem ele uma conexão pendurada (node-fetch 2 não tem
@@ -1304,12 +1330,41 @@ function loadRemovidos() {
   const lim = Date.now() - REMOVIDO_TTL;
   Object.keys(pacotesRemovidos).forEach(k => { if (pacotesRemovidos[k] < lim) delete pacotesRemovidos[k]; });
 }
+// 28/11 — O QUE SAIU DA LISTA: quando o pedido é cancelado no Bling ele sai de Verificado,
+// e o app o remove da expedição. Só que o PACOTE continua na bancada. Guardamos aqui os
+// códigos dele (nada de cliente) pra, se alguém bipar, a tela dizer "CANCELADO" em vez de
+// "código não encontrado". { blingId: { em, p: {códigos} } }, mesma validade da lápide.
+const SAIDOS_FILE = '/data/pacotes-saidos.json';
+let pacotesSaidos = {};
+function codigosDoPacote(p) {
+  const o = { blingId: p.blingId, numero: p.numero, mkt: p.mkt, etiqueta: p.etiqueta };
+  ['numeracao', 'numLoja', 'nf', 'nfChave'].forEach(c => { if (p[c] != null && typeof p[c] !== 'object' && String(p[c]).length <= 80) o[c] = p[c]; });
+  if (Array.isArray(p.codigosBip)) o.codigosBip = p.codigosBip.filter(c => c != null && typeof c !== 'object' && String(c).length <= 80).slice(0, 10);
+  return o;
+}
+function loadSaidos() {
+  try { if (fs.existsSync(SAIDOS_FILE)) pacotesSaidos = JSON.parse(fs.readFileSync(SAIDOS_FILE, 'utf8')) || {}; }
+  catch (e) { console.warn('⚠ Erro ao ler os pacotes que saíram:', e.message); pacotesSaidos = {}; }
+  if (!pacotesSaidos || typeof pacotesSaidos !== 'object' || Array.isArray(pacotesSaidos)) pacotesSaidos = {};
+  podarSaidos();
+}
+function podarSaidos() {
+  const lim = Date.now() - REMOVIDO_TTL;
+  Object.keys(pacotesSaidos).forEach(k => { const x = pacotesSaidos[k]; if (!x || !x.p || !(x.em >= lim)) delete pacotesSaidos[k]; });
+}
+function saveSaidos() {
+  podarSaidos();
+  const tmp = SAIDOS_FILE + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify(pacotesSaidos)); fs.renameSync(tmp, SAIDOS_FILE); }
+  catch (e) { console.warn('⚠ Erro ao salvar os pacotes que saíram:', e.message); }
+}
 function saveRemovidos() {
   const tmp = REMOVIDOS_FILE + '.tmp';
   try { fs.writeFileSync(tmp, JSON.stringify(pacotesRemovidos)); fs.renameSync(tmp, REMOVIDOS_FILE); }
   catch (e) { console.warn('⚠ Erro ao salvar removidos:', e.message); }
 }
 loadRemovidos();
+loadSaidos();
 
 function loadSharedFromDisk() {
   sharedPackages = lerComBackup(PACKAGES_FILE, 'packages');
@@ -1489,11 +1544,17 @@ app.get('/sync/data', requireAuth, (req, res) => {
   // 28/11: junto, os pedidos que estão CANCELADOS no Bling (o app trava a bipagem e o
   // fechamento do lote). A renovação roda em segundo plano; a resposta não espera.
   renovarCanceladosSePreciso();
-  // Só os que ESTÃO na expedição vão pro aparelho (a lista do Bling cobre 37 dias de vendas; o que nunca entrou aqui
-  // não tem o que travar). Comparação exata pelo id do pedido no Bling.
+  // Só os que ESTÃO ou ESTIVERAM na expedição vão pro aparelho (a lista do Bling cobre 37 dias de vendas; o que nunca
+  // entrou aqui não tem o que travar). Comparação exata pelo id do pedido no Bling. Do que já saiu da lista
+  // (pacotesSaidos) vão junto os CÓDIGOS, pra a bipagem reconhecer o pacote que ficou na bancada.
   const naExpedicao = new Set();
   sharedPackages.forEach(p => { if (p && p.blingId != null) naExpedicao.add(String(p.blingId)); });
-  const canc = { cancelados: cancelados.ids.filter(id => naExpedicao.has(id)), canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
+  const cancIds = [], cancInfo = [];
+  cancelados.ids.forEach(id => {
+    if (naExpedicao.has(id)) cancIds.push(id);
+    else if (pacotesSaidos[id] && pacotesSaidos[id].p) { cancIds.push(id); cancInfo.push(pacotesSaidos[id].p); }
+  });
+  const canc = { cancelados: cancIds, canceladosInfo: cancInfo, canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
   if (req.query.full === '1') {
     return res.json(Object.assign({ packages: sharedPackages, scans: sharedScans, activeUsers: active,
       removidos: Object.keys(pacotesRemovidos), completo: true }, canc));
@@ -1508,6 +1569,7 @@ app.get('/sync/data', requireAuth, (req, res) => {
     removidos: Object.keys(pacotesRemovidos),
     completo: false,
     cancelados: canc.cancelados,
+    canceladosInfo: canc.canceladosInfo,
     canceladosEm: canc.canceladosEm
   });
 });
@@ -1591,6 +1653,7 @@ app.post('/sync/packages', requireAuth, (req, res) => {
         if (!voltouDeVerdade(k)) { bloqueados++; return; }   // celular atrasado: não ressuscita
         delete pacotesRemovidos[k];                          // Bling confirmou: pedido voltou
         saveRemovidos();
+        if (pacotesSaidos[k]) { delete pacotesSaidos[k]; saveSaidos(); }
       }
       const atual = idx.get(k);
       if (atual) { idx.set(k, mesclarPacote(atual, p, !!confirmado)); atualizados++; }
@@ -1603,10 +1666,16 @@ app.post('/sync/packages', requireAuth, (req, res) => {
       removidos.forEach(id => {
         const k = String(id);
         if (doBling.has(k)) return;          // o Bling devolveu o pedido: não remove
-        if (idx.delete(k)) removidosOk++;
+        const era = idx.get(k);
+        if (idx.delete(k)) {
+          removidosOk++;
+          // só o que ainda estava por sair: o já coletado/problema não tem o que travar
+          if (era && era.status === 'pendente') pacotesSaidos[k] = { em: Date.now(), p: codigosDoPacote(era) };
+        }
         pacotesRemovidos[k] = Date.now();
       });
       if (removidosOk || removidos.length) saveRemovidos();
+      if (removidosOk) saveSaidos();
     }
 
     sharedPackages = Array.from(idx.values());
@@ -1743,6 +1812,26 @@ const CANCELADOS_PAGINAS_MAX = 10; // 37 dias de vendas: folga pra não cair em 
 let sitCancel = { ids: [], em: 0 };                       // situações de cancelamento (descobertas pelo nome; 12 h)
 let cancelados = { ids: [], em: 0, tentou: 0, erro: null };  // em = última leitura COMPLETA
 let canceladosRodando = false;
+const BOOT_EM = Date.now();
+const CANCELADOS_ESPERA_MAX_MS = 30 * 60 * 1000;
+// A última leitura COMPLETA fica no disco: depois de um deploy o servidor já sobe sabendo
+// quem está cancelado (a fila de despacho é retomada 5 s depois do boot).
+const CANCELADOS_FILE = '/data/cancelados-bling.json';
+function loadCancelados() {
+  try {
+    if (!fs.existsSync(CANCELADOS_FILE)) return;
+    const d = JSON.parse(fs.readFileSync(CANCELADOS_FILE, 'utf8')) || {};
+    const ids = Array.isArray(d.ids) ? d.ids.map(String).filter(x => /^[0-9]{1,20}$/.test(x)) : null;
+    const em = Number(d.em);
+    if (ids && em > 0 && em <= Date.now()) cancelados = { ids, em, tentou: 0, erro: null };
+  } catch (e) { console.warn('⚠ Erro ao ler os cancelados guardados:', e.message); }
+}
+function saveCancelados() {
+  const tmp = CANCELADOS_FILE + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify({ ids: cancelados.ids, em: cancelados.em })); fs.renameSync(tmp, CANCELADOS_FILE); }
+  catch (e) { console.warn('⚠ Erro ao guardar os cancelados:', e.message); }
+}
+loadCancelados();
 
 async function descobrirSitCancel() {
   if (sitCancel.ids.length && (Date.now() - sitCancel.em) < 12 * 3600 * 1000) return sitCancel.ids;
@@ -1763,7 +1852,27 @@ async function descobrirSitCancel() {
   return [];
 }
 
-async function atualizarCancelados() {
+function pedidoEstaCancelado(id) { return cancelados.ids.indexOf(String(id)) !== -1; }
+
+// Uma leitura por vez; quem chama no meio de uma espera a MESMA (não devolve na hora
+// com a lista velha).
+let canceladosPromessa = null;
+function atualizarCancelados() {
+  if (canceladosPromessa) return canceladosPromessa;
+  canceladosPromessa = lerCancelados().then(() => { canceladosPromessa = null; }, () => { canceladosPromessa = null; });
+  return canceladosPromessa;
+}
+// Garante uma lista com no máximo `idadeMs` de idade, esperando no máximo `esperaMs`.
+// NUNCA rejeita: se não deu, quem chamou segue com a lista que já existe.
+function canceladosFrescos(idadeMs, esperaMs) {
+  if (cancelados.em && (Date.now() - cancelados.em) < idadeMs) return Promise.resolve();
+  return new Promise(resolve => {
+    const t = setTimeout(resolve, esperaMs);
+    atualizarCancelados().then(() => { clearTimeout(t); resolve(); });
+  });
+}
+
+async function lerCancelados() {
   if (canceladosRodando) return;
   canceladosRodando = true;
   cancelados.tentou = Date.now();
@@ -1788,6 +1897,7 @@ async function atualizarCancelados() {
       }
     }
     cancelados = { ids: [...achados], em: Date.now(), tentou: Date.now(), erro: null };
+    saveCancelados();
   } catch (e) {
     cancelados.erro = String((e && e.message) || e).slice(0, 160);
   } finally { canceladosRodando = false; }
