@@ -1917,6 +1917,9 @@ function renovarCanceladosSePreciso() {
 //   GET /info/expedido?ids=<id do pedido no Bling>[,<id>…]&k=ADMIN_KEY   (até 20)
 //   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado } } }
 //   conhecido=false = o pedido nunca entrou na expedição (ou saiu da guarda de 45 dias).
+//   29/11: o pedido que SAIU DA LISTA ainda pendente (o Bling tira o cancelado de Verificado
+//   e o app o remove) continua conhecido por 7 dias: status 'pendente', saiu_da_lista=true,
+//   e `bipado` conferido do mesmo jeito. Sem isso, justo o cancelado virava "nunca vi".
 // Só leitura da memória (nenhuma chamada ao Bling). Sem dado de cliente.
 app.get('/info/expedido', (req, res) => {
   if (!adminOk(req)) return res.status(404).send('Not found');
@@ -1924,13 +1927,20 @@ app.get('/info/expedido', (req, res) => {
   if (!ids.length || ids.length > 20 || ids.some(x => !/^[0-9]{1,20}$/.test(x))) return res.status(400).json({ ok: false, erro: 'use ?ids=<id do pedido no Bling>[,<id>…] (até 20)' });
   const pedidos = {};
   ids.forEach(id => {
-    const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === id);
+    let p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === id);
+    let saiu = false;
+    if (!p) {
+      const s = pacotesSaidos[id];
+      // só vale o registro inteiro e do próprio pedido; saiu pendente (é o único jeito de entrar lá)
+      if (s && s.p && s.p.blingId != null && String(s.p.blingId) === id && s.em >= Date.now() - REMOVIDO_TTL) { p = { blingId: s.p.blingId, numero: s.p.numero, status: 'pendente' }; saiu = true; }
+    }
     if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false }; return; }
     // bipagem: casamento EXATO pelo número do pedido (nada de "contém")
     const num = String(p.numero == null ? '' : p.numero);
     const bipe = num ? sharedScans.find(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : null;
     pedidos[id] = { conhecido: true, status: p.status || null, coletado: p.status === 'coletado',
       coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: !!bipe };
+    if (saiu) pedidos[id].saiu_da_lista = true;
   });
   res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });
 });
