@@ -1454,7 +1454,11 @@ function limparScansAntigos() {
 // ═══ FOTOS — Supabase Storage (permanente, acessível de qualquer dispositivo) ═══
 // Configurar no Render: SUPABASE_URL e SUPABASE_KEY
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://wexikjzztxpfdbzjfnxl.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndleGlranp6dHhwZmRiempmbnhsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUwOTg2MjMsImV4cCI6MjA5MDY3NDYyM30.s-Vu3pJETbVw9VbmqhtFhKiDgnPocubFgkHPVeQyMus';
+// 01/12/2026 - sem chave no codigo: a chave publica (anon) do Supabase ficava aqui como padrao, e o repositorio e
+// publico. Com ela, qualquer pessoa subia e listava arquivos do bucket 'expedicao' (o dono fechou as regras do Storage
+// no mesmo dia). O servidor usa a SUPABASE_KEY do Render (chave de servico, conferida pelo dono). Sem a env, as fotos
+// ficam na memoria e o boot avisa '⚠ Supabase não configurado' — como manda o AGENTS.md: padrao no codigo so se desligar.
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 const SUPABASE_BUCKET = 'expedicao';
 
 // Testa conexão com Supabase no startup
