@@ -88,6 +88,12 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   aberto é a invalidação. Só uma coleta **nova** — o fechamento de um lote, que
   manda sem a marca — despacha. Caminho novo que mande pedido pro despacho tem
   que dizer qual dos dois é.
+- **Cada despacho é de um lote**: o fechamento manda o `lote` dele (no
+  `/despachar` e no plano B); a entrada da fila e o registro da invalidação
+  guardam os lotes. A operação invalidada não volta por caminho nenhum
+  (`operacaoInvalidada`): nem o plano B do mesmo lote, nem o envio repetido,
+  nem uma entrada que tenha ficado na fila — e a recusa do plano B tira da fila
+  a entrada do mesmo pedido, na mesma gravação.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

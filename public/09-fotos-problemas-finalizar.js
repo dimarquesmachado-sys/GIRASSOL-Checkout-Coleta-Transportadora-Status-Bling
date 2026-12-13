@@ -343,7 +343,7 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
   // Despacho pelo SERVIDOR (robusto: completa mesmo se o app fechar / iPhone descarregar).
   // Antes era setTimeout no cliente — se o funcionário saísse antes dos timers dispararem,
   // os pedidos ficavam presos em VERIFICADO. Fallback local automático se o servidor não responder.
-  if(blingIds.length>0) despacharNoServidor(blingIds);
+  if(blingIds.length>0) despacharNoServidor(blingIds,false,loteId);   // 13/12: o despacho é DESTE lote (o servidor guarda — a operação invalidada não volta por outro caminho)
   var mktInfo=MKT[activeMkt]||{n:activeMkt};
   var msgFinal=mktInfo.n+': '+qtdEntregues+' entregues'+(problemaPkgs.length>0?', '+problemaPkgs.length+' problema(s)':'')+' ✓';
   toast(msgFinal,'ok');
@@ -357,9 +357,13 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // despacho local pelo cliente (comportamento antigo, melhor que não despachar).
 // 13/12 (Codex #41) — `reconciliacao` (true só na chamada do 05-bling-api.js, o pedido "coletado" hoje que o Bling
 // ainda mostra em Verificado): a marca vai pro servidor — e pro plano B também —, que NÃO traz de volta o despacho
-// que ele invalidou (o pedido saiu de Verificado depois da coleta). O fechamento do lote manda sem a marca: é coleta nova.
-function despacharNoServidor(blingIds,reconciliacao){
-  apiFetch('/despachar',{method:'POST',body:JSON.stringify(reconciliacao===true?{blingIds:blingIds,reconciliacao:true}:{blingIds:blingIds})})
+// que ele invalidou (o pedido saiu de Verificado depois da coleta). O fechamento do lote manda sem a marca: é coleta nova —
+// e manda o `lote` dele (também no plano B): o servidor sabe de que lote é cada despacho, e o que ele invalidou não volta
+// pelo plano B que ainda estava tentando aqui.
+function despacharNoServidor(blingIds,reconciliacao,lote){
+  var corpo={blingIds:blingIds};
+  if(reconciliacao===true) corpo.reconciliacao=true; else if(lote) corpo.lote=String(lote);
+  apiFetch('/despachar',{method:'POST',body:JSON.stringify(corpo)})
   .then(function(r){
     if(!r.ok) throw new Error('status '+r.status);
     return r.json();
@@ -368,11 +372,11 @@ function despacharNoServidor(blingIds,reconciliacao){
   .catch(function(e){
     console.warn('⚠ /despachar indisponível ('+e.message+') — usando fallback local');
     // plano B local: pedido cancelado no Bling nunca é movido pra Despachado
-    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true);},idx*1200); });
+    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true,lote);},idx*1200); });
   });
 }
 
-function updateBlingStatus(id,reconciliacao){
+function updateBlingStatus(id,reconciliacao,lote){
   // Bling v3: PATCH /pedidos/vendas/{id}/situacoes/{idSituacao} sem body
   console.log('🚚 Movendo para DESPACHADOS: #'+id);
   // 13/12: este PATCH passa pelo servidor, que antes de mandar pro Bling lê o pedido — a mesma regra da fila
@@ -386,7 +390,7 @@ function updateBlingStatus(id,reconciliacao){
   // caía em t=260s e ainda pegava a pausa, e o pedido era abandonado.
   var ESPERAS = [20000, 60000, 180000, 420000];   // 20s, 1min, 3min, 7min
   function tentarDespacho(tentativa){
-    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+(reconciliacao===true?'?reconciliacao=1':''),{method:'PATCH'})
+    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+(reconciliacao===true?'?reconciliacao=1':(lote?'?lote='+encodeURIComponent(lote):'')),{method:'PATCH'})
     .then(function(r){
       if(r.ok){ console.log('✅ DESPACHADO: #'+id+(tentativa?' (tentativa '+(tentativa+1)+')':'')); return; }
       return r.text().then(function(txt){

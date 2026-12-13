@@ -27,13 +27,16 @@ function criar(nova) {
       /* a reconciliacao do app (05-bling-api.js): o mesmo /despachar, com a marca */
       reconciliar: async (ids) => { await new Promise((r) => setTimeout(r, 1100)); const r = await sv.pedir('POST', '/despachar', { blingIds: ids, reconciliacao: true }, tk); assert.deepStrictEqual([r.st, r.j && r.j.ok], [200, true], JSON.stringify(r)); return r.j; },
       /* o plano B do app (09-fotos-problemas-finalizar.js › updateBlingStatus): o PATCH pelo proxy, como o apiFetch manda (com o anti-cache) */
-      planoB: (id, rec) => sv.pedir('PATCH', '/bling/pedidos/vendas/' + id + '/situacoes/' + DESPACHADO + (rec ? '?reconciliacao=1&_=' : '?_=') + Date.now(), {}, tk),
+      planoB: (id, rec, lote) => sv.pedir('PATCH', '/bling/pedidos/vendas/' + id + '/situacoes/' + DESPACHADO + (rec ? '?reconciliacao=1&_=' : lote ? '?lote=' + encodeURIComponent(lote) + '&_=' : '?_=') + Date.now(), {}, tk),
       doPedido: (id) => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.c.indexOf('/pedidos/vendas/' + id) === 0).map((c) => c.m + (/situacoes/.test(c.c) ? ' →' + c.c.split('/').pop() : '')),
       zerar: () => fs.writeFileSync(log, ''),
+      /* o que esta GRAVADO da fila de despacho (o arquivo, nao a memoria do servidor) */
+      noDisco: () => JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')),
       pedirComo: (m, c, corpo, semToken) => sv.pedir(m, c, corpo, semToken ? undefined : tk),
       /* (a rodada de antes ainda pode estar no intervalo de 700 ms depois do ultimo pedido — e o POST que chega com ela rodando
          nao dispara outra: espera ela acabar) */
-      despachar: async (ids) => { await new Promise((r) => setTimeout(r, 1100)); const r = await sv.pedir('POST', '/despachar', { blingIds: ids }, tk); assert.deepStrictEqual([r.st, r.j && r.j.ok], [200, true], JSON.stringify(r)); } };
+      /* (`lote`: o lote que o app manda ao fechar — o id que ele cria, lote_<marketplace>_<ms>) */
+      despachar: async (ids, lote) => { await new Promise((r) => setTimeout(r, 1100)); const r = await sv.pedir('POST', '/despachar', Object.assign({ blingIds: ids }, lote ? { lote } : {}), tk); assert.deepStrictEqual([r.st, r.j && r.j.ok], [200, true], JSON.stringify(r)); return r.j; } };
   }
   const falhaDe = (f, id) => f.falhas.filter((x) => x.id === String(id)).map((x) => ({ cancelado: x.cancelado === true, mudou: x.mudou === true, situacao: x.situacao == null ? null : x.situacao, erro: x.ultimoErro }));
   const naFila = (f, id) => f.fila.filter((x) => x.id === String(id)).map((x) => ({ tentativas: x.tentativas, perm: x.tentativasPerm || 0, transitorio: x.transitorio === true, erro: String(x.ultimoErro || '') }));
