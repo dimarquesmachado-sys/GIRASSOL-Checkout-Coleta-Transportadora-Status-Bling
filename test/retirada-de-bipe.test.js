@@ -15,7 +15,10 @@
      · a retirada guarda QUANDO, QUEM retirou e o que o bipe ERA (sem o nome do cliente; a foto, so o endereco dela — o
        `photoUrl` que o aparelho manda: o `photo` em base64 ele tira antes de sincronizar, test/retirada-no-aparelho.test.js);
      · (Codex #40) o bipe retirado que VOLTA DO DISCO ao subir (o arquivo dos bipes nao gravou na hora da retirada) sai de novo,
-       sem depender de aparelho nenhum sincronizar; o de lote fechado fica. */
+       sem depender de aparelho nenhum sincronizar; o de lote fechado fica;
+     · (Codex #41) a ORDEM: a retirada vai pro disco ANTES de o bipe sair. Se o disco recusar a retirada, o bipe FICA (na
+       memoria e no disco, nem a limpeza antiga do mesmo envio tira), a retirada nao e anunciada pros aparelhos, o resto do
+       envio entra, e a nova tentativa — ate depois de um restart — guarda a retirada COM o resumo do bipe. */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -39,7 +42,7 @@ const T = require('./_servidor.js');
     const guardada = async (i) => ((await s.pedir('GET', '/admin/backup?k=' + T.ADMIN_KEY)).j.scansRetirados || {})[i];
     const ok = (r) => { assert.deepStrictEqual([r.st, r.j], [200, { ok: true }], JSON.stringify(r)); return r; };
 
-    ok(await s.pedir('POST', '/sync/packages', { packages: [pacote(5001, '70001', 'ETQ-1'), pacote(5002, '70002', 'ETQ-2'), pacote(5003, '70003', 'ETQ-3'), pacote(5004, '70004', 'ETQ-4'), pacote(5005, '70005', 'ETQ-5'), pacote(5006, '70006', 'ETQ-6')], confirmado: true, idsBling: [5001, 5002, 5003, 5004, 5005, 5006] }, A)
+    ok(await s.pedir('POST', '/sync/packages', { packages: [pacote(5001, '70001', 'ETQ-1'), pacote(5002, '70002', 'ETQ-2'), pacote(5003, '70003', 'ETQ-3'), pacote(5004, '70004', 'ETQ-4'), pacote(5005, '70005', 'ETQ-5'), pacote(5006, '70006', 'ETQ-6'), pacote(5007, '70007', 'ETQ-7')], confirmado: true, idsBling: [5001, 5002, 5003, 5004, 5005, 5006, 5007] }, A)
       .then((r) => ({ st: r.st, j: { ok: r.j.ok } })));
 
     /* ═══ 1 — o caso do parecer: B bipou, A retirou, B manda a copia velha ═══ */
@@ -171,6 +174,38 @@ const T = require('./_servidor.js');
     ok(await mandar(B, { scans: [V], removedKeys: [] }));
     assert.strictEqual((await noServidor()).some((x) => /14:00/.test(x)), false, 'e vale depois do restart');
 
+    /* ═══ 8c — (Codex #41) A ORDEM: a retirada vai pro disco ANTES de o bipe sair. Antes o bipe saia (e a saida era gravada) e
+       a retirada era gravada depois: com ESSA gravacao falhando e o servidor reiniciando antes de o aparelho mandar de novo, a
+       nova tentativa nao achava mais o bipe e guardava a retirada sem o resumo (bipe: null) — perdia o pedido, quem bipou e a foto ═══ */
+    { const G = bipe('ETQ-7', '70007', '14:30', 7500, { destinatario: 'Cliente De Teste', photoUrl: FOTO }), N = bipe('ETQ-3', '70003', '14:31', 7600);
+      const so = async () => (await noServidor()).filter((x) => /ETQ-7|14:31/.test(x));
+      const noDisco = () => JSON.parse(fs.readFileSync(path.join(pasta, 'shared-scans.json'), 'utf8')).some((x) => x.etiqueta === 'ETQ-7');
+      ok(await mandar(B, { scans: [G], removedKeys: [] }));
+      assert.deepStrictEqual([await expedido(5007), noDisco()], [true, true]);
+      fs.mkdirSync(tmp);   /* (o disco recusa a retirada) */
+      /* o envio do A como o app manda: a retirada do G (duas vezes, de proposito), a chave removida junto (a limpeza antiga) e um bipe novo dele (N) */
+      const envio = { scans: [N], removedKeys: [chave(G)], retiradas: [id(G), id(G)] };
+      r = await mandar(A, envio);
+      assert.deepStrictEqual([r.st, r.j && r.j.ok], [500, false], 'a retirada nao gravou: nao confirma');
+      assert.deepStrictEqual([await expedido(5007), noDisco(), await so()], [true, true, ['ETQ-3@14:31#7600', 'ETQ-7@14:30#7500']], 'o bipe FICA (memoria e disco), e o resto do envio entrou');
+      assert.deepStrictEqual([(await dados(B)).retirados.indexOf(id(G)), await guardada(id(G))], [-1, undefined], 'a retirada que nao gravou nao fica na memoria nem e anunciada pros aparelhos');
+      /* de novo com o disco ruim (o aparelho repete a cada envio): continua tudo igual */
+      r = await mandar(A, envio);
+      assert.deepStrictEqual([r.st, await expedido(5007), noDisco()], [500, true, true]);
+      /* o servidor REINICIA antes de a retirada conseguir gravar (o caso do Codex) */
+      await s.parar();
+      s = await T.subir(pasta);
+      A = await s.entrar('ana'); B = await s.entrar('bia');
+      assert.deepStrictEqual([await expedido(5007), (await dados()).retirados.indexOf(id(G))], [true, -1], 'depois do restart: o bipe continua, sem retirada');
+      fs.rmdirSync(tmp);
+      ok(await mandar(A, envio));
+      const gG = await guardada(id(G));
+      assert.deepStrictEqual([await expedido(5007), noDisco(), await so()], [false, false, ['ETQ-3@14:31#7600']], 'gravou: agora o bipe saiu');
+      assert.deepStrictEqual([gG.por, gG.bipe], ['ana', { etiqueta: 'ETQ-7', numero: '70007', mkt: 'ml', user: 'bia', date: hoje, time: '14:30', photo: FOTO }], 'e a retirada ficou COM o resumo do bipe (nao bipe: null)');
+      /* a retirada JA guardada (gravada antes) continua tirando o bipe mesmo com o disco ruim de novo: ela ja vale */
+      ok(await mandar(B, { scans: [G], removedKeys: [] }));
+      assert.strictEqual(await expedido(5007), false, 'a copia velha nao volta'); }
+
     /* ═══ 8b — BIPADO DE NOVO NO MESMO MINUTO (a chave e a mesma), no aparelho da versao ANTIGA (so removedKeys). Antes: a remocao
        antiga, que o aparelho manda em TODO envio, apagava o bipe novo a cada sincronizacao — o servidor nunca ficava com ele ═══ */
     const so4 = async () => (await noServidor()).filter((x) => /ETQ-4/.test(x));
@@ -207,6 +242,6 @@ const T = require('./_servidor.js');
     const todas = (await s.pedir('GET', '/sync/data?full=1', undefined, A)).j.retirados, quentes = (await dados()).retirados;
     assert.deepStrictEqual([todas.indexOf(id(X)), todas.indexOf(id(V)) >= 0, quentes.indexOf(id(V)), todas.indexOf('S_ETQ-9_' + hoje + '_09:00|1')], [-1, true, -1, -1], 'a vencida saiu; a de 44 dias fica guardada, mas fora da janela quente do aparelho; o registro torto saiu');
     fim = true;
-    console.log('ok — a retirada de um bipe nao volta: a copia velha de outro aparelho fica de fora (tambem depois do restart), o bipe novo entra (ate no mesmo minuto), o de lote fechado fica, a limpeza antiga continua igual, o que nao e bipe e ignorado, o disco que falha nao confirma, o backup leva (com quem retirou e o que o bipe era, sem o nome do cliente), a vencida sai');
+    console.log('ok — a retirada de um bipe nao volta: a copia velha de outro aparelho fica de fora (tambem depois do restart), o bipe novo entra (ate no mesmo minuto), o de lote fechado fica, a limpeza antiga continua igual, o que nao e bipe e ignorado, o disco que falha nao confirma (e o bipe fica ate a retirada gravar, com o resumo dele), o backup leva (com quem retirou e o que o bipe era, sem o nome do cliente), a vencida sai');
   } finally { await s.parar(); try { fs.rmSync(pasta, { recursive: true, force: true }); } catch (e) { /* segue */ } }
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });
