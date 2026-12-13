@@ -68,9 +68,11 @@ está em **Verificado**.
 
 **Pedido que não foi pra Despachado** — antes de mudar a situação, o app lê o
 pedido no Bling: só despacha o que está em **Verificado**. Cancelado é recusado;
-se o pedido foi reaberto (saiu de Verificado), o despacho antigo perde a validade;
-se o Bling não respondeu, fica na fila e tenta de novo em 5 min. O motivo de cada
-um aparece em `/admin/despacho-fila`.
+se o pedido foi reaberto (saiu de Verificado), o despacho antigo perde a validade
+— e não volta sozinho quando o pedido é conferido de novo: ele só sai numa coleta
+nova (outro lote); se o Bling não respondeu, ou respondeu sem dar pra saber a
+situação, fica na fila e tenta de novo em 5 min. O motivo de cada um aparece em
+`/admin/despacho-fila`.
 
 **Nada se perde:** despachos ficam numa fila em disco e saem quando o Bling
 voltar; bipagens e pacotes são gravados com cópia de segurança.

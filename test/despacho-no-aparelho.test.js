@@ -1,0 +1,152 @@
+'use strict';
+/* test/despacho-no-aparelho.test.js — O DESPACHO, NO APARELHO (13/12 — revisao do Codex no PR 41).
+   O codigo do app DE VERDADE (public/01, 02, 03, 05 e 09, carregados como o navegador carrega: no mesmo escopo global), com
+   um servidor de mentira no lugar do apiFetch (anota cada chamada e responde o que o teste mandar) e os temporizadores na mao
+   do teste. O que o servidor faz com isso esta em test/despacho-confere-o-pedido.test.js.
+     · o fechamento do lote manda os pedidos pro /despachar SEM a marca; a RECONCILIACAO do pullFromBling (o pedido "coletado"
+       hoje que o Bling ainda mostra em Verificado) manda COM `reconciliacao: true` — e o servidor que invalidou o despacho nao
+       o traz de volta; so o coletado de HOJE entra, e uma vez a cada 8 min;
+     · o FECHAMENTO DO LOTE (finalizeColeta) manda so os pacotes do lote — o que virou problema nao vai —, SEM a marca;
+     · o plano B (o /despachar nao respondeu: o app muda o pedido ele mesmo, pelo proxy) leva a mesma marca na URL; o pedido que
+       a lista do aparelho diz cancelado nao vai;
+     · no plano B, 409 = o servidor RECUSOU de vez (cancelado, ou saiu de Verificado): nao insiste; 503 = nao deu pra ler agora:
+       segue a tabela de esperas (ou o prazo da pausa, sem gastar tentativa) ate desistir. */
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const PUB = path.join(__dirname, '..', 'public');
+const resp = (status, corpo) => ({ ok: status >= 200 && status < 300, status, json: async () => corpo, text: async () => JSON.stringify(corpo) });
+const vazar = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
+
+function aparelho() {
+  const guardado = {}, chamadas = [], relogio = [], avisos = [];
+  let responder = () => resp(200, {});
+  const el = () => ({ classList: { remove() {}, add() {} }, style: {}, value: '', innerHTML: '', disabled: false, scrollIntoView() {} });
+  const mundo = {
+    console: { log() {}, warn() {}, error() {} },
+    localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(guardado, k) ? guardado[k] : null), setItem: (k, v) => { guardado[k] = String(v); }, removeItem: (k) => { delete guardado[k]; } },
+    document: { getElementById: () => el() },
+    setTimeout: (fn, ms) => { relogio.push({ fn, ms: ms || 0 }); return relogio.length; },
+    clearTimeout() {},
+    toast: (m, t) => avisos.push([m, t]), flash: (m, t) => avisos.push([m, t]),
+    renderMktGrid() {}, updateBadge() {}, renderPkgList() {}, syncToServer() {}, detectNF() {},
+    /* (o que o fechamento do lote chama dos outros arquivos do app: 06, 08 e 12) */
+    canceladosNoLote: () => [], pedidoCancelado: () => false, uploadLotePhotos() {}, closeColeta() {},
+    apiFetch: (caminho, opc) => {
+      const metodo = String((opc && opc.method) || 'GET');
+      chamadas.push([metodo, caminho].concat(opc && opc.body ? [JSON.parse(opc.body)] : []));
+      return Promise.resolve().then(() => responder(metodo, caminho));
+    },
+  };
+  mundo.window = mundo;
+  vm.createContext(mundo);
+  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
+  /* (o que os outros arquivos do app declaram e estes usam) */
+  vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=[]; function getPkgsAtivos(){ return packages.filter(function(p){ return p.date===todayStr(); }); }', mundo);
+  return { mundo, chamadas, relogio, avisos, responde: (f) => { responder = f; },
+    rodar: (codigo) => { const v = vm.runInContext(codigo, mundo); return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); },
+    /* roda o que o app agendou ate aqui (na ordem), e devolve de quanto era cada espera */
+    passar: async () => { const agora = relogio.splice(0); for (const t of agora) { t.fn(); await vazar(); } return agora.map((t) => t.ms); } };
+}
+const DESP = '/bling/pedidos/vendas/%/situacoes/743515';
+const patch = (id, rec) => ['PATCH', DESP.replace('%', id) + (rec ? '?reconciliacao=1' : '')];
+
+(async () => {
+  /* ═══ 1 — o fechamento do lote manda SEM a marca; a reconciliacao, COM ═══ */
+  let a = aparelho();
+  a.responde(() => resp(200, { ok: true, total: 2 }));
+  a.mundo.despacharNoServidor(['11', '12']);
+  await vazar();
+  a.mundo.despacharNoServidor(['13'], true);
+  await vazar();
+  a.mundo.despacharNoServidor(['14'], 'sim');   /* (so o `true` e a marca) */
+  await vazar();
+  assert.deepStrictEqual([a.chamadas, a.relogio.length], [[['POST', '/despachar', { blingIds: ['11', '12'] }], ['POST', '/despachar', { blingIds: ['13'], reconciliacao: true }], ['POST', '/despachar', { blingIds: ['14'] }]], 0],
+    'o lote manda sem a marca (e coleta nova); a reconciliacao manda com; o servidor respondeu: nada de plano B');
+
+  /* ═══ 2 — o /despachar NAO respondeu: o plano B (o PATCH pelo proxy), um pedido a cada 1,2 s — menos o que a lista do aparelho
+     diz cancelado. A marca da reconciliacao vai junto na URL ═══ */
+  a = aparelho();
+  a.rodar("canceladosIds['22']=1;");
+  a.responde((m, c) => (c === '/despachar' ? resp(500, { ok: false }) : resp(200, {})));
+  a.mundo.despacharNoServidor(['21', '22', '23']);
+  await vazar();
+  assert.deepStrictEqual(a.relogio.map((t) => t.ms), [0, 1200], 'dois pedidos agendados (o cancelado ficou de fora), um a cada 1,2 s');
+  await a.passar();
+  assert.deepStrictEqual([a.chamadas.slice(1), a.relogio.length], [[patch('21'), patch('23')], 0], 'o plano B do lote: sem a marca; deu certo, nao agenda mais nada');
+  a = aparelho();
+  a.responde((m, c) => (c === '/despachar' ? resp(503, {}) : resp(200, {})));
+  a.mundo.despacharNoServidor(['31'], true);
+  await vazar(); await a.passar();
+  assert.deepStrictEqual(a.chamadas.slice(1), [patch('31', true)], 'o plano B da reconciliacao: COM a marca (o servidor nao traz de volta o despacho invalidado)');
+  /* a rede caiu no /despachar (o apiFetch rejeita): plano B do mesmo jeito */
+  a = aparelho();
+  a.responde((m, c) => { if (c === '/despachar') throw new Error('sem rede'); return resp(200, {}); });
+  a.mundo.despacharNoServidor(['32']);
+  await vazar(); await a.passar();
+  assert.deepStrictEqual(a.chamadas.slice(1), [patch('32')]);
+
+  /* ═══ 3 — no plano B, 409 = RECUSADO de vez pelo servidor (cancelado, ou saiu de Verificado): nao insiste ═══ */
+  a = aparelho();
+  a.responde((m, c) => (c === '/despachar' ? resp(500, {}) : resp(409, { error: 'pedido CANCELADO no Bling — não foi despachado', recusado: true })));
+  a.mundo.despacharNoServidor(['41']);
+  await vazar(); await a.passar();
+  assert.deepStrictEqual([a.chamadas.slice(1), a.relogio.length], [[patch('41')], 0], '409: uma tentativa so — insistir so gastaria leitura no Bling');
+
+  /* ═══ 4 — 503 = o servidor nao conseguiu ler o pedido agora: tenta de novo pela tabela (20 s, 1 min, 3 min, 7 min) e desiste ═══ */
+  a = aparelho();
+  a.responde((m, c) => (c === '/despachar' ? resp(500, {}) : resp(503, { error: 'o Bling não devolveu o pedido antes de despachar: 503', pendente: true })));
+  a.mundo.despacharNoServidor(['51']);
+  await vazar();
+  const esperas = [];
+  for (let i = 0; i < 8 && a.relogio.length; i++) esperas.push((await a.passar())[0]);
+  assert.deepStrictEqual([esperas, a.chamadas.slice(1).length, a.relogio.length], [[0, 20000, 60000, 180000, 420000], 5, 0], '5 tentativas ao todo, pelas esperas da tabela, e para');
+  /* a pausa do freio (o servidor diz quanto falta): espera o prazo + 5 s, sem gastar tentativa */
+  a = aparelho();
+  let n = 0;
+  a.responde((m, c) => { if (c === '/despachar') return resp(500, {}); n++; return n <= 2 ? resp(503, { error: 'Bling em pausa por limite de requisições', pausaSegundos: 90 }) : resp(200, {}); });
+  a.mundo.despacharNoServidor(['52']);
+  await vazar();
+  const e2 = [];
+  for (let i = 0; i < 8 && a.relogio.length; i++) e2.push((await a.passar())[0]);
+  assert.deepStrictEqual([e2, a.chamadas.slice(1)], [[0, 95000, 95000], [patch('52'), patch('52'), patch('52')]], 'em pausa: espera o prazo informado e tenta de novo');
+
+  /* ═══ 5 — A RECONCILIACAO do pullFromBling: o pedido "coletado" HOJE que o Bling ainda mostra em Verificado (24) e reenviado
+     COM a marca; o coletado em dia anterior volta pra pendente (nao e reenviado); e so uma vez a cada 8 min ═══ */
+  a = aparelho();
+  const hoje = a.rodar('todayStr()');
+  const ontem = new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const pacote = (id, status, date) => ({ id, blingId: id, numero: 'N' + id, etiqueta: 'N' + id, mkt: 'melhorenvio', status, date, colT: '10:00', colTs: Date.now() - 3600000, numeracao: 'TRK' + id, nf: '1' });
+  a.rodar('packages=' + JSON.stringify([pacote(71, 'coletado', hoje), pacote(72, 'pendente', hoje), pacote(73, 'coletado', ontem), pacote(74, 'problema', hoje)]) + ';');
+  const pedido = (id) => ({ id, numero: 'N' + id, situacao: { id: 24 }, data: hoje, transporte: { volumes: [{ numeracao: 'TRK' + id }] } });
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(71), pedido(72), pedido(73), pedido(74)] }) : resp(200, { ok: true, total: 1 })));
+  a.mundo.pullFromBling();
+  await vazar();
+  const despachos = () => a.chamadas.filter((c) => c[1] === '/despachar');
+  assert.deepStrictEqual(despachos(), [['POST', '/despachar', { blingIds: [71], reconciliacao: true }]], 'so o coletado de HOJE ainda em Verificado, e COM a marca');
+  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.date===todayStr();}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['71:coletado', '72:pendente', '73:pendente', '74:problema'],
+    'o de hoje continua coletado; o de ontem que ainda esta em Verificado voltou pra pendente (e por isso nao foi reenviado)');
+  a.mundo.pullFromBling();
+  await vazar();
+  assert.strictEqual(despachos().length, 1, 'outra busca logo depois: nao reenvia (uma vez a cada 8 min)');
+  a.rodar('window._reconciliouEm=Date.now()-9*60*1000;');
+  a.mundo.pullFromBling();
+  await vazar();
+  assert.deepStrictEqual(despachos().slice(1), [['POST', '/despachar', { blingIds: [71], reconciliacao: true }]], 'passados os 8 min: reenvia, de novo com a marca');
+
+  /* ═══ 6 — O FECHAMENTO DO LOTE (finalizeColeta): os pacotes do lote viram "coletado" e vao pro /despachar SEM a marca — e coleta
+     nova (e isso que deixa o servidor despachar o pedido cujo despacho antigo foi invalidado). O que virou problema nao vai ═══ */
+  a = aparelho();
+  const P = (id, etq) => ({ id, blingId: id, numero: etq, etiqueta: etq, mkt: 'melhorenvio', status: 'pendente', date: hoje, colT: null, obs: '' });
+  a.rodar('packages=' + JSON.stringify([P(81, 'E81'), P(82, 'E82'), P(83, 'E83')]) + '; activeMkt="melhorenvio"; colSession=["E81","E82","E83"]; problemaPkgs=["E83"]; fotosVeiculo=["f1","f2","f3"];'
+    + 'scans=' + JSON.stringify(['E81', 'E82', 'E83'].map((e, i) => ({ etiqueta: e, mkt: 'melhorenvio', date: hoje, time: '10:0' + i, ts: 1000 + i, user: 'ana' }))) + ';');
+  a.responde(() => resp(200, { ok: true, total: 2 }));
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: [81, 82] }]], 'o lote: os dois entregues, sem a marca; o do problema ficou de fora');
+  assert.deepStrictEqual(a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), ['E81:coletado', 'E82:coletado', 'E83:problema']);
+  assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).every(function(s){return /^lote_melhorenvio_/.test(s.loteId);})'), true, 'e os bipes ganharam o lote');
+  console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min');
+})().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

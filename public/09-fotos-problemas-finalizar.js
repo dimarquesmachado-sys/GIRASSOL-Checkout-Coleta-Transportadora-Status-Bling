@@ -355,6 +355,9 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // Envia os IDs ao servidor, que faz os PATCHs em background (sobrevive ao app fechar).
 // Se o servidor não responder (ex: deploy ainda sem a rota /despachar), cai no
 // despacho local pelo cliente (comportamento antigo, melhor que não despachar).
+// 13/12 (Codex #41) — `reconciliacao` (true só na chamada do 05-bling-api.js, o pedido "coletado" hoje que o Bling
+// ainda mostra em Verificado): a marca vai pro servidor — e pro plano B também —, que NÃO traz de volta o despacho
+// que ele invalidou (o pedido saiu de Verificado depois da coleta). O fechamento do lote manda sem a marca: é coleta nova.
 function despacharNoServidor(blingIds,reconciliacao){
   apiFetch('/despachar',{method:'POST',body:JSON.stringify(reconciliacao===true?{blingIds:blingIds,reconciliacao:true}:{blingIds:blingIds})})
   .then(function(r){
@@ -365,13 +368,16 @@ function despacharNoServidor(blingIds,reconciliacao){
   .catch(function(e){
     console.warn('⚠ /despachar indisponível ('+e.message+') — usando fallback local');
     // plano B local: pedido cancelado no Bling nunca é movido pra Despachado
-    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id);},idx*1200); });
+    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true);},idx*1200); });
   });
 }
 
-function updateBlingStatus(id){
+function updateBlingStatus(id,reconciliacao){
   // Bling v3: PATCH /pedidos/vendas/{id}/situacoes/{idSituacao} sem body
   console.log('🚚 Movendo para DESPACHADOS: #'+id);
+  // 13/12: este PATCH passa pelo servidor, que antes de mandar pro Bling lê o pedido — a mesma regra da fila
+  // (server.js › vetoDoDespachoPeloApp). 409 = RECUSADO de vez (cancelado, ou saiu de Verificado): insistir não
+  // muda a resposta, só gasta leitura no Bling — pára. 503 = não deu pra ler agora: segue a tabela de esperas.
   // Plano B local (só entra quando o servidor não conseguiu enfileirar). As esperas
   // precisam ser MAIORES que a pausa do freio de 429 no servidor, que começa em 15s:
   // com a repetição antiga de 3s, a tentativa morria antes de chegar ao Bling e o
@@ -380,10 +386,11 @@ function updateBlingStatus(id){
   // caía em t=260s e ainda pegava a pausa, e o pedido era abandonado.
   var ESPERAS = [20000, 60000, 180000, 420000];   // 20s, 1min, 3min, 7min
   function tentarDespacho(tentativa){
-    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515',{method:'PATCH'})
+    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+(reconciliacao===true?'?reconciliacao=1':''),{method:'PATCH'})
     .then(function(r){
       if(r.ok){ console.log('✅ DESPACHADO: #'+id+(tentativa?' (tentativa '+(tentativa+1)+')':'')); return; }
       return r.text().then(function(txt){
+        if(r.status===409){ console.warn('🚫 Despacho #'+id+' RECUSADO pelo servidor — não insiste: '+txt.substring(0,200)); return; }
         var espera = ESPERAS[tentativa];
         // Se o servidor informou QUANTO falta da pausa (503 com pausaSegundos),
         // espera esse tempo real +5s. Tabela fixa podia esgotar antes da liberação

@@ -13,42 +13,24 @@
      · o que esta em Verificado e despachado; o que ja esta em Despachado e resolvido sem repetir o PATCH;
      · nao consegui ler o pedido (5xx, a rede): PENDENTE, sem PATCH, sem contar como desistencia — e sai quando a leitura volta;
      · o pedido que nao existe (404): tentativa permanente, sem PATCH;
-     · o Bling que responde sem a situacao (formato desconhecido): segue como antes desta peca (so pela lista); o pedido que
-       vem sem o envelope `data` e lido do mesmo jeito;
-     · a lista de cancelados continua recusando sozinha, antes de qualquer leitura do pedido; o PATCH que falha continua na fila. */
+     · (Codex #41) o 200 cujo CORPO nao da pra ler (JSON cortado): pendente, temporario, sem PATCH; e o 200 SEM a situacao
+       (formato desconhecido): tambem e "nao sei" — nao despacha, conta como tentativa permanente; o pedido que vem sem o
+       envelope `data` e lido do mesmo jeito;
+     · a lista de cancelados continua recusando sozinha, antes de qualquer leitura do pedido; o PATCH que falha continua na fila;
+     · o despacho invalidado que nao renasce sozinho e o plano B do app: test/despacho-nao-renasce.test.js. */
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const T = require('./_servidor.js');
+const D = require('./_despacho.js');
 
-const DESPACHADO = 743515;
+const DESPACHADO = D.DESPACHADO;
 (async () => {
   const pastas = [];
   const nova = () => { const p = T.pastaNova(); pastas.push(p); return p; };
   let s = null, fim = false;
   process.on('exit', (c) => { if (!fim && c === 0) { console.error('FALHOU: parou no meio'); process.exitCode = 1; } });
   try {
-    /* um servidor com o Bling de mentira: `roteiro` = o que o Bling tem; a lista de cancelados JA LIDA ha 2 min (velha pra regra de 1 min) */
-    async function montar(roteiro0, opc) {
-      const pasta = nova(), bl = nova(), arq = path.join(bl, 'bling.json'), log = path.join(bl, 'bling-chamadas.jsonl');
-      fs.writeFileSync(arq, JSON.stringify(roteiro0)); fs.writeFileSync(log, '');
-      if (!(opc && opc.semLista)) fs.writeFileSync(path.join(pasta, 'cancelados-bling.json'), JSON.stringify({ ids: (opc && opc.cancelados) || [], em: Date.now() - 2 * 60 * 1000 }));
-      const sv = await T.subir(pasta, { bling: bl });
-      const tk = await sv.entrar('ana');
-      const fila = async () => (await sv.pedir('GET', '/admin/despacho-fila?k=' + T.ADMIN_KEY)).j;
-      const ate = async (cond, oque) => { const lim = Date.now() + 20000; for (;;) { const f = await fila(); if (cond(f)) return f; if (Date.now() > lim) throw new Error('nao chegou: ' + oque + ' — ' + JSON.stringify(f).slice(0, 400) + '\n' + sv.saida().slice(-600)); await new Promise((r) => setTimeout(r, 150)); } };
-      return { sv, fila, ate,
-        roteiro: (muda) => { const st = JSON.parse(fs.readFileSync(arq, 'utf8')); fs.writeFileSync(arq, JSON.stringify(Object.assign(st, muda, muda.pedidos ? { pedidos: Object.assign({}, st.pedidos, muda.pedidos) } : {}))); },
-        noBling: (id) => JSON.parse(fs.readFileSync(arq, 'utf8')).pedidos[String(id)],
-        chamadas: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).map((c) => c.m + ' ' + c.c.replace(/\?.*$/, '')),
-        doPedido: (id) => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.c.indexOf('/pedidos/vendas/' + id) === 0).map((c) => c.m + (/situacoes/.test(c.c) ? ' →' + c.c.split('/').pop() : '')),
-        zerar: () => fs.writeFileSync(log, ''),
-        /* (a rodada de antes ainda pode estar no intervalo de 700 ms depois do ultimo pedido — e o POST que chega com ela rodando
-           nao dispara outra: espera ela acabar) */
-        despachar: async (ids) => { await new Promise((r) => setTimeout(r, 1100)); const r = await sv.pedir('POST', '/despachar', { blingIds: ids }, tk); assert.deepStrictEqual([r.st, r.j && r.j.ok], [200, true], JSON.stringify(r)); } };
-    }
-    const falhaDe = (f, id) => f.falhas.filter((x) => x.id === String(id)).map((x) => ({ cancelado: x.cancelado === true, mudou: x.mudou === true, situacao: x.situacao == null ? null : x.situacao, erro: x.ultimoErro }));
-    const naFila = (f, id) => f.fila.filter((x) => x.id === String(id)).map((x) => ({ tentativas: x.tentativas, perm: x.tentativasPerm || 0, transitorio: x.transitorio === true, erro: String(x.ultimoErro || '') }));
+    const { montar, falhaDe, naFila } = D.criar(nova);
 
     /* ═══ 1 — o caso do parecer: a lista de cancelados tem 2 min, a renovacao da 503 — e o pedido JA ESTA cancelado no Bling ═══ */
     let B = await montar({ pedidos: { 5001: 12 }, cancelados: 503 });
@@ -106,12 +88,23 @@ const DESPACHADO = 743515;
     f = await B.ate((x) => x.pendentes === 0, 'os dois sairem');
     assert.deepStrictEqual([B.noBling(5006), B.noBling(5007), f.desistencias_abertas], [DESPACHADO, DESPACHADO, 2], 'o Bling voltou: despachados (o 5006, que antes "nao existia", tambem)');
 
-    /* ═══ 7 — o Bling responde 200 SEM a situacao (formato que eu nao conheco): segue como antes desta peca — manda o PATCH ═══ */
-    B.zerar(); B.roteiro({ pedidos: { 5008: 24 }, get: 'torto' });
+    /* ═══ 7 — (Codex #41) NAO SEI a situacao = nao despacho. O 200 cujo CORPO nao da pra ler (timeout, conexao cortada, JSON
+       truncado): pendente, temporario. O 200 SEM a situacao (formato que eu nao conheco): tambem nao despacha — conta como
+       tentativa permanente (a fila desiste depois de 8 e registra, em vez de reler o pedido pra sempre) ═══ */
+    B.zerar(); B.roteiro({ pedidos: { 5008: 24 }, get: 'ilegivel' });
+    await B.despachar(['5008']);
+    f = await B.ate((x) => naFila(x, 5008).length === 1 && naFila(x, 5008)[0].tentativas === 1, 'a 1a tentativa do 5008');
+    assert.deepStrictEqual([B.doPedido(5008), B.noBling(5008), naFila(f, 5008)[0].perm, naFila(f, 5008)[0].transitorio, /^não consegui ler o corpo do pedido no Bling antes de despachar: /.test(naFila(f, 5008)[0].erro)],
+      [['GET'], 24, 0, true, true], 'o corpo nao deu pra ler: fica na fila, temporario, SEM o PATCH (antes: despachava as cegas) — ' + JSON.stringify(naFila(f, 5008)));
+    B.roteiro({ get: 'torto' });
+    await B.despachar(['5008']);
+    f = await B.ate((x) => naFila(x, 5008).length === 1 && naFila(x, 5008)[0].tentativas === 2, 'a 2a tentativa do 5008');
+    assert.deepStrictEqual([B.doPedido(5008), B.noBling(5008), naFila(f, 5008)[0].perm, naFila(f, 5008)[0].transitorio, naFila(f, 5008)[0].erro],
+      [['GET', 'GET'], 24, 1, false, 'o Bling devolveu o pedido sem a situação — não despachei sem saber'], 'sem a situacao na resposta: nao despacha sem saber (conta como permanente)');
+    B.roteiro({ get: null });
     await B.despachar(['5008']);
     f = await B.ate((x) => x.pendentes === 0, 'o 5008 sair');
-    assert.deepStrictEqual([B.doPedido(5008), B.noBling(5008)], [['GET', 'PATCH →' + DESPACHADO], DESPACHADO], 'sem a situacao na resposta: uma surpresa de formato nao para a expedicao');
-    assert.ok(/sem a situação — despachando como antes/.test(B.sv.saida()), 'e avisa no log');
+    assert.deepStrictEqual([B.doPedido(5008), B.noBling(5008)], [['GET', 'GET', 'GET', 'PATCH →' + DESPACHADO], DESPACHADO], 'a situacao voltou a vir: despachado');
     /* o pedido que vem direto, sem o envelope `data` (o servidor ja le assim em outras rotas): a situacao e lida do mesmo jeito */
     B.zerar(); B.roteiro({ pedidos: { 5009: 9 }, get: 'cru' });
     await B.despachar(['5009']);
@@ -144,6 +137,6 @@ const DESPACHADO = 743515;
       [['GET'], 12, [{ cancelado: false, mudou: true, situacao: 12, erro: 'o pedido saiu de Verificado (situação 12 no Bling) — o despacho antigo não vale mais, não foi despachado' }], ['GET', 'PATCH →' + DESPACHADO], DESPACHADO],
       'sem a lista e sem as situacoes: o cancelado nao sai mesmo assim; o de Verificado sai');
     fim = true;
-    console.log('ok — a consulta decisiva antes do despacho: a lista de cancelados velha nao decide sozinha (o cancelado e recusado sem PATCH), o pedido reaberto invalida o despacho antigo, o de Verificado sai, o ja despachado nao repete, o que nao deu pra ler fica pendente e sai depois, o inexistente conta como permanente, o formato desconhecido segue como antes, a lista continua recusando sozinha');
+    console.log('ok — a consulta decisiva antes do despacho: a lista de cancelados velha nao decide sozinha (o cancelado e recusado sem PATCH), o pedido reaberto invalida o despacho antigo, o de Verificado sai, o ja despachado nao repete, o que nao deu pra ler (erro, corpo cortado, sem a situacao) fica pendente e sai depois, o inexistente conta como permanente e a lista continua recusando sozinha');
   } finally { if (s) await s.parar(); for (const p of pastas) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* segue */ } } }
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });
