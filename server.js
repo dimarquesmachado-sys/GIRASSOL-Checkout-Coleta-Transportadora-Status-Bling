@@ -876,10 +876,26 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   }
 
   const blingPath = req.path.replace('/bling', '');
-  const query = req.url.includes('?') ? req.url.substring(req.url.indexOf('?')) : '';
+  // O PATCH que passa por aqui é só o DESPACHO (proxyBlingPermitido): o plano B do app. O que vem na URL depois do
+  // `?` é recado do app pra cá (a marca de reconciliação, o anti-cache) — não vai pro Bling.
+  const ehDespacho = req.method === 'PATCH';
+  const query = !ehDespacho && req.url.includes('?') ? req.url.substring(req.url.indexOf('?')) : '';
   const url = BLING_BASE + blingPath + query;
+  const idDespacho = ehDespacho ? (blingPath.match(/^\/pedidos\/vendas\/(\d+)\/situacoes\/\d+$/) || [])[1] : null;
 
+  if (ehDespacho) {
+    if (!idDespacho) return res.status(403).json({ error: 'operação não permitida por este caminho' });
+    // (Codex #41, 4ª revisão) um caminho por vez em cada pedido: a fila (ou outro plano B) está com ele agora — não
+    // leio, não registro, não mudo: o app tenta de novo pela tabela de esperas dele
+    if (despachoNaFila === idDespacho || despachoNoProxy.has(idDespacho)) return res.status(503).json({ error: 'este pedido está sendo despachado agora por outro caminho — tente de novo', pendente: true });
+    despachoNoProxy.add(idDespacho);
+  }
   try {
+    // 13/12 — o despacho pelo app obedece à MESMA regra da fila: lê o pedido antes (vetoDoDespachoPeloApp)
+    if (ehDespacho) {
+      const veto = await vetoDoDespachoPeloApp(idDespacho, req.query.reconciliacao === '1', loteValido(req.query.lote));
+      if (veto) return res.status(veto.status).json(veto.corpo);
+    }
     const writeMethod = ['POST','PUT','PATCH','DELETE'].includes(req.method);
     if(writeMethod) await sleep(700);
 
@@ -894,6 +910,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
       console.log('🧾 NF request:', url);
       console.log('🧾 NF response:', JSON.stringify(data).substring(0,300));
     }
+    // o despacho pelo app que deu certo fecha as desistências abertas do pedido (como a fila faz)
+    if (ehDespacho && r.ok && fecharDesistencias(idDespacho)) saveDespachoFila();
     // Bling 401 vira 502 para não confundir com erro de sessão do nosso servidor
     const statusOut = r.status === 401 ? 502 : r.status;
     res.status(statusOut).json(data);
@@ -907,6 +925,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
     }
     console.error('Erro proxy Bling:', err.message);
     res.status(500).json({ error: err.message });
+  } finally {
+    if (ehDespacho) despachoNoProxy.delete(idDespacho);   // solta o pedido (só chega aqui quem pegou a trava, acima)
   }
 });
 
@@ -935,6 +955,65 @@ app.get('/info/pedido/:id', async (req, res) => {
 // em VERIFICADO. Aqui o servidor garante o despacho independente do app.
 // blingFetch já cuida de renovação de token, rate-limit 429 e retry.
 const DESPACHADO_ID = 743515;
+const VERIFICADO_ID = 24;   // a situação de onde o despacho sai (o app só lista o que está em Verificado)
+
+// ── A CONSULTA DECISIVA ANTES DO DESPACHO (13/12 — revisão do Codex de 13/12, item 2.4) ───────
+// Os dois casos do parecer:
+//   · a lista de cancelados tinha 2 min, a renovação deu 503 e a fila SEGUIU com a lista velha: o pedido já
+//     estava cancelado e foi mandado pra Despachado (o PATCH tira a venda do cancelamento);
+//   · o Mover reabriu o pedido (Verificado 24 → Atendido 9) e um despacho ANTIGO, ainda na fila, pediu
+//     Despachado assim mesmo.
+// A lista de cancelados continua (é ela que trava o bipe e o lote no app), mas não decide mais sozinha: antes
+// do PATCH lê-se a situação DE AGORA do próprio pedido no Bling. A regra é UMA SÓ (oQueFazerComOPedido) pros DOIS
+// caminhos que mudam o pedido pra Despachado — a fila (processarFilaDespacho) e o plano B do app, que passa pelo
+// proxy (PATCH /bling/pedidos/vendas/{id}/situacoes/743515 — vetoDoDespachoPeloApp):
+//   · não consegui ler (rede, 5xx, 429, 401, a pausa, o corpo que não deu pra ler): o despacho fica PENDENTE —
+//     nunca às cegas;
+//   · o Bling respondeu 200 SEM a situação (formato que eu não conheço): também é "não sei" — não despacha. Conta
+//     como tentativa PERMANENTE (a fila desiste depois de DESPACHO_MAX_TENT e registra), pra não reler o mesmo
+//     pedido de 5 em 5 min pra sempre;
+//   · está numa situação de cancelamento: recusado (como a lista já fazia);
+//   · já está em Despachado: resolvido, sem repetir o PATCH;
+//   · está em Verificado: segue pro PATCH;
+//   · está em OUTRA situação (o Mover reabriu, alguém mexeu): o despacho antigo perde a validade — sai da
+//     fila e fica registrado nas desistências, com a situação que tinha (nada é apagado). E NÃO RENASCE sozinho
+//     (Codex #41): a reconciliação do app — o pedido "coletado" hoje que o Bling mostra em Verificado — não
+//     reenfileira o despacho invalidado (reconciliacaoBarrada). Só uma coleta NOVA despacha: o fechamento de um
+//     lote (que manda o pedido sem a marca de reconciliação), ou a reconciliação que diz OUTRO lote.
+//     CADA DESPACHO É DE UM LOTE (o parecer: "associar cada despacho a […] volume e ciclo"): o fechamento do lote
+//     manda o `lote` dele, no /despachar e no plano B; a entrada da fila e o registro da invalidação guardam os
+//     lotes da operação. A operação invalidada não volta por caminho nenhum (operacaoInvalidada): nem o plano B
+//     do MESMO lote que ainda estava tentando no aparelho, nem o mesmo envio repetido, nem uma entrada que tenha
+//     ficado na fila. Outro lote é coleta nova. (O aparelho com a tela antiga não manda o lote: segue como antes.)
+// Custo no Bling: 1 leitura a mais por pedido despachado, pelo ritmo global (blingFetch).
+// → { lida: true, id: <n> } | { lida: false, erro, transitorio }
+async function situacaoDoPedidoNoBling(id) {
+  let r;
+  try { r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + id, { timeout: 30000 }); }
+  catch (e) { return { lida: false, erro: 'não consegui ler o pedido no Bling antes de despachar: ' + String((e && e.message) || e).slice(0, 120), transitorio: true }; }
+  if (!r.ok) {
+    let t = ''; try { t = (await r.text()).substring(0, 120); } catch (e) { /* sem corpo */ }
+    // os mesmos temporários do PATCH (401/429/408/5xx); o resto (400, 404: pedido que não existe) é permanente
+    return { lida: false, erro: 'o Bling não devolveu o pedido antes de despachar: ' + r.status + (t ? ' ' + t : ''), transitorio: r.status === 401 || r.status === 429 || r.status === 408 || r.status >= 500 };
+  }
+  // corpo ilegível (timeout, conexão cortada, JSON truncado): NÃO SEI a situação — pendente, nunca às cegas
+  let d = null;
+  try { d = await r.json(); }
+  catch (e) { return { lida: false, erro: 'não consegui ler o corpo do pedido no Bling antes de despachar: ' + String((e && e.message) || e).slice(0, 120), transitorio: true }; }
+  const ped = d && typeof d === 'object' ? (d.data && typeof d.data === 'object' ? d.data : d) : null;
+  const sid = ped && ped.situacao && typeof ped.situacao === 'object' ? Number(ped.situacao.id) : NaN;
+  if (!(Number.isInteger(sid) && sid > 0)) return { lida: false, erro: 'o Bling devolveu o pedido sem a situação — não despachei sem saber', transitorio: false };
+  return { lida: true, id: sid };
+}
+// A REGRA: o que fazer com o pedido, pela situação que acabei de ler. Uma só, pra fila e pro plano B do app.
+// → 'esperar' (não li) | 'cancelado' | 'feito' (já está em Despachado) | 'mudou' (saiu de Verificado) | 'despachar'
+function oQueFazerComOPedido(sit) {
+  if (!sit || !sit.lida) return 'esperar';
+  if (sitCancel.ids.indexOf(sit.id) !== -1) return 'cancelado';
+  if (sit.id === DESPACHADO_ID) return 'feito';
+  if (sit.id !== VERIFICADO_ID) return 'mudou';
+  return 'despachar';
+}
 // ── FILA DURÁVEL DE DESPACHO (11/08) ─────────────────────────────────────────
 // ANTES: /despachar respondia "ok" e rodava um laço só na MEMÓRIA do processo.
 // Deploy, restart ou crash no meio levava embora o que faltava: o operador via o
@@ -945,6 +1024,20 @@ const DESPACHO_FILE = '/data/despacho-fila.json';
 let despachoFila = [];      // [{id, tentativas, ultimoErro, ts}]
 let despachoFalhas = [];    // desistências, guardadas p/ consulta
 let despachoRodando = false;
+// ── UM CAMINHO POR VEZ EM CADA PEDIDO (Codex #41, 4ª revisão) ───────────────────────────────────
+// A fila e o plano B do app (o proxy) fazem a mesma coisa em dois tempos: LEEM o pedido no Bling e só depois
+// mudam (o PATCH, ou o registro da recusa + a saída da fila). Com os dois no MESMO pedido ao mesmo tempo, um agia
+// em cima do que o outro tinha acabado de desfazer — o caso reproduzido: a fila leu 24 e a resposta atrasou; nesse
+// meio o plano B leu 9, gravou a invalidação, tirou a entrada da fila e respondeu 409; a resposta atrasada chegou e
+// a fila mandou o PATCH do despacho recém-invalidado (e fechou o registro). Agora o pedido que um caminho está
+// lendo/mudando é DELE até acabar: a fila pula o que está com o plano B (fica pra próxima rodada), e o plano B
+// responde 503 "tente de novo" pro que está com a fila (ou com outro plano B) — sem ler, sem registrar, sem mudar.
+// Cada um decide em cima da PRÓPRIA leitura, sem o outro no meio.
+let despachoNaFila = null;            // o pedido que a rodada da fila está lendo/mudando AGORA (uma rodada por vez: um só)
+const despachoNoProxy = new Set();    // os pedidos que o plano B está lendo/mudando agora
+// A decisão do pedido está tomada (e gravada): a fila SOLTA o pedido antes do intervalo do ritmo — a trava cobre da
+// leitura à decisão, não a espera entre um pedido e outro.
+const soltaEEspera = () => { despachoNaFila = null; return sleep(700); };
 const DESPACHO_MAX_TENT = 8;
 
 function loadDespachoFila() {
@@ -982,6 +1075,116 @@ function saveDespachoFila() {
     console.error('❌ Erro ao salvar fila de despacho:', e.message);
     return false;
   }
+}
+// O registro do despacho RECUSADO (cancelado, ou o pedido saiu de Verificado) — o mesmo na fila e no plano B do app.
+function desistenciaPorRecusa(id, oQue, sitId, tent, lotes) {
+  const d = { id: String(id), tentativas: 0, tentativasPerm: 0 };
+  if (oQue === 'cancelado') { d.cancelado = true; if (sitId != null) d.situacao = sitId; d.ultimoErro = 'pedido CANCELADO no Bling — não foi despachado'; }
+  else {
+    d.tentativas = (tent && tent.tentativas) || 0; d.tentativasPerm = (tent && tent.tentativasPerm) || 0;
+    d.mudou = true; d.situacao = sitId;
+    d.ultimoErro = 'o pedido saiu de Verificado (situação ' + sitId + ' no Bling) — o despacho antigo não vale mais, não foi despachado';
+  }
+  if (lotes && lotes.length) d.lotes = lotes;   // de que lote(s) era a operação recusada
+  d.em = new Date().toISOString();
+  return d;
+}
+// O lote que o app manda (o id que ele cria ao fechar o lote: lote_<marketplace>_<ms>) — o que não tem essa cara é ignorado.
+const loteValido = (v) => (typeof v === 'string' && /^lote_[A-Za-z0-9_-]{1,60}$/.test(v) ? v : null);
+const juntarLotes = (a, b) => [].concat(Array.isArray(a) ? a : [], Array.isArray(b) ? b : []).filter((x, i, l) => loteValido(x) && l.indexOf(x) === i).slice(-10);
+// O último registro ABERTO do pedido (as desistências entram em ordem; o despacho que dá certo fecha as anteriores).
+function ultimaDesistenciaAberta(id) {
+  for (let i = despachoFalhas.length - 1; i >= 0; i--) {
+    const f = despachoFalhas[i];
+    if (f && String(f.id) === String(id) && !f.resolvidoEm) return f;
+  }
+  return null;
+}
+// O despacho do pedido foi INVALIDADO (ele saiu de Verificado) e nada veio depois? Então a reconciliação não o traz
+// de volta. Se depois da invalidação veio uma coleta nova que falhou (outra desistência, mais nova), essa coleta
+// ainda está devendo o despacho: a reconciliação pode reenviar.
+function despachoInvalidado(id) { const f = ultimaDesistenciaAberta(id); return !!(f && f.mudou === true); }
+// ESTA operação (a do lote `lote`) JÁ FOI invalidada alguma vez? Então ela não volta — venha por onde vier, e não
+// importa o que veio depois (Codex #41, 3ª revisão): outra invalidação, de outro lote, que passou a ser o último
+// registro; ou a coleta nova que deu certo e resolveu os registros. Procura em TODOS os registros do pedido. Sem o
+// lote (o aparelho com a tela antiga) não dá pra saber: false, e vale o que valia.
+function operacaoInvalidada(id, lote) {
+  if (!lote) return false;
+  return despachoFalhas.some(f => f && f.mudou === true && String(f.id) === String(id) && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1);
+}
+// A RECONCILIAÇÃO deste pedido fica barrada? Ela diz de que lote é a coleta (o lote do bipe de hoje, no aparelho):
+//   · a operação DESSE lote já foi invalidada: barrada — é o despacho antigo tentando voltar;
+//   · não há despacho invalidado em aberto: passa, como sempre;
+//   · há, e é de OUTRO lote: passa — é a coleta NOVA do mesmo pedido, que não pode ficar sem o reenvio (o /despachar
+//     dela falhou e o plano B morreu com o app fechado: sem isto o pacote saía e o pedido ficava em Verificado);
+//   · há, e não dá pra saber de que lote (a reconciliação veio sem o lote — a tela antiga —, ou algum registro aberto
+//     não guardou o dele): barrada, como era.
+function reconciliacaoBarrada(id, lote) {
+  if (operacaoInvalidada(id, lote)) return true;
+  if (!despachoInvalidado(id)) return false;
+  const abertas = despachoFalhas.filter(f => f && f.mudou === true && String(f.id) === String(id) && !f.resolvidoEm);
+  return !(lote && abertas.every(f => Array.isArray(f.lotes) && f.lotes.length > 0));
+}
+// Despachou (ou já estava em Despachado): as desistências abertas do pedido ficam resolvidas — senão continuam
+// aparecendo na rota admin como se precisassem de intervenção.
+function fecharDesistencias(id) {
+  let n = 0;
+  despachoFalhas.forEach(f => { if (f && String(f.id) === String(id) && !f.resolvidoEm) { f.resolvidoEm = new Date().toISOString(); n++; } });
+  return n;
+}
+// ── O PLANO B DO APP (o PATCH pelo proxy) OBEDECE À MESMA REGRA (13/12) ──────────────────────────
+// Quando o /despachar não consegue guardar a fila, o app muda o pedido pra Despachado ele mesmo, pelo proxy. Antes
+// isso era um PATCH direto: sem ler o pedido, e só com a lista de cancelados que o APARELHO tinha. Agora, antes de
+// deixar o PATCH passar:
+//   · a reconciliação (?reconciliacao=1) de um despacho invalidado: recusada sem nem ler (409) — menos a que diz o
+//     lote (&lote=…) de uma coleta NOVA do mesmo pedido (reconciliacaoBarrada);
+//   · cancelado (pela lista ou pela leitura) ou fora de Verificado: recusado (409) e registrado nas desistências,
+//     uma vez — o app não insiste no 409;
+//   · não consegui ler: 503 — o app tenta de novo mais tarde (com `pausaSegundos` quando é a pausa do freio);
+//   · já está em Despachado: resolvido (200), sem repetir o PATCH;
+//   · em Verificado: devolve null e o proxy segue com o PATCH.
+// (Codex #41, 2ª revisão) A recusa daqui também TIRA DA FILA a entrada do mesmo pedido, na mesma gravação: o /despachar
+// pode ter guardado a fila e só a resposta se perdido (é assim que o plano B começa) — e a entrada que ficasse lá
+// despacharia sozinha quando o pedido voltasse pra Verificado. E o plano B do MESMO lote que já foi invalidado (o
+// aparelho ainda tentando, pela tabela de esperas) é recusado sem ler.
+// → null (pode despachar) | { status, corpo }
+async function vetoDoDespachoPeloApp(id, reconciliacao, lote) {
+  id = String(id);
+  if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
+    return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
+  }
+  let oQue = 'cancelado', sit = null;
+  if (!pedidoEstaCancelado(id)) { sit = await situacaoDoPedidoNoBling(id); oQue = oQueFazerComOPedido(sit); }
+  if (oQue === 'despachar') return null;
+  if (oQue === 'feito') { if (fecharDesistencias(id)) saveDespachoFila(); return { status: 200, corpo: { ok: true, jaDespachado: true } }; }
+  if (oQue === 'esperar') {
+    if (blingPausado()) return { status: 503, corpo: { error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() } };
+    return { status: 503, corpo: { error: sit.erro, pendente: true } };
+  }
+  const daFila = despachoFila.find(x => String(x.id) === id);
+  const lotes = juntarLotes(lote ? [lote] : [], daFila && daFila.lotes);
+  const d = desistenciaPorRecusa(id, oQue, sit ? sit.id : null, null, lotes);
+  const ult = ultimaDesistenciaAberta(id);
+  const filaAntes = despachoFila, repete = !!(ult && (oQue === 'mudou' ? ult.mudou === true : ult.cancelado === true)), lotesAntes = repete ? ult.lotes : null;
+  let mudouAlgo = false;
+  if (repete) {   // a mesma recusa não entra duas vezes
+    const todos = juntarLotes(ult.lotes, lotes);   // (só soma o lote de quem tentou agora)
+    if (todos.length !== (Array.isArray(ult.lotes) ? ult.lotes.length : 0)) { ult.lotes = todos; mudouAlgo = true; }
+  } else {
+    d.peloApp = true;
+    despachoFalhas.push(d); mudouAlgo = true;
+  }
+  if (daFila) { despachoFila = despachoFila.filter(x => String(x.id) !== id); mudouAlgo = true; }   // a entrada da fila do mesmo pedido sai junto
+  // (Codex #41, 3ª revisão) A RECUSA SÓ VALE GRAVADA: o 409 faz o aparelho parar de tentar — se o registro e a saída
+  // da fila ficassem só na memória, um restart traria o despacho antigo de volta (pela fila do disco, ou pela
+  // reconciliação). Não gravou: desfaz tudo (a memória fica igual ao disco) e responde 503 — o aparelho tenta de novo.
+  if (mudouAlgo && !saveDespachoFila()) {
+    despachoFila = filaAntes;
+    if (repete) { if (lotesAntes === undefined) delete ult.lotes; else ult.lotes = lotesAntes; } else despachoFalhas.pop();
+    return { status: 503, corpo: { error: 'não consegui gravar a recusa do despacho — tente de novo', pendente: true } };
+  }
+  console.warn((oQue === 'cancelado' ? '🚫' : '↩') + ' Despacho do #' + id + ' pelo app recusado: ' + d.ultimoErro);
+  return { status: 409, corpo: { error: d.ultimoErro, recusado: true, cancelado: oQue === 'cancelado', mudou: oQue === 'mudou', situacao: d.situacao == null ? null : d.situacao } };
 }
 
 async function processarFilaDespacho() {
@@ -1021,17 +1224,58 @@ async function processarFilaDespacho() {
         break;
       }
       if (!despachoFila.some(x => x.id === item.id)) continue; // já saiu da fila
+      if (despachoNoProxy.has(String(item.id))) continue;      // o plano B está com este pedido agora: fica pra próxima rodada
+      despachoNaFila = String(item.id);                        // (um caminho por vez em cada pedido — solto na decisão, ou no fim da rodada)
       // 28/11: pedido CANCELADO no Bling não é despachado — o PATCH tiraria a venda do
       // cancelamento. Sai da fila e fica registrado nas desistências (rota admin).
       if (pedidoEstaCancelado(item.id)) {
         despachoFila = despachoFila.filter(x => x.id !== item.id);
-        despachoFalhas.push({ id: item.id, tentativas: 0, tentativasPerm: 0, cancelado: true, ultimoErro: 'pedido CANCELADO no Bling — não foi despachado', em: new Date().toISOString() });
+        despachoFalhas.push(desistenciaPorRecusa(item.id, 'cancelado', null));
         console.warn('🚫 Despacho do #' + item.id + ' recusado: pedido está CANCELADO no Bling');
         saveDespachoFila();
         continue;
       }
       let sucesso = false, erro = '', transitorio = false;
-      try {
+      // (Codex #41) a operação que JÁ foi invalidada não é executada, nem lida: sai da fila (o registro já existe)
+      if ((item.lotes || []).some(l => operacaoInvalidada(item.id, l))) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        console.warn('↩ Despacho do #' + item.id + ' largado da fila: a operação desse lote já tinha sido invalidada');
+        saveDespachoFila();
+        continue;
+      }
+      // 13/12 — a consulta decisiva: a situação DE AGORA do pedido (ver situacaoDoPedidoNoBling)
+      const sit = await situacaoDoPedidoNoBling(item.id);
+      const oQue = oQueFazerComOPedido(sit);
+      if (oQue === 'cancelado') {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        despachoFalhas.push(desistenciaPorRecusa(item.id, 'cancelado', sit.id));
+        console.warn('🚫 Despacho do #' + item.id + ' recusado: o pedido está CANCELADO no Bling (situação ' + sit.id + ', lida agora)');
+        saveDespachoFila();
+        await soltaEEspera();
+        continue;
+      }
+      let semGravar = false;
+      if (oQue === 'mudou') {
+        const filaAntes = despachoFila;
+        // (Codex #41, 4ª revisão) a entrada como está AGORA, depois da espera da leitura: o /despachar pode ter somado
+        // outro lote a ela nesse meio — a invalidação é da entrada inteira que sai da fila, com todos os lotes dela
+        const atual = despachoFila.find(x => x.id === item.id) || item;
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        despachoFalhas.push(desistenciaPorRecusa(item.id, 'mudou', sit.id, atual, juntarLotes(atual.lotes)));
+        if (saveDespachoFila()) {
+          console.warn('↩ Despacho do #' + item.id + ' invalidado: o pedido não está mais em Verificado (situação ' + sit.id + ' no Bling)');
+          await soltaEEspera();
+          continue;
+        }
+        // (Codex #41, 3ª revisão) a invalidação que NÃO foi pro disco não vale (um restart traria o despacho de volta
+        // sem ela): desfaz — a memória fica igual ao disco — e o despacho fica PENDENTE, sem o PATCH, pra próxima rodada
+        despachoFila = filaAntes; despachoFalhas.pop();
+        semGravar = true; erro = 'o pedido saiu de Verificado (situação ' + sit.id + '), mas não consegui gravar a invalidação do despacho — fica pendente'; transitorio = true;
+      }
+      if (semGravar) { /* (cai na conta de tentativa, abaixo) */ }
+      else if (oQue === 'esperar') { erro = sit.erro; transitorio = sit.transitorio; }   // não li: fica pendente, SEM o PATCH
+      else if (oQue === 'feito') sucesso = true;                                  // já está em Despachado: resolvido, sem repetir
+      else try {
         // timeout explícito: sem ele uma conexão pendurada (node-fetch 2 não tem
         // timeout padrão) travaria a fila inteira para sempre.
         const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + item.id + '/situacoes/' + DESPACHADO_ID, { method: 'PATCH', timeout: 30000 });
@@ -1053,7 +1297,7 @@ async function processarFilaDespacho() {
         // Se este pedido já tinha desistido antes, marca a desistência como
         // resolvida — senão continua aparecendo na rota admin como se precisasse
         // de intervenção.
-        despachoFalhas.forEach(f => { if (f.id === item.id && !f.resolvidoEm) f.resolvidoEm = new Date().toISOString(); });
+        fecharDesistencias(item.id);
         console.log('✅ DESPACHADO (fila): #' + item.id);
       } else {
         const alvo = despachoFila.find(x => x.id === item.id);
@@ -1076,7 +1320,7 @@ async function processarFilaDespacho() {
         }
       }
       saveDespachoFila();
-      await sleep(700); // throttle entre PATCHs — respeita o limite ~3 req/s do Bling
+      await soltaEEspera(); // throttle entre PATCHs — respeita o limite ~3 req/s do Bling
     }
     // Pedidos que entraram DURANTE esta rodada não estavam no snapshot: roda de
     // novo já, em vez de deixá-los esperando os 5 min do timer.
@@ -1088,6 +1332,7 @@ async function processarFilaDespacho() {
     // A trava é liberada UMA vez, aqui. Agendar o reprocessamento depois evita
     // liberar uma trava que já pertence a outra rodada.
     despachoRodando = false;
+    despachoNaFila = null;
     // Se o timer de retomada disparou enquanto esta rodada ainda lia o corpo de um
     // 429, ele voltou sem fazer nada (trava ativa). Reagenda aqui para a fila não
     // ficar esperando o ciclo de 5 min.
@@ -1108,13 +1353,31 @@ async function processarFilaDespacho() {
 }
 
 app.post('/despachar', requireAuth, (req, res) => {
-  const { blingIds } = req.body;
+  const { blingIds, reconciliacao } = req.body;
   if (!Array.isArray(blingIds) || blingIds.length === 0) return res.status(400).json({ error: 'blingIds obrigatório' });
-  const ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
+  let ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
+  const lote = loteValido(req.body.lote);   // de que lote é este envio (o fechamento do lote manda o dele; a reconciliação, o do bipe de hoje)
+  // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
+  // que foi INVALIDADO (o pedido saiu de Verificado e voltou): só uma coleta NOVA vale — o envio sem a marca (o
+  // fechamento de um lote), ou a reconciliação de OUTRO lote, que não o invalidado (reconciliacaoBarrada).
+  if (reconciliacao === true) {
+    const livres = ids.filter(id => !reconciliacaoBarrada(id, lote));
+    if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
+    ids = livres;
+    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length });
+  } else if (lote) {
+    // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
+    const livres = ids.filter(id => !operacaoInvalidada(id, lote));
+    if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
+    ids = livres;
+    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length });
+  }
   // GRAVA ANTES de responder: se o processo cair agora, a fila continua no disco.
   const naFila = new Set(despachoFila.map(x => x.id));
   const antes = despachoFila.slice();
-  ids.forEach(id => { if (!naFila.has(id)) despachoFila.push({ id, tentativas: 0, ts: Date.now() }); });
+  // (o pedido que já estava na fila ganha o lote deste envio — objeto novo: se a gravação falhar, o `antes` volta inteiro)
+  if (lote) despachoFila = despachoFila.map(x => (ids.indexOf(x.id) !== -1 && (x.lotes || []).indexOf(lote) === -1 ? Object.assign({}, x, { lotes: juntarLotes(x.lotes, [lote]) }) : x));
+  ids.forEach(id => { if (!naFila.has(id)) despachoFila.push(Object.assign({ id, tentativas: 0, ts: Date.now() }, lote ? { lotes: [lote] } : {})); });
   // Se não conseguiu gravar, NÃO confirma: o cliente precisa saber pra cair no
   // fallback dele. Confirmar aqui faria o operador fechar o lote achando que está
   // garantido, e um restart levaria os despachos embora.
@@ -2040,8 +2303,12 @@ function renovarCanceladosSePreciso() {
 // cancelada: "saiu do galpão?". Tudo é bipado aqui antes de ir pro motorista,
 // então este é o registro mais forte que existe.
 //   GET /info/expedido?ids=<id do pedido no Bling>[,<id>…]&k=ADMIN_KEY   (até 20)
-//   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado } } }
+//   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado, lote_fechado } } }
 //   conhecido=false = o pedido nunca entrou na expedição (ou saiu da guarda de 45 dias).
+//   13/12 (revisão do Codex de 13/12, item 2.3 — "O contrato atual confunde leitura da etiqueta com entrega
+//   física"): `lote_fechado` — o lote de algum bipe deste pedido já FECHOU? true = foi num lote fechado;
+//   false = está bipado, mas nenhum lote dele fechou (o pacote está no galpão, ou sendo carregado: ainda dá
+//   pra tirar do lote); null = não há bipe. Campo novo, só soma: quem não o conhece segue lendo `bipado`.
 //   29/11: o pedido que SAIU DA LISTA ainda pendente (o Bling tira o cancelado de Verificado
 //   e o app o remove) continua conhecido por 7 dias: status 'pendente', saiu_da_lista=true,
 //   e `bipado` conferido do mesmo jeito. Sem isso, justo o cancelado virava "nunca vi".
@@ -2059,12 +2326,13 @@ app.get('/info/expedido', (req, res) => {
       // só vale o registro inteiro e do próprio pedido; saiu pendente (é o único jeito de entrar lá)
       if (s && s.p && s.p.blingId != null && String(s.p.blingId) === id && s.em >= Date.now() - REMOVIDO_TTL) { p = { blingId: s.p.blingId, numero: s.p.numero, status: 'pendente' }; saiu = true; }
     }
-    if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false }; return; }
+    if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false, lote_fechado: null }; return; }
     // bipagem: casamento EXATO pelo número do pedido (nada de "contém")
     const num = String(p.numero == null ? '' : p.numero);
-    const bipe = num ? sharedScans.find(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : null;
+    const bipes = num ? sharedScans.filter(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : [];
     pedidos[id] = { conhecido: true, status: p.status || null, coletado: p.status === 'coletado',
-      coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: !!bipe };
+      coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: bipes.length > 0,
+      lote_fechado: bipes.length ? bipes.some(s => !!s.loteId) : null };
     if (saiu) pedidos[id].saiu_da_lista = true;
   });
   res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });

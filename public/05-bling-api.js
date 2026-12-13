@@ -790,7 +790,14 @@ function pullFromBling(){
       if(presos.length>0){
         window._reconciliouEm=agoraRec;
         console.log('🔧 Reconciliação: '+presos.length+' coletado(s) ainda em Verificado → re-despachando');
-        if(typeof despacharNoServidor==='function') despacharNoServidor(presos);
+        // 13/12 (Codex #41): a reconciliação diz DE QUE LOTE é a coleta de cada pedido (o lote do bipe de hoje). O servidor
+        // barra a do lote cujo despacho ele invalidou (o pedido saiu de Verificado) e deixa passar a da coleta NOVA do
+        // mesmo pedido — que, sem isto, ficava sem reenvio. Sem o lote (o bipe ainda não chegou neste aparelho): vai sem.
+        if(typeof despacharNoServidor==='function'){
+          var porLote={};
+          presos.forEach(function(id){ var l=loteDoBipeDeHoje(existingMap[id])||''; (porLote[l]=porLote[l]||[]).push(id); });
+          Object.keys(porLote).forEach(function(l){ despacharNoServidor(porLote[l],true,l||undefined); });
+        }
       }
     }
 

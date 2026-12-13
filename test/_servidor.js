@@ -21,13 +21,15 @@ function portaLivre() {
 }
 function pastaNova() { return fs.mkdtempSync(path.join(os.tmpdir(), 'expedicao-teste-')); }
 
-async function subir(pasta) {
+/* `opc.bling`: uma pasta — as chamadas ao Bling vao pro Bling de mentira do test/_preparo.js (com um token de teste) */
+async function subir(pasta, opc) {
   const porta = await portaLivre();
+  const comBling = opc && opc.bling ? { EXPEDICAO_TESTE_BLING: opc.bling, BLING_ACCESS_TOKEN: 'token-de-teste' } : {};
   const saida = [];
   const proc = spawn(process.execPath, ['-r', path.join(__dirname, '_preparo.js'), path.join(RAIZ, 'server.js')], {
     cwd: RAIZ,
     env: Object.assign({}, process.env, { PORT: String(porta), USERS, ADMIN_KEY, SESSION_SECRET: 'segredo-do-teste', EXPEDICAO_TESTE_DATA: pasta,
-      BLING_CLIENT_ID: '', BLING_CLIENT_SECRET: '', BLING_ACCESS_TOKEN: '', BLING_REFRESH_TOKEN: '', SUPABASE_KEY: '', BLING_RITMO_URL: '', BLING_RITMO_KEY: '' }),
+      BLING_CLIENT_ID: '', BLING_CLIENT_SECRET: '', BLING_ACCESS_TOKEN: '', BLING_REFRESH_TOKEN: '', SUPABASE_KEY: '', BLING_RITMO_URL: '', BLING_RITMO_KEY: '' }, comBling),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout.on('data', (d) => saida.push(String(d)));

@@ -72,6 +72,38 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 
 - **Bling v3** é a fonte dos pedidos e o destino do despacho.
   Situações usadas: Verificado = `24`, Despachados = `743515`.
+- **Antes do PATCH de despacho** lê-se a situação de AGORA do pedido no Bling
+  (`situacaoDoPedidoNoBling`), e a regra é **uma só** (`oQueFazerComOPedido`)
+  pros dois caminhos que mudam o pedido pra Despachado: a fila
+  (`processarFilaDespacho`) e o plano B do app, que passa pelo proxy
+  (`vetoDoDespachoPeloApp`). Só sai de **Verificado**: o cancelado é recusado;
+  em outra situação (o Mover reabriu) o despacho antigo perde a validade e fica
+  registrado nas desistências; já em Despachado, resolvido sem repetir; **sem
+  conseguir ler — erro, corpo ilegível ou resposta sem a situação — fica
+  pendente**: nunca "despacha e vê depois". A lista de cancelados continua (é
+  ela que trava o bipe e o lote no app), mas não decide o despacho sozinha.
+- **O despacho invalidado não renasce sozinho**: a reconciliação do app (o
+  pedido "coletado" hoje que o Bling mostra em Verificado) vai marcada
+  (`reconciliacao`) e diz o `lote` da coleta (o do bipe de hoje). O servidor
+  (`reconciliacaoBarrada`) não reenfileira a do lote cujo despacho foi
+  invalidado, nem a que não dá pra saber de que lote é (veio sem o lote, ou o
+  registro aberto da invalidação não guardou o dele). Só uma coleta **nova**
+  despacha: o fechamento de um lote (que manda sem a marca) ou a reconciliação
+  de **outro** lote — sem ela, a coleta nova cujo `/despachar` falhou ficava sem
+  reenvio. Caminho novo que mande pedido pro despacho tem que dizer qual dos
+  dois é, e o lote.
+- **Cada despacho é de um lote**: o fechamento manda o `lote` dele (no
+  `/despachar` e no plano B); a entrada da fila e o registro da invalidação
+  guardam os lotes. A operação invalidada não volta por caminho nenhum
+  (`operacaoInvalidada`): nem o plano B do mesmo lote, nem o envio repetido,
+  nem uma entrada que tenha ficado na fila — e a recusa do plano B tira da fila
+  a entrada do mesmo pedido, na mesma gravação.
+- **Um caminho por vez em cada pedido**: a fila e o plano B leem o pedido e só
+  depois mudam; o pedido que um está lendo/mudando é dele até decidir
+  (`despachoNaFila`, `despachoNoProxy`). A fila pula o que está com o plano B
+  (fica pra próxima rodada); o plano B responde 503 "tente de novo" pro que
+  está com a fila ou com outro plano B — sem ler, sem registrar, sem mudar.
+  Caminho novo que leia o pedido pra decidir o despacho entra na mesma trava.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
