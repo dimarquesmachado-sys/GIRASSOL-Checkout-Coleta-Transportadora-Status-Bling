@@ -2100,8 +2100,12 @@ function renovarCanceladosSePreciso() {
 // cancelada: "saiu do galpão?". Tudo é bipado aqui antes de ir pro motorista,
 // então este é o registro mais forte que existe.
 //   GET /info/expedido?ids=<id do pedido no Bling>[,<id>…]&k=ADMIN_KEY   (até 20)
-//   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado } } }
+//   → { ok, pedidos: { <id>: { conhecido, status, coletado, coletado_em, bipado, lote_fechado } } }
 //   conhecido=false = o pedido nunca entrou na expedição (ou saiu da guarda de 45 dias).
+//   13/12 (revisão do Codex de 13/12, item 2.3 — "O contrato atual confunde leitura da etiqueta com entrega
+//   física"): `lote_fechado` — o lote de algum bipe deste pedido já FECHOU? true = foi num lote fechado;
+//   false = está bipado, mas nenhum lote dele fechou (o pacote está no galpão, ou sendo carregado: ainda dá
+//   pra tirar do lote); null = não há bipe. Campo novo, só soma: quem não o conhece segue lendo `bipado`.
 //   29/11: o pedido que SAIU DA LISTA ainda pendente (o Bling tira o cancelado de Verificado
 //   e o app o remove) continua conhecido por 7 dias: status 'pendente', saiu_da_lista=true,
 //   e `bipado` conferido do mesmo jeito. Sem isso, justo o cancelado virava "nunca vi".
@@ -2119,12 +2123,13 @@ app.get('/info/expedido', (req, res) => {
       // só vale o registro inteiro e do próprio pedido; saiu pendente (é o único jeito de entrar lá)
       if (s && s.p && s.p.blingId != null && String(s.p.blingId) === id && s.em >= Date.now() - REMOVIDO_TTL) { p = { blingId: s.p.blingId, numero: s.p.numero, status: 'pendente' }; saiu = true; }
     }
-    if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false }; return; }
+    if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false, lote_fechado: null }; return; }
     // bipagem: casamento EXATO pelo número do pedido (nada de "contém")
     const num = String(p.numero == null ? '' : p.numero);
-    const bipe = num ? sharedScans.find(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : null;
+    const bipes = num ? sharedScans.filter(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : [];
     pedidos[id] = { conhecido: true, status: p.status || null, coletado: p.status === 'coletado',
-      coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: !!bipe };
+      coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: bipes.length > 0,
+      lote_fechado: bipes.length ? bipes.some(s => !!s.loteId) : null };
     if (saiu) pedidos[id].saiu_da_lista = true;
   });
   res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });
