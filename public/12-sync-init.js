@@ -153,12 +153,19 @@ function syncToServer(confirmadoPeloBling){
     }
   }).catch(function(){});
 
+  // 13/12 — as retiradas feitas por uma pessoa neste aparelho (03-storage-helpers-som.js): vão até o servidor
+  // confirmar que guardou; o que não foi confirmado vai de novo no próximo envio.
+  var retiradasEnviadas = retiradasScan.slice();
   apiFetch('/sync/scans', {
     method: 'POST',
-    body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys })
+    body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys, retiradas: retiradasEnviadas })
   }).then(function(r){
     if(!(r && r.ok)) return;
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
+    if(retiradasEnviadas.length){
+      retiradasScan = retiradasScan.filter(function(id){ return retiradasEnviadas.indexOf(id) === -1; });
+      sv('expv5_retiradas', retiradasScan);
+    }
   }).catch(function(){});
 
   if(activeState){
@@ -231,6 +238,14 @@ function loadFromServer(cb, completo){
         }
       });
       sv('expv5_pkgs',packages);
+    }
+
+    // 13/12 (Codex #40): bipes RETIRADOS em outro aparelho — o 1º passo, ANTES de juntar os bipes do servidor: a
+    // cópia velha daqui sai (03 › tirarBipesRetirados). Com ela aqui, o merge abaixo (por chave) descartava o bipe
+    // NOVO do mesmo pacote no mesmo minuto e a versão já fechada em lote. Servidor antigo (sem o campo): nada muda.
+    var retiradosFora=[];
+    if(Array.isArray(d.retirados)&&d.retirados.length){
+      try{ retiradosFora=tirarBipesRetirados(d.retirados); }catch(eR){ console.warn('⚠ retiradas:',eR&&eR.message); }
     }
 
     // Merge scans: adiciona scans do servidor que não existem localmente
@@ -331,6 +346,11 @@ function loadFromServer(cb, completo){
         console.log('👻 '+(antesT-packages.length)+' removido(s) no servidor saíram daqui também');
         sv('expv5_pkgs',packages);
       }
+    }
+    // 13/12: bipes RETIRADOS em outro aparelho — o 2º passo, DEPOIS de juntar (e antes de publicar): o pacote que
+    // ficou sem bipe aberto deste usuário sai do lote em andamento daqui, com o aviso (03 › acertarLoteDepoisDaRetirada).
+    if(retiradosFora.length){
+      try{ acertarLoteDepoisDaRetirada(retiradosFora); }catch(eR2){ console.warn('⚠ retiradas (lote):',eR2&&eR2.message); }
     }
     baseConfiavel = true;  // a partir daqui é seguro publicar
     if(cb) cb(true);   // baixou com sucesso

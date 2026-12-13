@@ -92,7 +92,9 @@ function tirarCanceladosDoLote(){
     if(ix!==-1) colSession.splice(ix,1);
     for(var j=scans.length-1;j>=0;j--){
       if(scans[j].etiqueta===et&&scans[j].date===today&&scans[j].tipo!=='lote'&&!scans[j].loteId){
-        registrarRemocaoScan(scans[j]); scans.splice(j,1);
+        registrarRemocaoScan(scans[j]);
+        registrarRetiradaScan(scans[j]);   // 13/12: retirada de gente — o servidor guarda e outro aparelho não traz de volta
+        scans.splice(j,1);
       }
     }
     var ip=problemaPkgs.indexOf(et); if(ip!==-1) problemaPkgs.splice(ip,1);
@@ -494,6 +496,7 @@ function cancelarScan(etiqueta){
   for(var j=0;j<scans.length;j++){
     if(scans[j].etiqueta===etiqueta&&scans[j].date===todayStr()&&scans[j].tipo!=='lote'){
       registrarRemocaoScan(scans[j]); // p/ o servidor remover no merge
+      registrarRetiradaScan(scans[j]); // 13/12: retirada de gente — o servidor guarda e outro aparelho não traz de volta
       scans.splice(j,1); break;
     }
   }
@@ -604,7 +607,8 @@ function restaurarSessaoColeta(){
     if(typeof renderProgress === 'function') renderProgress();
     // Reaplica após o pullFromBlingMkt do selectMkt terminar (recarrega pacotes)
     setTimeout(function(){
-      colSession = etiquetas.slice();
+      // (13/12) só as que AINDA têm o bipe: a retirada que chegou do servidor nesse meio não volta pro lote
+      colSession = etiquetas.filter(temBipeAbertoHoje);
       if(typeof renderPkgList === 'function') renderPkgList();
       if(typeof renderProgress === 'function') renderProgress();
     }, 1500);

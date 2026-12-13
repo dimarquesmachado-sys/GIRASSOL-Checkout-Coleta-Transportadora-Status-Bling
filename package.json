@@ -4,7 +4,8 @@
   "description": "Sistema de controle de expedição integrado ao Bling",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test/roda-testes.js"
   },
   "dependencies": {
     "express": "^4.22.3",

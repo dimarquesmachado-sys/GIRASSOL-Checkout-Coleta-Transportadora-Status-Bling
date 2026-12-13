@@ -39,6 +39,79 @@ function registrarRemocaoScan(s){
   if(removedScanKeys.length>300) removedScanKeys=removedScanKeys.slice(-300);
   sv('expv5_removed_keys',removedScanKeys);
 }
+// ═══ RETIRADA DE BIPE QUE NÃO VOLTA (13/12 — revisão do Codex de 13/12, item 2.2) ═══
+// O caso: um celular tirava do lote o pacote cancelado, o servidor apagava o bipe — e outro celular, que
+// estava sem rede com a cópia antiga, sincronizava e o bipe VOLTAVA (no servidor, e no lote dele ao reabrir).
+// Identidade de UM bipe: a chave (etiqueta + dia + hora:minuto) mais o ts (ms) em que foi bipado — mesmo
+// formato no servidor (server.js › scanIdOf). Bipar o mesmo pacote de novo é OUTRO bipe (outro ts).
+function scanIdOf(s){return scanKeyOf(s)+'|'+(Number(s&&s.ts)||0);}
+// O pacote tem um bipe de HOJE, ainda sem lote, DESTE usuário? É o critério da coleta restaurada (08 ›
+// restaurarSessaoColeta): é por esses bipes que o pacote está no lote em andamento deste aparelho.
+function temBipeAbertoHoje(etiqueta){
+  var hoje=todayStr();
+  for(var i=0;i<scans.length;i++){
+    var s=scans[i];
+    if(s&&s.tipo!=='lote'&&!s.loteId&&s.etiqueta===etiqueta&&s.date===hoje&&(!s.user||s.user===currentUser)) return true;
+  }
+  return false;
+}
+// A retirada feita por uma PESSOA (cancelar a bipagem; tirar o cancelado do lote): além da remoção de sempre
+// (registrarRemocaoScan), a identidade do bipe vai pro servidor GUARDAR — a cópia velha dele em outro aparelho
+// não o traz de volta. Fica nesta lista até o servidor confirmar que guardou (12-sync-init.js › syncToServer).
+// As limpezas AUTOMÁTICAS (coleta parada 25 min, trocar ou fechar o card) NÃO passam por aqui, de propósito:
+// um aparelho atrasado que expira a coleta não pode apagar de vez o que outro está bipando agora.
+var retiradasScan = ld('expv5_retiradas',[]);
+if(!retiradasScan||!retiradasScan.length) retiradasScan=[];
+function registrarRetiradaScan(s){
+  if(!s||s.tipo==='lote'||s.loteId) return;   // lote fechado é registro: nunca é retirado por aqui
+  var id=scanIdOf(s);
+  if(retiradasScan.indexOf(id)===-1) retiradasScan.push(id);
+  if(retiradasScan.length>300) retiradasScan=retiradasScan.slice(-300);
+  sv('expv5_retiradas',retiradasScan);
+}
+// O que foi RETIRADO em outro aparelho (as retiradas que o servidor manda em /sync/data), em DOIS passos, por causa
+// da ordem do loadFromServer (Codex #40):
+//   1º — tirarBipesRetirados, ANTES de juntar os bipes que vieram do servidor: a cópia daqui do bipe retirado sai.
+//        Se ficasse, o merge de lá (por chave, que só vai até o minuto) jogava fora o bipe NOVO do mesmo pacote no
+//        mesmo minuto — e a versão dele já fechada em lote — porque "já tinha" a chave; e a retirada, aplicada depois,
+//        deixava o aparelho sem bipe nenhum e o pacote fora do lote em andamento. → os bipes que saíram
+//   2º — acertarLoteDepoisDaRetirada, DEPOIS de juntar: o pacote cujo bipe saiu e que não ficou com outro bipe de
+//        hoje, sem lote, deste usuário (o que acabou de chegar do servidor conta) sai do lote em andamento daqui,
+//        com o aviso. → quantos pacotes saíram do lote
+function tirarBipesRetirados(ids){
+  var fora=[];
+  if(!ids||!ids.length) return fora;
+  var mapa={}, i;
+  for(i=0;i<ids.length;i++) mapa[String(ids[i])]=1;
+  for(i=scans.length-1;i>=0;i--){
+    var s=scans[i];
+    if(!s||s.tipo==='lote'||s.loteId||!mapa[scanIdOf(s)]) continue;   // lote fechado é registro: fica
+    scans.splice(i,1); fora.push(s);
+  }
+  if(fora.length){
+    svScans();
+    console.log('↩ '+fora.length+' bipe(s) retirado(s) em outro aparelho saíram daqui também');
+  }
+  return fora;
+}
+function acertarLoteDepoisDaRetirada(fora){
+  var doLote=0, hoje=todayStr();
+  for(var i=0;i<(fora?fora.length:0);i++){
+    var s=fora[i];
+    // o bipe de outro dia não mexe no lote de hoje; o pacote bipado DE NOVO por este usuário continua no lote
+    if(s.date!==hoje||temBipeAbertoHoje(s.etiqueta)) continue;
+    var ix=colSession.indexOf(s.etiqueta);
+    if(ix!==-1){ colSession.splice(ix,1); doLote++; }
+    var ip=problemaPkgs.indexOf(s.etiqueta); if(ip!==-1) problemaPkgs.splice(ip,1);
+  }
+  if(!doLote) return 0;
+  if(typeof salvarSessaoColeta==='function') salvarSessaoColeta();
+  var ca=document.getElementById('confirmArea');
+  if(ca&&colSession.length===0) ca.classList.remove('show');
+  if(typeof toast==='function') toast('↩ '+doLote+' pacote(s) retirado(s) do lote em outro aparelho','warn');
+  if(activeMkt&&typeof renderPkgList==='function') renderPkgList();
+  return doLote;
+}
 
 // ═══ HELPERS ═══
 function todayStr(){return new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});}

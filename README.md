@@ -80,4 +80,9 @@ voltar; bipagens e pacotes são gravados com cópia de segurança.
 - Antes de subir: `node --check server.js` e o mesmo em cada arquivo de `public/`.
   Se mexeu no `server.js`, **ligue o servidor de verdade** — a checagem de
   sintaxe não pega erro de inicialização.
+- `npm test` roda os testes de `test/`: sobem o `server.js` de verdade com o
+  disco numa pasta temporária e sem internet (não tocam no Bling nem no
+  Supabase). Os de `test/navegador/` (dois celulares de verdade no Chromium) só
+  rodam com o Playwright instalado na máquina — sem ele, são pulados e o aviso
+  diz.
 - Regras completas em [`AGENTS.md`](AGENTS.md).
