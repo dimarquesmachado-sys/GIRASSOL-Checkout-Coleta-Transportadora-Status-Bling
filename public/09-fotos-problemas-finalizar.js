@@ -355,8 +355,8 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // Envia os IDs ao servidor, que faz os PATCHs em background (sobrevive ao app fechar).
 // Se o servidor não responder (ex: deploy ainda sem a rota /despachar), cai no
 // despacho local pelo cliente (comportamento antigo, melhor que não despachar).
-function despacharNoServidor(blingIds){
-  apiFetch('/despachar',{method:'POST',body:JSON.stringify({blingIds:blingIds})})
+function despacharNoServidor(blingIds,reconciliacao){
+  apiFetch('/despachar',{method:'POST',body:JSON.stringify(reconciliacao===true?{blingIds:blingIds,reconciliacao:true}:{blingIds:blingIds})})
   .then(function(r){
     if(!r.ok) throw new Error('status '+r.status);
     return r.json();

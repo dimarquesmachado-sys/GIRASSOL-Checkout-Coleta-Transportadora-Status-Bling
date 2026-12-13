@@ -790,7 +790,7 @@ function pullFromBling(){
       if(presos.length>0){
         window._reconciliouEm=agoraRec;
         console.log('🔧 Reconciliação: '+presos.length+' coletado(s) ainda em Verificado → re-despachando');
-        if(typeof despacharNoServidor==='function') despacharNoServidor(presos);
+        if(typeof despacharNoServidor==='function') despacharNoServidor(presos,true);
       }
     }
 

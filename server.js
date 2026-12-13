@@ -964,7 +964,10 @@ async function situacaoDoPedidoNoBling(id) {
     // os mesmos temporários do PATCH (401/429/408/5xx); o resto (400, 404: pedido que não existe) é permanente
     return { lida: false, erro: 'o Bling não devolveu o pedido antes de despachar: ' + r.status + (t ? ' ' + t : ''), transitorio: r.status === 401 || r.status === 429 || r.status === 408 || r.status >= 500 };
   }
-  let d = null; try { d = await r.json(); } catch (e) { d = null; }
+  // corpo ilegível (timeout, conexão cortada, JSON truncado): NÃO SEI a situação — pendente, nunca às cegas
+  let d = null;
+  try { d = await r.json(); }
+  catch (e) { return { lida: false, erro: 'não consegui ler o corpo do pedido no Bling antes de despachar: ' + String((e && e.message) || e).slice(0, 120), transitorio: true }; }
   const ped = d && typeof d === 'object' ? (d.data && typeof d.data === 'object' ? d.data : d) : null;
   const sid = ped && ped.situacao && typeof ped.situacao === 'object' ? Number(ped.situacao.id) : NaN;
   return { lida: true, id: Number.isInteger(sid) && sid > 0 ? sid : null };
@@ -1164,9 +1167,18 @@ async function processarFilaDespacho() {
 }
 
 app.post('/despachar', requireAuth, (req, res) => {
-  const { blingIds } = req.body;
+  const { blingIds, reconciliacao } = req.body;
   if (!Array.isArray(blingIds) || blingIds.length === 0) return res.status(400).json({ error: 'blingIds obrigatório' });
-  const ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
+  let ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
+  // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
+  // que a fila INVALIDOU (o pedido saiu de Verificado e voltou): só uma nova coleta (envio sem a marca) vale.
+  if (reconciliacao === true) {
+    const invalidados = new Set(despachoFalhas.filter(f => f.mudou && !f.resolvidoEm).map(f => String(f.id)));
+    const livres = ids.filter(id => !invalidados.has(id));
+    if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
+    ids = livres;
+    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length });
+  }
   // GRAVA ANTES de responder: se o processo cair agora, a fila continua no disco.
   const naFila = new Set(despachoFila.map(x => x.id));
   const antes = despachoFila.slice();
@@ -1888,12 +1900,14 @@ app.post('/sync/scans', requireAuth, (req, res) => {
       else if(!s.loteId && cur.loteId) { /* mantém cur */ }
       else if((s.ts||0) > (cur.ts||0)) winners.set(k2, s);
     });
-    sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
-    saveScansToDisk();      // só os scans mudaram
-    // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco: a que está só na memória some no
-    // restart. Enquanto não gravar, quem mandou retirada recebe erro e manda de novo no próximo envio.
+    const novosScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
+    // A retirada (com o resumo do bipe) vai pro disco ANTES de o bipe sair do scans.json: se a gravação falhar,
+    // o bipe continua onde está (nada se perde, nem num restart) e quem mandou retirada recebe erro e manda de
+    // novo. A retirada já guardada na memória mantém o resumo, então a nova tentativa não grava `bipe: null`.
     if (scansRetiradosPorGravar) saveScansRetirados();
     if (scansRetiradosPorGravar && Array.isArray(retiradas) && retiradas.length) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
+    sharedScans = novosScans;
+    saveScansToDisk();      // só os scans mudaram
     if (retirouNovo || barrados) console.log('🔄 sync/scans: ' + (retirouNovo ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)');
   }
   res.json({ ok: true });
