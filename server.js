@@ -1388,7 +1388,6 @@ const SCANS_RETIRADOS_FILE = '/data/scans-retirados.json';
 const SCAN_RETIRADO_TTL = 45 * 24 * 60 * 60 * 1000;
 const SCANS_RETIRADOS_MAX = 5000;   // teto de segurança (cada um ~300 bytes)
 let scansRetirados = {};
-let scansRetiradosPorGravar = false;   // tem retirada na memória que ainda não foi pro disco
 // Identidade de UM bipe (mesmo formato no cliente: 03-storage-helpers-som.js)
 function scanIdOf(s) { return scanKeyOf(s) + '|' + (Number(s && s.ts) || 0); }
 function idDeRetiradaValido(id) { return typeof id === 'string' && id.length <= 300 && /^S_.+\|\d{1,16}$/.test(id); }
@@ -1419,7 +1418,7 @@ function loadScansRetirados() {
 function saveScansRetirados() {
   podarScansRetirados();
   const tmp = SCANS_RETIRADOS_FILE + '.tmp';
-  try { fs.writeFileSync(tmp, JSON.stringify(scansRetirados)); fs.renameSync(tmp, SCANS_RETIRADOS_FILE); scansRetiradosPorGravar = false; return true; }
+  try { fs.writeFileSync(tmp, JSON.stringify(scansRetirados)); fs.renameSync(tmp, SCANS_RETIRADOS_FILE); return true; }
   catch (e) { console.warn('⚠ Erro ao salvar as retiradas de bipe:', e.message); return false; }
 }
 // As retiradas que vão pro aparelho: as da janela quente (o aparelho só carrega e devolve bipes
@@ -1782,7 +1781,15 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // identidade do bipe (com quem retirou e o que o bipe era) e tira ele daqui — se for ESSE bipe e ainda
     // não tiver lote. A retirada repetida (o aparelho manda até o servidor confirmar) não troca o que já
     // está guardado: vale quem retirou primeiro.
-    let retirouNovo = false, barrados = 0;
+    // A ORDEM (Codex #41): a retirada vai pro DISCO primeiro, com o resumo do bipe; só depois o bipe sai — da memória
+    // e do arquivo dos bipes. Antes o bipe saía (e era gravado) e a retirada era gravada depois: se ESSA gravação
+    // falhasse e o servidor reiniciasse antes de o aparelho mandar de novo, o bipe já tinha sumido do disco e a nova
+    // tentativa guardava a retirada sem o resumo (`bipe: null`) — perdia o pedido, quem bipou e a foto. Agora, se o
+    // disco recusar a retirada: ela sai da memória de novo (o que não está no disco não vale, nem é anunciado pros
+    // aparelhos), o bipe FICA — nem a limpeza antiga (removedKeys) deste envio tira ele —, o resto do envio é juntado
+    // como sempre e o aparelho recebe erro, pra mandar a retirada de novo.
+    let barrados = 0;
+    const novas = new Set(), aTirar = [];
     if (Array.isArray(retiradas)) retiradas.slice(0, 500).forEach(id => {
       if (!idDeRetiradaValido(id)) return;
       const k = id.slice(0, id.lastIndexOf('|'));
@@ -1790,10 +1797,14 @@ app.post('/sync/scans', requireAuth, (req, res) => {
       const eEsse = !!(cur && cur.tipo !== 'lote' && !cur.loteId && scanIdOf(cur) === id);
       if (!scansRetirados[id]) {
         scansRetirados[id] = { em: Date.now(), por: String(req.user || '').slice(0, 60), bipe: eEsse ? resumoDoBipe(cur) : null };
-        retirouNovo = true; scansRetiradosPorGravar = true;
+        novas.add(id);
       }
-      if (eEsse) map.delete(k);
+      if (eEsse) aTirar.push({ id, k });
     });
+    const retiradaNaoGravou = novas.size > 0 && !saveScansRetirados();
+    if (retiradaNaoGravou) novas.forEach(id => { delete scansRetirados[id]; });
+    const seguros = new Set();   // os bipes cuja retirada NÃO gravou: ficam
+    aTirar.forEach(x => { if (retiradaNaoGravou && novas.has(x.id)) seguros.add(x.k); else map.delete(x.k); });
     scans.forEach(s => {
       if(!s) return;
       // a cópia velha de um bipe RETIRADO não volta (o que já tem lote nunca é barrado: é registro)
@@ -1818,7 +1829,7 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     scans.forEach(s => { if (s) vivos.add(scanKeyOf(s)); });
     if(Array.isArray(removedKeys)) removedKeys.forEach(k => {
       const cur = map.get(k);
-      if (!cur || vivos.has(k) || cur.loteId) return;
+      if (!cur || vivos.has(k) || cur.loteId || seguros.has(k)) return;
       map.delete(k);
     });
     // Dedup re-bipagem: por etiqueta+date, prefere quem tem loteId, senão o mais recente
@@ -1834,11 +1845,10 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
     saveScansToDisk();      // só os scans mudaram
-    // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco: a que está só na memória some no
-    // restart. Enquanto não gravar, quem mandou retirada recebe erro e manda de novo no próximo envio.
-    if (scansRetiradosPorGravar) saveScansRetirados();
-    if (scansRetiradosPorGravar && Array.isArray(retiradas) && retiradas.length) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
-    if (retirouNovo || barrados) console.log('🔄 sync/scans: ' + (retirouNovo ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)');
+    // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
+    // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
+    if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
+    if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)');
   }
   res.json({ ok: true });
 });

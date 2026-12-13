@@ -25,7 +25,9 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   pacote cancelado) é registrada **também** com `registrarRetiradaScan`: o
   servidor guarda a identidade do bipe (chave + `ts`) em
   `/data/scans-retirados.json` e a cópia velha dele, vinda de outro aparelho,
-  não volta — nem depois de restart. Limpeza **automática** (coleta parada
+  não volta — nem depois de restart. A retirada vai pro disco **antes** de o
+  bipe sair (com o resumo do que ele era); se o disco recusar, o bipe **fica**
+  e o aparelho manda a retirada de novo. Limpeza **automática** (coleta parada
   25 min, trocar ou fechar o card) **não** usa isso, de propósito: um aparelho
   atrasado não pode apagar de vez o que outro está bipando agora. Bipe com
   `loteId` nunca é barrado nem apagado por retirada: lote fechado é registro.
