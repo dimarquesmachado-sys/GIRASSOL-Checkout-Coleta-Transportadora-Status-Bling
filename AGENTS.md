@@ -70,6 +70,13 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 
 - **Bling v3** é a fonte dos pedidos e o destino do despacho.
   Situações usadas: Verificado = `24`, Despachados = `743515`.
+- **Antes do PATCH de despacho** a fila lê a situação de AGORA do pedido no
+  Bling (`situacaoDoPedidoNoBling`). Só sai de **Verificado**: o cancelado é
+  recusado; em outra situação (o Mover reabriu) o despacho antigo perde a
+  validade e fica registrado nas desistências; já em Despachado, resolvido sem
+  repetir; **sem conseguir ler, fica pendente** — nunca "despacha e vê depois".
+  A lista de cancelados continua (é ela que trava o bipe e o lote no app), mas
+  não decide o despacho sozinha.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

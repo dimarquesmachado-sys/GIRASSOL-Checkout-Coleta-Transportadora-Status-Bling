@@ -935,6 +935,40 @@ app.get('/info/pedido/:id', async (req, res) => {
 // em VERIFICADO. Aqui o servidor garante o despacho independente do app.
 // blingFetch já cuida de renovação de token, rate-limit 429 e retry.
 const DESPACHADO_ID = 743515;
+const VERIFICADO_ID = 24;   // a situação de onde o despacho sai (o app só lista o que está em Verificado)
+
+// ── A CONSULTA DECISIVA ANTES DO DESPACHO (13/12 — revisão do Codex de 13/12, item 2.4) ───────
+// Os dois casos do parecer:
+//   · a lista de cancelados tinha 2 min, a renovação deu 503 e a fila SEGUIU com a lista velha: o pedido já
+//     estava cancelado e foi mandado pra Despachado (o PATCH tira a venda do cancelamento);
+//   · o Mover reabriu o pedido (Verificado 24 → Atendido 9) e um despacho ANTIGO, ainda na fila, pediu
+//     Despachado assim mesmo.
+// A lista de cancelados continua (é ela que trava o bipe e o lote no app), mas não decide mais sozinha: antes
+// do PATCH a fila lê a situação DE AGORA do próprio pedido no Bling.
+//   · não consegui ler (rede, 5xx, 429, 401, a pausa): o despacho fica PENDENTE — nunca às cegas;
+//   · está numa situação de cancelamento: recusado (como a lista já fazia);
+//   · já está em Despachado: resolvido, sem repetir o PATCH;
+//   · está em Verificado: segue pro PATCH;
+//   · está em OUTRA situação (o Mover reabriu, alguém mexeu): o despacho antigo perde a validade — sai da
+//     fila e fica registrado nas desistências, com a situação que tinha (nada é apagado);
+//   · o Bling respondeu 200 sem a situação (formato que eu não conheço): segue como era antes desta peça
+//     (a lista de cancelados já conferiu) e avisa no log — uma surpresa de formato não pára a expedição.
+// Custo no Bling: 1 leitura a mais por pedido despachado, pelo ritmo global (blingFetch).
+// → { lida: true, id: <n>|null } | { lida: false, erro, transitorio }
+async function situacaoDoPedidoNoBling(id) {
+  let r;
+  try { r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + id, { timeout: 30000 }); }
+  catch (e) { return { lida: false, erro: 'não consegui ler o pedido no Bling antes de despachar: ' + String((e && e.message) || e).slice(0, 120), transitorio: true }; }
+  if (!r.ok) {
+    let t = ''; try { t = (await r.text()).substring(0, 120); } catch (e) { /* sem corpo */ }
+    // os mesmos temporários do PATCH (401/429/408/5xx); o resto (400, 404: pedido que não existe) é permanente
+    return { lida: false, erro: 'o Bling não devolveu o pedido antes de despachar: ' + r.status + (t ? ' ' + t : ''), transitorio: r.status === 401 || r.status === 429 || r.status === 408 || r.status >= 500 };
+  }
+  let d = null; try { d = await r.json(); } catch (e) { d = null; }
+  const ped = d && typeof d === 'object' ? (d.data && typeof d.data === 'object' ? d.data : d) : null;
+  const sid = ped && ped.situacao && typeof ped.situacao === 'object' ? Number(ped.situacao.id) : NaN;
+  return { lida: true, id: Number.isInteger(sid) && sid > 0 ? sid : null };
+}
 // ── FILA DURÁVEL DE DESPACHO (11/08) ─────────────────────────────────────────
 // ANTES: /despachar respondia "ok" e rodava um laço só na MEMÓRIA do processo.
 // Deploy, restart ou crash no meio levava embora o que faltava: o operador via o
@@ -1031,7 +1065,29 @@ async function processarFilaDespacho() {
         continue;
       }
       let sucesso = false, erro = '', transitorio = false;
-      try {
+      // 13/12 — a consulta decisiva: a situação DE AGORA do pedido (ver situacaoDoPedidoNoBling)
+      const sit = await situacaoDoPedidoNoBling(item.id);
+      if (sit.lida && sit.id != null && sitCancel.ids.indexOf(sit.id) !== -1) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        despachoFalhas.push({ id: item.id, tentativas: 0, tentativasPerm: 0, cancelado: true, situacao: sit.id, ultimoErro: 'pedido CANCELADO no Bling — não foi despachado', em: new Date().toISOString() });
+        console.warn('🚫 Despacho do #' + item.id + ' recusado: o pedido está CANCELADO no Bling (situação ' + sit.id + ', lida agora)');
+        saveDespachoFila();
+        await sleep(700);
+        continue;
+      }
+      if (sit.lida && sit.id != null && sit.id !== VERIFICADO_ID && sit.id !== DESPACHADO_ID) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        despachoFalhas.push({ id: item.id, tentativas: item.tentativas || 0, tentativasPerm: item.tentativasPerm || 0, mudou: true, situacao: sit.id,
+          ultimoErro: 'o pedido saiu de Verificado (situação ' + sit.id + ' no Bling) — o despacho antigo não vale mais, não foi despachado', em: new Date().toISOString() });
+        console.warn('↩ Despacho do #' + item.id + ' invalidado: o pedido não está mais em Verificado (situação ' + sit.id + ' no Bling)');
+        saveDespachoFila();
+        await sleep(700);
+        continue;
+      }
+      if (sit.lida && sit.id == null) console.warn('⚠ O Bling devolveu o pedido #' + item.id + ' sem a situação — despachando como antes (só pela lista de cancelados)');
+      if (!sit.lida) { erro = sit.erro; transitorio = sit.transitorio; }   // não li: fica pendente, SEM o PATCH
+      else if (sit.id === DESPACHADO_ID) sucesso = true;                     // já está em Despachado: resolvido, sem repetir
+      else try {
         // timeout explícito: sem ele uma conexão pendurada (node-fetch 2 não tem
         // timeout padrão) travaria a fila inteira para sempre.
         const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + item.id + '/situacoes/' + DESPACHADO_ID, { method: 'PATCH', timeout: 30000 });
