@@ -153,12 +153,19 @@ function syncToServer(confirmadoPeloBling){
     }
   }).catch(function(){});
 
+  // 13/12 — as retiradas feitas por uma pessoa neste aparelho (03-storage-helpers-som.js): vão até o servidor
+  // confirmar que guardou; o que não foi confirmado vai de novo no próximo envio.
+  var retiradasEnviadas = retiradasScan.slice();
   apiFetch('/sync/scans', {
     method: 'POST',
-    body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys })
+    body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys, retiradas: retiradasEnviadas })
   }).then(function(r){
     if(!(r && r.ok)) return;
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
+    if(retiradasEnviadas.length){
+      retiradasScan = retiradasScan.filter(function(id){ return retiradasEnviadas.indexOf(id) === -1; });
+      sv('expv5_retiradas', retiradasScan);
+    }
   }).catch(function(){});
 
   if(activeState){
@@ -331,6 +338,11 @@ function loadFromServer(cb, completo){
         console.log('👻 '+(antesT-packages.length)+' removido(s) no servidor saíram daqui também');
         sv('expv5_pkgs',packages);
       }
+    }
+    // 13/12: bipes RETIRADOS em outro aparelho saem daqui também (antes de publicar: senão a cópia velha
+    // daqui iria de volta no próximo envio). Servidor antigo (sem o campo) não mexe em nada.
+    if(Array.isArray(d.retirados)&&d.retirados.length){
+      try{ aplicarRetiradasDoServidor(d.retirados); }catch(eR){ console.warn('⚠ retiradas:',eR&&eR.message); }
     }
     baseConfiavel = true;  // a partir daqui é seguro publicar
     if(cb) cb(true);   // baixou com sucesso

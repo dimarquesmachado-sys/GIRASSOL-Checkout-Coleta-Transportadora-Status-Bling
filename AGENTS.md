@@ -21,6 +21,14 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 - Sincronização com o servidor é sempre **merge**, nunca sobrescrita.
 - Remoção de um scan só é válida se for **registrada**
   (`registrarRemocaoScan` / `removedScanKeys`), senão o sync o ressuscita.
+- Retirada feita por uma **pessoa** (cancelar a bipagem; "Tirei do carro" do
+  pacote cancelado) é registrada **também** com `registrarRetiradaScan`: o
+  servidor guarda a identidade do bipe (chave + `ts`) em
+  `/data/scans-retirados.json` e a cópia velha dele, vinda de outro aparelho,
+  não volta — nem depois de restart. Limpeza **automática** (coleta parada
+  25 min, trocar ou fechar o card) **não** usa isso, de propósito: um aparelho
+  atrasado não pode apagar de vez o que outro está bipando agora. Bipe com
+  `loteId` nunca é barrado nem apagado por retirada: lote fechado é registro.
 - Fotos de etiqueta vão para o Supabase e o base64 local é descartado depois;
   o upload tem retry — **não remover o retry**.
 - Nada de "limpar", "resetar" ou "normalizar" dados existentes.

@@ -1,0 +1,148 @@
+'use strict';
+/* test/navegador/dois-aparelhos.js — A RETIRADA DE UM BIPE COM DOIS APARELHOS DE VERDADE (13/12 — revisao do Codex de 13/12,
+   item 2.2). Dois navegadores Chromium (cada um com o armazenamento dele) contra o server.js de verdade (test/_servidor.js),
+   rodando o app inteiro — os 12 arquivos do public/, sem duble no front. O criterio do parecer: "Dois aparelhos, um offline.
+   Um retira o pacote. O outro volta, sincroniza e reinicia. A retirada permanece."
+     1. dois usuarios: a Ana bipa, a Bia recebe a copia e fica sem rede; a Ana cancela; a Bia volta, manda a copia velha,
+        sincroniza e reinicia — o bipe nao volta (no servidor, no /info/expedido e na Bia);
+     2. nova bipagem legitima do mesmo pacote, logo depois (o mesmo minuto): vale;
+     3. o MESMO usuario em dois celulares: o 2o esta com a coleta restaurada e sem rede; o 1o tira o pacote — o lote em
+        andamento do 2o perde o pacote (com o aviso), e a coleta restaurada depois de reiniciar vem sem ele;
+     4. "Tirei do carro" (o cancelado no Bling): a mesma retirada duravel;
+     5. a limpeza automatica (fechar o card) continua como era: nao vira retirada duravel;
+     6. a retirada que chega DURANTE a restauracao da coleta (o app reaplica a lista 1,5 s depois de restaurar) nao volta pro
+        lote — com o relogio do navegador parado, pra cair exatamente nesse meio.
+   Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
+   uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
+const path = require('path'), fs = require('fs');
+const OUT = process.argv[2] || null;
+const T = require('../_servidor.js');
+const { chromium } = require('playwright');
+const assert = require('assert');
+if (OUT) fs.mkdirSync(OUT, { recursive: true });
+
+(async () => {
+  const pasta = T.pastaNova();
+  const s = await T.subir(pasta);
+  const b = await chromium.launch();
+  const erros = [];
+  try {
+    const tAna = await s.entrar('ana'), tBia = await s.entrar('bia');
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const pac = (id, numero, etiqueta, nome) => ({ blingId: id, numero, etiqueta, mkt: 'ml', status: 'pendente', date: hoje, destinatario: nome, nf: String(40000 + id) });
+    await s.pedir('POST', '/sync/packages', { packages: [pac(5001, '70001', 'ETQ-1', 'Maria Souza'), pac(5002, '70002', 'ETQ-2', 'João Lima'), pac(5003, '70003', 'ETQ-3', 'Ana Paula')], confirmado: true, idsBling: [5001, 5002, 5003] }, tAna);
+    const expedido = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)].bipado;
+    const noServidor = async () => (await s.pedir('GET', '/sync/data', undefined, tAna)).j.scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '/' + x.user).sort();
+
+    async function aparelho(usuario, token, largura) {
+      const ctx = await b.newContext({ viewport: { width: largura || 390, height: 800 }, deviceScaleFactor: 2 });
+      await ctx.route((u) => !/^http:\/\/127\.0\.0\.1/.test(u.href), (r) => r.abort());   /* (nada de fora: a lib do leitor cai no arquivo local) */
+      await ctx.addInitScript(([tk, us]) => { if (!localStorage.getItem('expv5_session')) { localStorage.setItem('expv5_session', JSON.stringify(tk)); localStorage.setItem('expv5_user', JSON.stringify(us)); localStorage.setItem('expv5_login_time', JSON.stringify(Date.now())); } }, [token, usuario]);
+      const p = await ctx.newPage();
+      p.on('dialog', (d) => d.accept());
+      p.on('pageerror', (e) => erros.push(usuario + ': ' + e));
+      const abrir = async () => { await p.goto(s.url + '/'); await p.waitForFunction(() => typeof baseConfiavel !== 'undefined' && baseConfiavel === true, null, { timeout: 20000 }); await p.waitForTimeout(700); };
+      await abrir();
+      const sincronizar = () => p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(() => loadFromServer(() => ok()), 400); }));
+      const estado = () => p.evaluate(() => ({ scans: scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '/' + x.user), sessao: colSession.slice(), mkt: activeMkt, retiradas: retiradasScan.slice(), versao: (document.querySelector('.hdr-title span') || {}).textContent }));
+      return { ctx, p, abrir, sincronizar, estado, bipar: (cod) => p.evaluate((c) => { handleScan(c, ''); }, cod), card: (m) => p.evaluate((mm) => { if (activeMkt !== mm) selectMkt(mm); }, m) };   /* (tocar no card que já está aberto FECHA ele) */
+    }
+
+    /* ═══ 1 — dois usuários: a Ana bipa, a Bia recebe a cópia e fica sem rede; a Ana cancela; a Bia volta ═══ */
+    const A = await aparelho('ana', tAna), B = await aparelho('bia', tBia);
+    console.log('versão na tela:', (await A.estado()).versao);
+    await A.card('ml'); await A.p.waitForTimeout(300);
+    await A.bipar('ETQ-1'); await A.p.waitForTimeout(300); await A.bipar('ETQ-2'); await A.p.waitForTimeout(300);
+    await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), await expedido(5001), (await A.estado()).sessao], [['ETQ-1/ana', 'ETQ-2/ana'], true, ['ETQ-1', 'ETQ-2']], 'a Ana bipou dois');
+    await B.sincronizar();
+    assert.deepStrictEqual((await B.estado()).scans.sort(), ['ETQ-1/ana', 'ETQ-2/ana'], 'a Bia tem a cópia dos bipes');
+    await B.ctx.setOffline(true);
+    if (OUT) await A.p.screenshot({ path: path.join(OUT, '1-ana-bipou.png') });
+    await A.p.evaluate(() => cancelarScan('ETQ-1'));   /* (a pergunta "Cancelar bipagem?" é aceita) */
+    assert.deepStrictEqual((await A.estado()).retiradas.length, 1, 'a retirada ficou na lista do que falta o servidor confirmar');
+    await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), await expedido(5001), (await A.estado()).retiradas, (await A.estado()).sessao], [['ETQ-2/ana'], false, [], ['ETQ-2']], 'a Ana cancelou: saiu do servidor, não está mais bipado, e o servidor confirmou a retirada');
+    await B.ctx.setOffline(false);
+    await B.p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(ok, 600); }));   /* (a Bia MANDA a cópia velha) */
+    assert.deepStrictEqual([await noServidor(), await expedido(5001)], [['ETQ-2/ana'], false], 'a cópia velha da Bia NÃO trouxe o bipe de volta');
+    await B.sincronizar();
+    assert.deepStrictEqual((await B.estado()).scans, ['ETQ-2/ana'], 'e a Bia largou a cópia dela');
+    await B.abrir();   /* (reinicia) */
+    await B.sincronizar();
+    assert.deepStrictEqual([(await B.estado()).scans, await noServidor(), await expedido(5001)], [['ETQ-2/ana'], ['ETQ-2/ana'], false], 'reiniciou: a retirada permanece');
+
+    /* ═══ 2 — nova bipagem legítima do mesmo pacote: entra ═══ */
+    await A.p.evaluate(() => { lastCode = ''; });
+    await A.bipar('ETQ-1'); await A.p.waitForTimeout(300); await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), await expedido(5001), (await A.estado()).sessao], [['ETQ-1/ana', 'ETQ-2/ana'], true, ['ETQ-2', 'ETQ-1']], 'bipou de novo: é outro bipe, vale');
+
+    /* ═══ 3 — o MESMO usuário em dois celulares: o 2º está com o lote restaurado e sem rede; o 1º tira o pacote ═══ */
+    const C = await aparelho('ana', tAna);
+    await C.p.waitForTimeout(2500);   /* (a restauração da coleta: 300 ms + o reaplicar de 1,5 s) */
+    assert.deepStrictEqual([(await C.estado()).sessao.slice().sort(), (await C.estado()).mkt], [['ETQ-1', 'ETQ-2'], 'ml'], 'o 2º celular da Ana restaurou a coleta dela');
+    await C.ctx.setOffline(true);
+    await A.p.evaluate(() => cancelarScan('ETQ-2'));
+    await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), await expedido(5002)], [['ETQ-1/ana'], false]);
+    await C.ctx.setOffline(false);
+    await C.p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(ok, 600); }));
+    assert.deepStrictEqual([await noServidor(), await expedido(5002)], [['ETQ-1/ana'], false], 'o 2º celular mandou a cópia: não voltou');
+    await C.sincronizar();
+    const eC = await C.estado();
+    assert.deepStrictEqual([eC.scans, eC.sessao], [['ETQ-1/ana'], ['ETQ-1']], 'e o pacote saiu do lote em andamento do 2º celular');
+    const aviso = await C.p.evaluate(() => { const t = document.getElementById('toast') || document.querySelector('.toast'); return t ? t.textContent : null; });
+    console.log('aviso no 2º celular:', aviso);
+    if (OUT) { await C.p.waitForTimeout(350); await C.p.screenshot({ path: path.join(OUT, '2-segundo-celular-avisado.png') }); }   /* (o aviso termina de aparecer) */
+    await C.abrir(); await C.p.waitForTimeout(2500);
+    assert.deepStrictEqual([(await C.estado()).sessao, await expedido(5002)], [['ETQ-1'], false], 'reiniciou: a coleta restaurada vem SEM o pacote retirado');
+
+    /* ═══ 4 — "Tirei do carro" (o pacote cancelado no Bling): a mesma retirada durável ═══ */
+    await A.p.evaluate(() => { canceladosIds['5001'] = 1; });   /* (o servidor de teste não fala com o Bling: o cancelado é posto à mão) */
+    await C.ctx.setOffline(true);
+    await A.p.evaluate(() => tirarCanceladosDoLote());
+    await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), await expedido(5001)], [[], false], 'tirou o cancelado do lote');
+    await C.ctx.setOffline(false);
+    await C.p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(ok, 600); }));
+    assert.deepStrictEqual([await noServidor(), await expedido(5001)], [[], false], 'a cópia velha do outro celular não trouxe o cancelado de volta');
+    await C.sincronizar();
+    assert.deepStrictEqual([(await C.estado()).scans, (await C.estado()).sessao], [[], []], 'e ele saiu do outro celular também');
+
+    /* ═══ 5 — a limpeza AUTOMÁTICA (fechar o card) continua como era: não vira retirada durável ═══ */
+    await A.p.evaluate(() => { lastCode = ''; canceladosIds = {}; });
+    await A.card('ml'); await A.p.waitForTimeout(300);
+    await A.bipar('ETQ-3'); await A.p.waitForTimeout(300); await A.sincronizar();
+    assert.deepStrictEqual([(await A.estado()).sessao, await noServidor()], [['ETQ-3'], ['ETQ-3/ana']], 'bipou o ETQ-3');
+    const antes = (await s.pedir('GET', '/sync/data?full=1', undefined, tAna)).j.retirados.length;
+    await A.p.evaluate(() => closeColeta());
+    assert.deepStrictEqual([(await A.estado()).scans, (await A.estado()).retiradas], [[], []], 'fechou o card: os bipes dele saíram daqui, sem virar retirada');
+    await A.sincronizar();
+    assert.deepStrictEqual([await noServidor(), (await s.pedir('GET', '/sync/data?full=1', undefined, tAna)).j.retirados.length], [[], antes], 'saíram do servidor (a limpeza de sempre) e nenhuma retirada foi guardada');
+    /* ═══ 6 — a retirada que chega DURANTE a restauração da coleta: o "reaplicar" de 1,5 s não traz o pacote de volta ═══ */
+    await A.card('ml'); await A.p.waitForTimeout(300);
+    await A.p.evaluate(() => { lastCode = ''; });
+    await A.bipar('ETQ-3'); await A.p.waitForTimeout(300); await A.sincronizar();
+    const D = await aparelho('ana', tAna);   /* (outro celular da Ana, com a cópia do bipe) */
+    await D.p.waitForTimeout(2500);
+    assert.deepStrictEqual((await D.estado()).sessao, ['ETQ-3'], 'o outro celular restaurou a coleta com o pacote');
+    await A.p.evaluate(() => cancelarScan('ETQ-3')); await A.sincronizar();
+    assert.strictEqual(await expedido(5003), false);
+    /* o D reinicia com o relógio parado e o 1º download falhando (a rede oscilou): a coleta é restaurada da cópia velha */
+    const t0 = Date.now();
+    await D.p.clock.install({ time: new Date(t0) }); await D.p.clock.pauseAt(new Date(t0 + 1000));
+    let semDownload = true;
+    await D.ctx.route('**/sync/data*', (r) => (semDownload ? r.abort() : r.continue()));
+    await D.p.goto(s.url + '/');
+    await new Promise((r) => setTimeout(r, 1500));   /* (o /me, o initApp e o download que falha — sem relógio) */
+    await D.p.clock.runFor(350);                      /* (a restauração, 300 ms depois) */
+    assert.deepStrictEqual((await D.estado()).sessao, ['ETQ-3'], 'restaurou com a cópia velha (ainda não soube da retirada)');
+    semDownload = false;
+    await D.p.evaluate(() => new Promise((ok) => loadFromServer(() => ok())));   /* (a retirada chegou, antes do reaplicar) */
+    assert.deepStrictEqual((await D.estado()).sessao, [], 'a retirada tirou o pacote do lote');
+    await D.p.clock.runFor(1600);                     /* (o reaplicar de 1,5 s) */
+    assert.deepStrictEqual([(await D.estado()).sessao, (await D.estado()).scans], [[], []], 'o reaplicar não trouxe o pacote de volta');
+    assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
+    console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, e a retirada que chega no meio da restauração da coleta não volta');
+  } finally { await b.close(); await s.parar(); try { fs.rmSync(pasta, { recursive: true, force: true }); } catch (e) { /* segue */ } }
+})().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

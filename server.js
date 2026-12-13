@@ -1366,6 +1366,69 @@ function saveRemovidos() {
 loadRemovidos();
 loadSaidos();
 
+// ── RETIRADA DE BIPE QUE NÃO VOLTA (13/12 — revisão do Codex de 13/12, item 2.2) ─────────────
+// O caso: o celular A tira do lote o pacote cancelado ("Tirei do carro") — o bipe sai do servidor
+// e o /info/expedido passa a dizer bipado=false. Aí o celular B, que estava sem rede com a cópia
+// antiga do bipe, sincroniza: o merge aceitava a cópia de volta (a remoção só valia no envio de
+// quem removeu) e o pacote voltava a contar como bipado — e, no B, voltava pro lote ao reabrir.
+// Agora a retirada que uma PESSOA fez (cancelar a bipagem; tirar o cancelado do lote) fica guardada
+// aqui pela IDENTIDADE do bipe: a chave (etiqueta + dia + hora:minuto) MAIS o `ts` (ms) do bipe.
+//   · a cópia velha desse mesmo bipe, de qualquer aparelho, não entra mais (nem depois de restart);
+//   · bipar o pacote de novo é OUTRO bipe (outro ts): entra normalmente, até no mesmo minuto;
+//   · o bipe que já tem lote (loteId) nunca é barrado nem apagado por aqui: lote fechado é registro.
+// As limpezas AUTOMÁTICAS (coleta parada 25 min, trocar ou fechar o card) NÃO entram aqui: continuam
+// valendo só no envio de quem limpou, como sempre. Um aparelho atrasado que expira a coleta não
+// pode apagar de vez o que outro aparelho está bipando agora.
+// O parecer também pede pra não perder o histórico nem a autoria: a retirada guarda QUANDO, QUEM retirou (o
+// usuário do aparelho que mandou) e o que o bipe ERA (pedido, marketplace, quem bipou, a foto que já estava
+// no Supabase) — sem o nome do cliente. Só sai no /admin/backup; pro aparelho vai só a identidade.
+// { '<chave>|<ts>': { em: quando (ms), por: quem retirou, bipe: { … } | null } }, pelo mesmo prazo dos bipes
+// (45 dias — limparScansAntigos).
+const SCANS_RETIRADOS_FILE = '/data/scans-retirados.json';
+const SCAN_RETIRADO_TTL = 45 * 24 * 60 * 60 * 1000;
+const SCANS_RETIRADOS_MAX = 5000;   // teto de segurança (cada um ~300 bytes)
+let scansRetirados = {};
+let scansRetiradosPorGravar = false;   // tem retirada na memória que ainda não foi pro disco
+// Identidade de UM bipe (mesmo formato no cliente: 03-storage-helpers-som.js)
+function scanIdOf(s) { return scanKeyOf(s) + '|' + (Number(s && s.ts) || 0); }
+function idDeRetiradaValido(id) { return typeof id === 'string' && id.length <= 300 && /^S_.+\|\d{1,16}$/.test(id); }
+// quando a retirada foi guardada (ms) — 0 pro que não é um registro de retirada (sai na poda)
+function quandoRetirou(v) { return (v && typeof v === 'object' && Number(v.em)) || 0; }
+// O que fica do bipe retirado: o bastante pra saber depois o que era e de quem — sem o nome do cliente, e a foto
+// só se já for o endereço dela no Supabase (a que ainda está em base64 não cabe aqui).
+function resumoDoBipe(s) {
+  const txt = (v, n) => (v == null ? null : String(v).slice(0, n));
+  const foto = typeof s.photo === 'string' && s.photo.length <= 500 && /^https?:\/\//.test(s.photo) ? s.photo : null;
+  return { etiqueta: txt(s.etiqueta, 120), numero: txt(s.numero, 40), mkt: txt(s.mkt, 20), user: txt(s.user, 60), date: txt(s.date, 10), time: txt(s.time, 8), photo: foto };
+}
+function podarScansRetirados() {
+  const lim = Date.now() - SCAN_RETIRADO_TTL;
+  Object.keys(scansRetirados).forEach(k => { if (!(quandoRetirou(scansRetirados[k]) >= lim)) delete scansRetirados[k]; });
+  const ks = Object.keys(scansRetirados);
+  if (ks.length > SCANS_RETIRADOS_MAX) {
+    ks.sort((a, b) => quandoRetirou(scansRetirados[a]) - quandoRetirou(scansRetirados[b])).slice(0, ks.length - SCANS_RETIRADOS_MAX).forEach(k => { delete scansRetirados[k]; });
+  }
+}
+function loadScansRetirados() {
+  try { if (fs.existsSync(SCANS_RETIRADOS_FILE)) scansRetirados = JSON.parse(fs.readFileSync(SCANS_RETIRADOS_FILE, 'utf8')) || {}; }
+  catch (e) { console.warn('⚠ Erro ao ler as retiradas de bipe:', e.message); scansRetirados = {}; }
+  if (!scansRetirados || typeof scansRetirados !== 'object' || Array.isArray(scansRetirados)) scansRetirados = {};
+  podarScansRetirados();
+}
+function saveScansRetirados() {
+  podarScansRetirados();
+  const tmp = SCANS_RETIRADOS_FILE + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify(scansRetirados)); fs.renameSync(tmp, SCANS_RETIRADOS_FILE); scansRetiradosPorGravar = false; return true; }
+  catch (e) { console.warn('⚠ Erro ao salvar as retiradas de bipe:', e.message); return false; }
+}
+// As retiradas que vão pro aparelho: as da janela quente (o aparelho só carrega e devolve bipes
+// recentes); com ?full=1, todas.
+function idsRetirados(todas) {
+  const lim = Date.now() - SYNC_JANELA_DIAS * 86400000;
+  return Object.keys(scansRetirados).filter(k => todas || quandoRetirou(scansRetirados[k]) >= lim);
+}
+loadScansRetirados();
+
 function loadSharedFromDisk() {
   sharedPackages = lerComBackup(PACKAGES_FILE, 'packages');
   sharedScans    = lerComBackup(SCANS_FILE, 'scans');
@@ -1561,7 +1624,7 @@ app.get('/sync/data', requireAuth, (req, res) => {
   const canc = { cancelados: cancIds, canceladosInfo: cancInfo, canceladosEm: cancelados.em ? new Date(cancelados.em).toISOString() : null };
   if (req.query.full === '1') {
     return res.json(Object.assign({ packages: sharedPackages, scans: sharedScans, activeUsers: active,
-      removidos: Object.keys(pacotesRemovidos), completo: true }, canc));
+      removidos: Object.keys(pacotesRemovidos), retirados: idsRetirados(true), completo: true }, canc));
   }
   const lim = new Date(Date.now() - SYNC_JANELA_DIAS * 86400000)
                 .toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
@@ -1571,6 +1634,8 @@ app.get('/sync/data', requireAuth, (req, res) => {
     scans: sharedScans.filter(recente),
     activeUsers: active,
     removidos: Object.keys(pacotesRemovidos),
+    // 13/12: os bipes RETIRADOS por alguém — o aparelho que ainda tem a cópia larga ela (12-sync-init.js)
+    retirados: idsRetirados(false),
     completo: false,
     cancelados: canc.cancelados,
     canceladosInfo: canc.canceladosInfo,
@@ -1697,24 +1762,56 @@ app.post('/sync/packages', requireAuth, (req, res) => {
 function scanKeyOf(s){ return s && s.tipo==='lote' ? 'L_'+s.id : 'S_'+(s?s.etiqueta:'')+'_'+(s?s.date:'')+'_'+(s?s.time:''); }
 
 app.post('/sync/scans', requireAuth, (req, res) => {
-  const { scans, removedKeys } = req.body;
+  const { scans, removedKeys, retiradas } = req.body;
   if(Array.isArray(scans)){
     // ── MERGE (união) em vez de substituição ──
     // Antes: sharedScans = scans → quem sincronizava por último APAGAVA os dados
     // dos outros dispositivos (lotes do histórico sumiam). Agora: mescla por chave.
     const map = new Map();
     sharedScans.forEach(s => { if(s) map.set(scanKeyOf(s), s); });
+    // 13/12 — as RETIRADAS feitas por uma pessoa (ver SCANS_RETIRADOS_FILE), ANTES do merge: guarda a
+    // identidade do bipe (com quem retirou e o que o bipe era) e tira ele daqui — se for ESSE bipe e ainda
+    // não tiver lote. A retirada repetida (o aparelho manda até o servidor confirmar) não troca o que já
+    // está guardado: vale quem retirou primeiro.
+    let retirouNovo = false, barrados = 0;
+    if (Array.isArray(retiradas)) retiradas.slice(0, 500).forEach(id => {
+      if (!idDeRetiradaValido(id)) return;
+      const k = id.slice(0, id.lastIndexOf('|'));
+      const cur = map.get(k);
+      const eEsse = !!(cur && cur.tipo !== 'lote' && !cur.loteId && scanIdOf(cur) === id);
+      if (!scansRetirados[id]) {
+        scansRetirados[id] = { em: Date.now(), por: String(req.user || '').slice(0, 60), bipe: eEsse ? resumoDoBipe(cur) : null };
+        retirouNovo = true; scansRetiradosPorGravar = true;
+      }
+      if (eEsse) map.delete(k);
+    });
     scans.forEach(s => {
       if(!s) return;
+      // a cópia velha de um bipe RETIRADO não volta (o que já tem lote nunca é barrado: é registro)
+      if (s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]) { barrados++; return; }
       const k = scanKeyOf(s);
       const cur = map.get(k);
       if(!cur) { map.set(k, s); return; }
       // Cliente atualiza: lote sempre (pode ganhar obs/fotos), scan se ganhou loteId
       if(s.tipo==='lote') { map.set(k, s); return; }
       if(s.loteId && !cur.loteId) { map.set(k, s); return; }
+      // 13/12: a MESMA chave (o mesmo minuto) com `ts` MAIS NOVO é outro bipe do pacote — bipou de novo logo
+      // depois de cancelar. Fica o mais novo (a mesma regra do dedup abaixo), se nenhum dos dois tem lote.
+      if(!cur.loteId && !s.loteId && (Number(s.ts) || 0) > (Number(cur.ts) || 0)) { map.set(k, s); return; }
     });
     // Remoções intencionais do cliente (cancelar bipagem, fechar card, expirar 25min)
-    if(Array.isArray(removedKeys)) removedKeys.forEach(k => map.delete(k));
+    // 13/12 — a chave do bipe só vai até o MINUTO, e a lista de chaves removidas fica no aparelho (as últimas 300)
+    // e vem em TODO envio. O pacote bipado de novo no mesmo minuto do bipe cancelado tem a MESMA chave: a remoção
+    // antiga apagava o bipe novo a cada sincronização — o servidor nunca ficava com ele, nem depois do lote fechado.
+    // Então a remoção por chave NÃO apaga: o bipe que o próprio aparelho AINDA TEM neste envio; nem o que já tem
+    // lote (lote fechado é registro — nenhuma remoção do app mira bipe de lote fechado).
+    const vivos = new Set();
+    scans.forEach(s => { if (s) vivos.add(scanKeyOf(s)); });
+    if(Array.isArray(removedKeys)) removedKeys.forEach(k => {
+      const cur = map.get(k);
+      if (!cur || vivos.has(k) || cur.loteId) return;
+      map.delete(k);
+    });
     // Dedup re-bipagem: por etiqueta+date, prefere quem tem loteId, senão o mais recente
     const winners = new Map(); const all = [...map.values()];
     all.forEach(s => {
@@ -1728,6 +1825,11 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
     saveScansToDisk();      // só os scans mudaram
+    // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco: a que está só na memória some no
+    // restart. Enquanto não gravar, quem mandou retirada recebe erro e manda de novo no próximo envio.
+    if (scansRetiradosPorGravar) saveScansRetirados();
+    if (scansRetiradosPorGravar && Array.isArray(retiradas) && retiradas.length) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
+    if (retirouNovo || barrados) console.log('🔄 sync/scans: ' + (retirouNovo ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)');
   }
   res.json({ ok: true });
 });
@@ -1969,7 +2071,9 @@ app.get('/admin/backup', (req, res) => {
     despachoFalhas: despachoFalhas,
     // As lápides também vivem só em /data: sem elas no backup, uma restauração
     // traria de volta os pedidos que foram removidos de propósito.
-    pacotesRemovidos: pacotesRemovidos
+    pacotesRemovidos: pacotesRemovidos,
+    // 13/12: e as retiradas de bipe, pelo mesmo motivo.
+    scansRetirados: scansRetirados
   });
 });
 
