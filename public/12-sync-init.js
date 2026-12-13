@@ -243,8 +243,14 @@ function loadFromServer(cb, completo){
     // Merge scans: adiciona scans do servidor que não existem localmente
     if(serverScans.length>0){
       var localIds={};
+      // 13/12: a cópia LOCAL que o servidor diz ter sido retirada não pode segurar o bipe NOVO do mesmo
+      // pacote no mesmo minuto (mesma chave, outro ts, ou já com loteId): sem isso o bipe novo era
+      // descartado aqui e a retirada, aplicada a seguir, deixava scans e lote vazios.
+      var retMap={}, retKeys={};
+      if(Array.isArray(d.retirados)) d.retirados.forEach(function(id){ retMap[String(id)]=1; });
       scans.forEach(function(s){
         var key=(s.tipo==='lote'?s.id:s.etiqueta+'_'+s.date+'_'+s.time);
+        if(s.tipo!=='lote'&&!s.loteId&&retMap[scanIdOf(s)]){ retKeys[key]=1; return; }   // retirada: não conta como "já tenho"
         localIds[key]=true;
       });
       var novos=serverScans.filter(function(s){
@@ -259,8 +265,17 @@ function loadFromServer(cb, completo){
         // Veio DO servidor, logo o servidor já tem: nasce marcado. Sem isso, abrir
         // Histórico/Dia trazia milhares de bipes antigos que o app devolveria no
         // envio seguinte — justamente a carga pesada que estamos eliminando.
-        novos.forEach(function(x){ x._sv=1; });
+        var fechouCol=false;
+        novos.forEach(function(x){
+          x._sv=1;
+          // bipe novo que substitui a cópia retirada e já chegou FECHADO em lote: sai do lote em andamento daqui
+          if(x.tipo!=='lote'&&x.loteId&&retKeys[x.etiqueta+'_'+x.date+'_'+x.time]){
+            var iC=colSession.indexOf(x.etiqueta);
+            if(iC!==-1){ colSession.splice(iC,1); fechouCol=true; }
+          }
+        });
         scans=scans.concat(novos);
+        if(fechouCol&&typeof salvarSessaoColeta==='function') salvarSessaoColeta();
         console.log('📥 '+novos.length+' scans novos do servidor (incluindo lotes)');
       }
       // Dedup local por etiqueta+date (re-bipagem): prefere o que tem loteId, senão o mais recente.

@@ -1398,7 +1398,8 @@ function quandoRetirou(v) { return (v && typeof v === 'object' && Number(v.em)) 
 // só se já for o endereço dela no Supabase (a que ainda está em base64 não cabe aqui).
 function resumoDoBipe(s) {
   const txt = (v, n) => (v == null ? null : String(v).slice(0, n));
-  const foto = typeof s.photo === 'string' && s.photo.length <= 500 && /^https?:\/\//.test(s.photo) ? s.photo : null;
+  const ehUrl = v => typeof v === 'string' && v.length <= 500 && /^https?:\/\//.test(v);
+  const foto = ehUrl(s.photoUrl) ? s.photoUrl : (ehUrl(s.photo) ? s.photo : null);   // o app grava a URL em photoUrl
   return { etiqueta: txt(s.etiqueta, 120), numero: txt(s.numero, 40), mkt: txt(s.mkt, 20), user: txt(s.user, 60), date: txt(s.date, 10), time: txt(s.time, 8), photo: foto };
 }
 function podarScansRetirados() {
@@ -1432,6 +1433,14 @@ loadScansRetirados();
 function loadSharedFromDisk() {
   sharedPackages = lerComBackup(PACKAGES_FILE, 'packages');
   sharedScans    = lerComBackup(SCANS_FILE, 'scans');
+  // 13/12: a retirada guardada vale mesmo se o scans.json não chegou a ser regravado (a gravação falhou
+  // depois de a lápide ir pro disco): o bipe retirado recuperado do disco sai da memória. Só em memória;
+  // o que tem loteId (lote fechado é registro) nunca sai.
+  if (Array.isArray(sharedScans) && Object.keys(scansRetirados).length) {
+    const antesR = sharedScans.length;
+    sharedScans = sharedScans.filter(s => !(s && s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]));
+    if (sharedScans.length !== antesR) console.log('↩ ' + (antesR - sharedScans.length) + ' bipe(s) retirado(s) recuperados do disco foram descartados da memória');
+  }
   console.log('💾 Disco: ' + sharedPackages.length + ' pacote(s), ' + sharedScans.length + ' scan(s)');
 }
 
