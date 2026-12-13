@@ -11,7 +11,9 @@
      4. "Tirei do carro" (o cancelado no Bling): a mesma retirada duravel;
      5. a limpeza automatica (fechar o card) continua como era: nao vira retirada duravel;
      6. a retirada que chega DURANTE a restauracao da coleta (o app reaplica a lista 1,5 s depois de restaurar) nao volta pro
-        lote — com o relogio do navegador parado, pra cair exatamente nesse meio.
+        lote — com o relogio do navegador parado, pra cair exatamente nesse meio;
+     7. (Codex #40) retirou e BIPOU DE NOVO NO MESMO MINUTO com o outro celular do mesmo usuario sem rede: quando ele volta, o
+        download traz o bipe novo e a retirada do antigo juntos — fica o bipe novo, e o pacote continua no lote em andamento.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -142,7 +144,33 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     assert.deepStrictEqual((await D.estado()).sessao, [], 'a retirada tirou o pacote do lote');
     await D.p.clock.runFor(1600);                     /* (o reaplicar de 1,5 s) */
     assert.deepStrictEqual([(await D.estado()).sessao, (await D.estado()).scans], [[], []], 'o reaplicar não trouxe o pacote de volta');
+
+    /* ═══ 7 — (Codex #40) retirou e BIPOU DE NOVO NO MESMO MINUTO, com o outro celular do mesmo usuário sem rede. Quando ele volta, o
+       download traz o bipe novo E a retirada do antigo juntos — e os dois têm a MESMA chave (ela só vai até o minuto). Antes: o
+       bipe novo era jogado fora ("já tenho" a chave), a retirada tirava o antigo — o celular ficava sem bipe nenhum e o pacote,
+       fora do lote em andamento ═══ */
+    const T1 = Math.floor(Date.now() / 60000) * 60000 + 5000;   /* (o relógio da Ana FIXO: os dois bipes caem no mesmo minuto; os temporizadores seguem) */
+    await A.p.clock.setFixedTime(new Date(T1));
+    await A.card('ml'); await A.p.waitForTimeout(300);
+    await A.p.evaluate(() => { lastCode = ''; });
+    await A.bipar('ETQ-2'); await A.p.waitForTimeout(300); await A.sincronizar();
+    await C.sincronizar(); await C.abrir(); await C.p.waitForTimeout(2500);   /* (o 2º celular pega a cópia e restaura a coleta) */
+    assert.deepStrictEqual((await C.estado()).sessao, ['ETQ-2'], 'o 2º celular está com o pacote no lote em andamento');
+    await C.ctx.setOffline(true);
+    await A.p.evaluate(() => cancelarScan('ETQ-2'));
+    await A.p.clock.setFixedTime(new Date(T1 + 20000));
+    await A.p.evaluate(() => { lastCode = ''; });
+    await A.bipar('ETQ-2'); await A.p.waitForTimeout(300); await A.sincronizar();
+    const doPacote = (ap) => ap.p.evaluate(() => scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-2').map((x) => x.ts));
+    assert.deepStrictEqual([await doPacote(A), await noServidor(), await expedido(5002)], [[T1 + 20000], ['ETQ-2/ana'], true], 'a Ana retirou e bipou de novo, 20 s depois: o servidor está com o bipe novo');
+    assert.deepStrictEqual(await doPacote(C), [T1], 'o 2º celular, sem rede, ainda está com o bipe antigo');
+    await C.ctx.setOffline(false);
+    await C.sincronizar();
+    assert.deepStrictEqual([await doPacote(C), (await C.estado()).sessao, await noServidor(), await expedido(5002)], [[T1 + 20000], ['ETQ-2'], ['ETQ-2/ana'], true],
+      'o 2º celular ficou com o bipe NOVO (o antigo saiu) e o pacote continua no lote em andamento dele');
+    await C.abrir(); await C.p.waitForTimeout(2500);
+    assert.deepStrictEqual([await doPacote(C), (await C.estado()).sessao], [[T1 + 20000], ['ETQ-2']], 'e reiniciando, também');
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
-    console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, e a retirada que chega no meio da restauração da coleta não volta');
+    console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular');
   } finally { await b.close(); await s.parar(); try { fs.rmSync(pasta, { recursive: true, force: true }); } catch (e) { /* segue */ } }
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

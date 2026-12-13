@@ -240,17 +240,19 @@ function loadFromServer(cb, completo){
       sv('expv5_pkgs',packages);
     }
 
+    // 13/12 (Codex #40): bipes RETIRADOS em outro aparelho — o 1º passo, ANTES de juntar os bipes do servidor: a
+    // cópia velha daqui sai (03 › tirarBipesRetirados). Com ela aqui, o merge abaixo (por chave) descartava o bipe
+    // NOVO do mesmo pacote no mesmo minuto e a versão já fechada em lote. Servidor antigo (sem o campo): nada muda.
+    var retiradosFora=[];
+    if(Array.isArray(d.retirados)&&d.retirados.length){
+      try{ retiradosFora=tirarBipesRetirados(d.retirados); }catch(eR){ console.warn('⚠ retiradas:',eR&&eR.message); }
+    }
+
     // Merge scans: adiciona scans do servidor que não existem localmente
     if(serverScans.length>0){
       var localIds={};
-      // 13/12: a cópia LOCAL que o servidor diz ter sido retirada não pode segurar o bipe NOVO do mesmo
-      // pacote no mesmo minuto (mesma chave, outro ts, ou já com loteId): sem isso o bipe novo era
-      // descartado aqui e a retirada, aplicada a seguir, deixava scans e lote vazios.
-      var retMap={}, retKeys={};
-      if(Array.isArray(d.retirados)) d.retirados.forEach(function(id){ retMap[String(id)]=1; });
       scans.forEach(function(s){
         var key=(s.tipo==='lote'?s.id:s.etiqueta+'_'+s.date+'_'+s.time);
-        if(s.tipo!=='lote'&&!s.loteId&&retMap[scanIdOf(s)]){ retKeys[key]=1; return; }   // retirada: não conta como "já tenho"
         localIds[key]=true;
       });
       var novos=serverScans.filter(function(s){
@@ -265,17 +267,8 @@ function loadFromServer(cb, completo){
         // Veio DO servidor, logo o servidor já tem: nasce marcado. Sem isso, abrir
         // Histórico/Dia trazia milhares de bipes antigos que o app devolveria no
         // envio seguinte — justamente a carga pesada que estamos eliminando.
-        var fechouCol=false;
-        novos.forEach(function(x){
-          x._sv=1;
-          // bipe novo que substitui a cópia retirada e já chegou FECHADO em lote: sai do lote em andamento daqui
-          if(x.tipo!=='lote'&&x.loteId&&retKeys[x.etiqueta+'_'+x.date+'_'+x.time]){
-            var iC=colSession.indexOf(x.etiqueta);
-            if(iC!==-1){ colSession.splice(iC,1); fechouCol=true; }
-          }
-        });
+        novos.forEach(function(x){ x._sv=1; });
         scans=scans.concat(novos);
-        if(fechouCol&&typeof salvarSessaoColeta==='function') salvarSessaoColeta();
         console.log('📥 '+novos.length+' scans novos do servidor (incluindo lotes)');
       }
       // Dedup local por etiqueta+date (re-bipagem): prefere o que tem loteId, senão o mais recente.
@@ -354,10 +347,10 @@ function loadFromServer(cb, completo){
         sv('expv5_pkgs',packages);
       }
     }
-    // 13/12: bipes RETIRADOS em outro aparelho saem daqui também (antes de publicar: senão a cópia velha
-    // daqui iria de volta no próximo envio). Servidor antigo (sem o campo) não mexe em nada.
-    if(Array.isArray(d.retirados)&&d.retirados.length){
-      try{ aplicarRetiradasDoServidor(d.retirados); }catch(eR){ console.warn('⚠ retiradas:',eR&&eR.message); }
+    // 13/12: bipes RETIRADOS em outro aparelho — o 2º passo, DEPOIS de juntar (e antes de publicar): o pacote que
+    // ficou sem bipe aberto deste usuário sai do lote em andamento daqui, com o aviso (03 › acertarLoteDepoisDaRetirada).
+    if(retiradosFora.length){
+      try{ acertarLoteDepoisDaRetirada(retiradosFora); }catch(eR2){ console.warn('⚠ retiradas (lote):',eR2&&eR2.message); }
     }
     baseConfiavel = true;  // a partir daqui é seguro publicar
     if(cb) cb(true);   // baixou com sucesso
