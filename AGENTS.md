@@ -84,10 +84,14 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   ela que trava o bipe e o lote no app), mas não decide o despacho sozinha.
 - **O despacho invalidado não renasce sozinho**: a reconciliação do app (o
   pedido "coletado" hoje que o Bling mostra em Verificado) vai marcada
-  (`reconciliacao`) e o servidor não reenfileira o pedido cujo último registro
-  aberto é a invalidação. Só uma coleta **nova** — o fechamento de um lote, que
-  manda sem a marca — despacha. Caminho novo que mande pedido pro despacho tem
-  que dizer qual dos dois é.
+  (`reconciliacao`) e diz o `lote` da coleta (o do bipe de hoje). O servidor
+  (`reconciliacaoBarrada`) não reenfileira a do lote cujo despacho foi
+  invalidado, nem a que não dá pra saber de que lote é (veio sem o lote, ou o
+  registro aberto da invalidação não guardou o dele). Só uma coleta **nova**
+  despacha: o fechamento de um lote (que manda sem a marca) ou a reconciliação
+  de **outro** lote — sem ela, a coleta nova cujo `/despachar` falhou ficava sem
+  reenvio. Caminho novo que mande pedido pro despacho tem que dizer qual dos
+  dois é, e o lote.
 - **Cada despacho é de um lote**: o fechamento manda o `lote` dele (no
   `/despachar` e no plano B); a entrada da fila e o registro da invalidação
   guardam os lotes. A operação invalidada não volta por caminho nenhum

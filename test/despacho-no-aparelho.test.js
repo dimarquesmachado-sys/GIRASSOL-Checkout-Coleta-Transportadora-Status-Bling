@@ -5,11 +5,13 @@
    do teste. O que o servidor faz com isso esta em test/despacho-confere-o-pedido.test.js.
      · o fechamento do lote manda os pedidos pro /despachar SEM a marca; a RECONCILIACAO do pullFromBling (o pedido "coletado"
        hoje que o Bling ainda mostra em Verificado) manda COM `reconciliacao: true` — e o servidor que invalidou o despacho nao
-       o traz de volta; so o coletado de HOJE entra, e uma vez a cada 8 min;
+       o traz de volta; so o coletado de HOJE entra, e uma vez a cada 8 min; e ela diz DE QUE LOTE e a coleta de cada pedido
+       (o lote do bipe de HOJE — nao o de ontem; um envio por lote; sem o bipe neste aparelho, vai sem o lote): e por ele
+       que o servidor deixa passar a coleta NOVA do pedido cujo despacho antigo foi invalidado;
      · o FECHAMENTO DO LOTE (finalizeColeta) manda so os pacotes do lote — o que virou problema nao vai —, SEM a marca e COM o id
        do lote (o servidor guarda de que lote e cada despacho); o plano B dele leva o mesmo lote na URL;
-     · o plano B (o /despachar nao respondeu: o app muda o pedido ele mesmo, pelo proxy) leva a mesma marca na URL; o pedido que
-       a lista do aparelho diz cancelado nao vai;
+     · o plano B (o /despachar nao respondeu: o app muda o pedido ele mesmo, pelo proxy) leva a mesma marca na URL (e o lote
+       junto, quando a reconciliacao o diz); o pedido que a lista do aparelho diz cancelado nao vai;
      · no plano B, 409 = o servidor RECUSOU de vez (cancelado, ou saiu de Verificado): nao insiste; 503 = nao deu pra ler agora:
        segue a tabela de esperas (ou o prazo da pausa, sem gastar tentativa) ate desistir. */
 const assert = require('assert');
@@ -52,7 +54,7 @@ function aparelho() {
     passar: async () => { const agora = relogio.splice(0); for (const t of agora) { t.fn(); await vazar(); } return agora.map((t) => t.ms); } };
 }
 const DESP = '/bling/pedidos/vendas/%/situacoes/743515';
-const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reconciliacao=1' : lote ? '?lote=' + lote : '')];
+const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reconciliacao=1' + (lote ? '&lote=' + lote : '') : lote ? '?lote=' + lote : '')];
 
 (async () => {
   /* ═══ 1 — o fechamento do lote manda SEM a marca; a reconciliacao, COM ═══ */
@@ -66,11 +68,11 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   await vazar();
   a.mundo.despacharNoServidor(['15'], false, 'lote_ml_555');   /* (o fechamento do lote: com o lote dele) */
   await vazar();
-  a.mundo.despacharNoServidor(['16'], true, 'lote_ml_555');   /* (a reconciliacao nao e de lote nenhum: a marca vale, o lote nao vai) */
+  a.mundo.despacharNoServidor(['16'], true, 'lote_ml_555');   /* (a reconciliacao que sabe o lote da coleta: a marca E o lote) */
   await vazar();
   assert.deepStrictEqual([a.chamadas, a.relogio.length], [[['POST', '/despachar', { blingIds: ['11', '12'] }], ['POST', '/despachar', { blingIds: ['13'], reconciliacao: true }], ['POST', '/despachar', { blingIds: ['14'] }],
-    ['POST', '/despachar', { blingIds: ['15'], lote: 'lote_ml_555' }], ['POST', '/despachar', { blingIds: ['16'], reconciliacao: true }]], 0],
-    'o lote manda sem a marca e com o lote dele (e coleta nova); a reconciliacao manda com a marca, sem lote; o servidor respondeu: nada de plano B');
+    ['POST', '/despachar', { blingIds: ['15'], lote: 'lote_ml_555' }], ['POST', '/despachar', { blingIds: ['16'], reconciliacao: true, lote: 'lote_ml_555' }]], 0],
+    'o lote manda sem a marca e com o lote dele (e coleta nova); a reconciliacao manda com a marca — e com o lote da coleta, quando sabe; o servidor respondeu: nada de plano B');
 
   /* ═══ 2 — o /despachar NAO respondeu: o plano B (o PATCH pelo proxy), um pedido a cada 1,2 s — menos o que a lista do aparelho
      diz cancelado. A marca da reconciliacao vai junto na URL ═══ */
@@ -87,6 +89,11 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   a.mundo.despacharNoServidor(['31'], true);
   await vazar(); await a.passar();
   assert.deepStrictEqual(a.chamadas.slice(1), [patch('31', true)], 'o plano B da reconciliacao: COM a marca (o servidor nao traz de volta o despacho invalidado)');
+  a = aparelho();
+  a.responde((m, c) => (c === '/despachar' ? resp(503, {}) : resp(200, {})));
+  a.mundo.despacharNoServidor(['35'], true, 'lote_ml_556');
+  await vazar(); await a.passar();
+  assert.deepStrictEqual(a.chamadas.slice(1), [patch('35', true, 'lote_ml_556')], 'o plano B da reconciliacao que sabe o lote: a marca E o lote na URL');
   /* o plano B do fechamento do lote leva o LOTE dele (o servidor nao deixa voltar a operacao desse lote que ele ja invalidou) */
   a = aparelho();
   a.responde((m, c) => (c === '/despachar' ? resp(503, {}) : resp(200, {})));
@@ -126,27 +133,35 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   assert.deepStrictEqual([e2, a.chamadas.slice(1)], [[0, 95000, 95000], [patch('52'), patch('52'), patch('52')]], 'em pausa: espera o prazo informado e tenta de novo');
 
   /* ═══ 5 — A RECONCILIACAO do pullFromBling: o pedido "coletado" HOJE que o Bling ainda mostra em Verificado (24) e reenviado
-     COM a marca; o coletado em dia anterior volta pra pendente (nao e reenviado); e so uma vez a cada 8 min ═══ */
+     COM a marca; o coletado em dia anterior volta pra pendente (nao e reenviado); e so uma vez a cada 8 min. Cada um vai com o
+     LOTE do bipe dele de HOJE (um envio por lote); o que nao tem o bipe com o lote neste aparelho vai sem ═══ */
   a = aparelho();
   const hoje = a.rodar('todayStr()');
   const ontem = new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
   const pacote = (id, status, date) => ({ id, blingId: id, numero: 'N' + id, etiqueta: 'N' + id, mkt: 'melhorenvio', status, date, colT: '10:00', colTs: Date.now() - 3600000, numeracao: 'TRK' + id, nf: '1' });
-  a.rodar('packages=' + JSON.stringify([pacote(71, 'coletado', hoje), pacote(72, 'pendente', hoje), pacote(73, 'coletado', ontem), pacote(74, 'problema', hoje)]) + ';');
+  a.rodar('packages=' + JSON.stringify([pacote(71, 'coletado', hoje), pacote(72, 'pendente', hoje), pacote(73, 'coletado', ontem), pacote(74, 'problema', hoje), pacote(75, 'coletado', hoje), pacote(76, 'coletado', hoje), pacote(77, 'coletado', hoje)]) + ';');
+  /* os bipes: o 71 foi bipado ONTEM num lote (o despacho de ontem) e HOJE em outro; o 77 no mesmo lote de hoje do 71; o 75 em
+     outro lote; o 76 tem o bipe de hoje ainda SEM lote neste aparelho (e um de outra etiqueta, com lote, que nao e dele) */
+  const bipe = (id, date, loteId) => Object.assign({ etiqueta: 'N' + id, mkt: 'melhorenvio', date, time: '10:00', ts: 1000 + id, user: 'ana' }, loteId ? { loteId } : {});
+  a.rodar('scans=' + JSON.stringify([bipe(71, ontem, 'lote_melhorenvio_099'), bipe(71, hoje, 'lote_melhorenvio_111'), bipe(75, hoje, 'lote_melhorenvio_222'), bipe(76, hoje), bipe(760, hoje, 'lote_melhorenvio_333'), bipe(77, hoje, 'lote_melhorenvio_111'),
+    { tipo: 'lote', id: 'lote_melhorenvio_111', mkt: 'melhorenvio', date: hoje, time: '10:05', qtd: 2 }]) + ';');
   const pedido = (id) => ({ id, numero: 'N' + id, situacao: { id: 24 }, data: hoje, transporte: { volumes: [{ numeracao: 'TRK' + id }] } });
-  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(71), pedido(72), pedido(73), pedido(74)] }) : resp(200, { ok: true, total: 1 })));
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(71), pedido(72), pedido(73), pedido(74), pedido(75), pedido(76), pedido(77)] }) : resp(200, { ok: true, total: 1 })));
   a.mundo.pullFromBling();
   await vazar();
   const despachos = () => a.chamadas.filter((c) => c[1] === '/despachar');
-  assert.deepStrictEqual(despachos(), [['POST', '/despachar', { blingIds: [71], reconciliacao: true }]], 'so o coletado de HOJE ainda em Verificado, e COM a marca');
-  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.date===todayStr();}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['71:coletado', '72:pendente', '73:pendente', '74:problema'],
+  const RECONCILIACAO = [['POST', '/despachar', { blingIds: [71, 77], reconciliacao: true, lote: 'lote_melhorenvio_111' }], ['POST', '/despachar', { blingIds: [75], reconciliacao: true, lote: 'lote_melhorenvio_222' }],
+    ['POST', '/despachar', { blingIds: [76], reconciliacao: true }]];
+  assert.deepStrictEqual(despachos(), RECONCILIACAO, 'so o coletado de HOJE ainda em Verificado, COM a marca — um envio por lote, com o lote do bipe de HOJE (o de ontem nao); o sem lote vai sem');
+  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.date===todayStr();}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['71:coletado', '72:pendente', '73:pendente', '74:problema', '75:coletado', '76:coletado', '77:coletado'],
     'o de hoje continua coletado; o de ontem que ainda esta em Verificado voltou pra pendente (e por isso nao foi reenviado)');
   a.mundo.pullFromBling();
   await vazar();
-  assert.strictEqual(despachos().length, 1, 'outra busca logo depois: nao reenvia (uma vez a cada 8 min)');
+  assert.strictEqual(despachos().length, 3, 'outra busca logo depois: nao reenvia (uma vez a cada 8 min)');
   a.rodar('window._reconciliouEm=Date.now()-9*60*1000;');
   a.mundo.pullFromBling();
   await vazar();
-  assert.deepStrictEqual(despachos().slice(1), [['POST', '/despachar', { blingIds: [71], reconciliacao: true }]], 'passados os 8 min: reenvia, de novo com a marca');
+  assert.deepStrictEqual(despachos().slice(3), RECONCILIACAO, 'passados os 8 min: reenvia, de novo com a marca e o lote de cada um');
 
   /* ═══ 6 — O FECHAMENTO DO LOTE (finalizeColeta): os pacotes do lote viram "coletado" e vao pro /despachar SEM a marca — e coleta
      nova (e isso que deixa o servidor despachar o pedido cujo despacho antigo foi invalidado). O que virou problema nao vai ═══ */
@@ -162,5 +177,5 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: [81, 82], lote: doLote[0] }]], 'o lote: os dois entregues, sem a marca e com o id DESTE lote; o do problema ficou de fora');
   assert.deepStrictEqual(a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), ['E81:coletado', 'E82:coletado', 'E83:problema']);
   assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.loteId;})'), [doLote[0], doLote[0], doLote[0]], 'e os bipes ganharam o mesmo lote');
-  console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min');
+  console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com — e com o lote do bipe de hoje de cada pedido — (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min');
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

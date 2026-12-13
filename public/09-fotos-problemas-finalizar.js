@@ -352,6 +352,16 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
   syncToServer();
   closeColeta(); renderMktGrid(); updateBadge();
 }
+// O lote em que o pacote foi coletado: o `loteId` do bipe dele no dia do pacote (o fechamento do lote grava o id nos
+// bipes da sessão). null = este aparelho ainda não tem o bipe com o lote.
+function loteDoBipeDeHoje(p){
+  if(!p||!p.etiqueta) return null;
+  for(var i=0;i<scans.length;i++){
+    var s=scans[i];
+    if(s&&s.etiqueta===p.etiqueta&&s.date===p.date&&s.loteId) return String(s.loteId);
+  }
+  return null;
+}
 // Envia os IDs ao servidor, que faz os PATCHs em background (sobrevive ao app fechar).
 // Se o servidor não responder (ex: deploy ainda sem a rota /despachar), cai no
 // despacho local pelo cliente (comportamento antigo, melhor que não despachar).
@@ -359,10 +369,12 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // ainda mostra em Verificado): a marca vai pro servidor — e pro plano B também —, que NÃO traz de volta o despacho
 // que ele invalidou (o pedido saiu de Verificado depois da coleta). O fechamento do lote manda sem a marca: é coleta nova —
 // e manda o `lote` dele (também no plano B): o servidor sabe de que lote é cada despacho, e o que ele invalidou não volta
-// pelo plano B que ainda estava tentando aqui.
+// pelo plano B que ainda estava tentando aqui. A reconciliação também diz o lote (o do bipe de hoje — loteDoBipeDeHoje):
+// é por ele que o servidor separa o despacho antigo (barrado) da coleta nova do mesmo pedido (passa).
 function despacharNoServidor(blingIds,reconciliacao,lote){
   var corpo={blingIds:blingIds};
-  if(reconciliacao===true) corpo.reconciliacao=true; else if(lote) corpo.lote=String(lote);
+  if(reconciliacao===true) corpo.reconciliacao=true;
+  if(lote) corpo.lote=String(lote);
   apiFetch('/despachar',{method:'POST',body:JSON.stringify(corpo)})
   .then(function(r){
     if(!r.ok) throw new Error('status '+r.status);
@@ -389,8 +401,11 @@ function updateBlingStatus(id,reconciliacao,lote){
   // Cobre até a pausa MÁXIMA do freio (300s): com [20,60,180] a última tentativa
   // caía em t=260s e ainda pegava a pausa, e o pedido era abandonado.
   var ESPERAS = [20000, 60000, 180000, 420000];   // 20s, 1min, 3min, 7min
+  // o recado pro servidor (não vai pro Bling): a marca da reconciliação e/ou o lote da coleta
+  var recado = [reconciliacao===true ? 'reconciliacao=1' : '', lote ? 'lote='+encodeURIComponent(lote) : ''].filter(Boolean).join('&');
+  if(recado) recado = '?'+recado;
   function tentarDespacho(tentativa){
-    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+(reconciliacao===true?'?reconciliacao=1':(lote?'?lote='+encodeURIComponent(lote):'')),{method:'PATCH'})
+    apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+recado,{method:'PATCH'})
     .then(function(r){
       if(r.ok){ console.log('✅ DESPACHADO: #'+id+(tentativa?' (tentativa '+(tentativa+1)+')':'')); return; }
       return r.text().then(function(txt){

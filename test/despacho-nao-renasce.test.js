@@ -14,7 +14,18 @@
        tira da fila a entrada do mesmo pedido (o /despachar guardou a fila e so a resposta se perdeu — a entrada despacharia sozinha
        quando o pedido voltasse pra Verificado); o plano B do MESMO lote que a fila ja invalidou (o aparelho ainda tentando) e
        recusado sem ler; o mesmo envio repetido nao volta pra fila; a entrada invalidada que ficou na fila (do disco) e largada
-       sem ler; outro lote e coleta nova, e despacha. */
+       sem ler; outro lote e coleta nova, e despacha;
+     · (Codex #41, 3a revisao) a operacao invalidada e PRA SEMPRE: vale em todos os registros do pedido, nao so no ultimo aberto —
+       outro lote invalidado depois, ou a coleta nova que resolveu os registros, nao a trazem de volta; e a invalidacao e do PEDIDO
+       naquele lote (os outros pedidos do mesmo lote saem normal), e so a invalidacao (a recusa por cancelamento nao gruda);
+     · (Codex #41, 3a revisao) A RECUSA SO VALE GRAVADA: com a gravacao da fila falhando, o plano B nao confirma a recusa (503: o
+       aparelho tenta de novo) e a fila nao da a invalidacao por feita — a memoria fica igual ao disco, o despacho fica pendente
+       (sem PATCH), e depois de um restart nada volta sozinho; voltou a gravar: recusa, registra e tira da fila;
+     · A RECONCILIACAO DIZ O LOTE DA COLETA (o do bipe de hoje): a do lote cujo despacho foi invalidado continua barrada (pela fila e
+       pelo plano B, sem ler) — e a de OUTRO lote passa: e a coleta NOVA do mesmo pedido, que nao pode ficar sem o reenvio quando o
+       /despachar dela falhou e o plano B morreu com o app fechado (antes: barrada tambem, e o pedido ficava em Verificado com o
+       pacote na rua). Sem dar pra saber de que lote era a invalidacao aberta (ela nao guardou, ou a reconciliacao veio sem o lote):
+       barrada, como era. A entrada que a reconciliacao poe na fila guarda o lote, e a invalidacao dela tambem. */
 const assert = require('assert');
 const fs = require('fs');
 const T = require('./_servidor.js');
@@ -147,9 +158,10 @@ const DESPACHADO = D.DESPACHADO;
 
     /* ═══ 13 — O PLANO B DO MESMO LOTE que a FILA ja invalidou (o aparelho ainda tentando, pela tabela de esperas) nao despacha quando
        o pedido volta pra Verificado; o mesmo envio repetido nao volta pra fila; OUTRO lote e coleta nova ═══ */
-    B.roteiro({ pedidos: { 9201: 9, 9202: 9 } });
-    await B.despachar(['9201', '9202'], 'lote_ml_7');
+    B.roteiro({ pedidos: { 9201: 9, 9202: 9, 9204: 24 } });
+    await B.despachar(['9201', '9202', '9204'], 'lote_ml_7');
     f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9201).length === 1 && falhaDe(x, 9202).length === 1, 'os dois serem invalidados');
+    assert.deepStrictEqual([B.noBling(9204), falhaDe(f, 9204)], [DESPACHADO, []], 'a invalidacao e do PEDIDO naquele lote: o outro pedido do mesmo lote sai normal');
     assert.deepStrictEqual(f.falhas.filter((x) => x.id === '9201' || x.id === '9202').map((x) => [x.id, x.mudou, x.lotes]), [['9201', true, ['lote_ml_7']], ['9202', true, ['lote_ml_7']]], 'a invalidacao guarda de que lote era');
     B.roteiro({ pedidos: { 9201: 24, 9202: 24 } });
     B.zerar();
@@ -164,9 +176,39 @@ const DESPACHADO = D.DESPACHADO;
     dj = await B.despachar(['9202'], 'lote_ml_9');
     f = await B.ate((x) => x.pendentes === 0 && B.noBling(9202) === DESPACHADO, 'o 9202 sair');
     assert.deepStrictEqual([pb.st, B.noBling(9201), dj.total, B.doPedido(9202), falhaDe(f, 9201), falhaDe(f, 9202)], [200, DESPACHADO, 1, ['GET', 'PATCH →' + DESPACHADO], [], []], 'outro lote despacha, e a invalidacao fica resolvida');
-    /* resolvida, a invalidacao nao barra mais nada: o plano B atrasado do lote antigo so acha o pedido ja despachado */
+    /* (Codex #41, 3a revisao) A OPERACAO INVALIDADA E PRA SEMPRE: a coleta nova resolveu os registros, e mesmo assim o lote antigo nao
+       volta — nem agora (o pedido despachado), nem se ele for reaberto e conferido de novo (24). Antes: com os registros resolvidos,
+       o plano B atrasado do lote antigo lia 24 e despachava */
     pb = await B.planoB(9201, false, 'lote_ml_7');
-    assert.deepStrictEqual([pb.st, pb.j], [200, { ok: true, jaDespachado: true }]);
+    assert.deepStrictEqual([pb.st, pb.j.mudou], [409, true], 'o lote antigo, com o pedido ja despachado pela coleta nova');
+    B.roteiro({ pedidos: { 9201: 24, 9202: 24 } });
+    B.zerar();
+    pb = await B.planoB(9201, false, 'lote_ml_7');
+    dj = await B.despachar(['9201', '9202'], 'lote_ml_7');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepStrictEqual([pb.st, dj.total, B.doPedido(9201), B.noBling(9201), B.doPedido(9202), B.noBling(9202)], [409, 0, [], 24, [], 24], 'reaberto e conferido de novo: o lote antigo continua sem voltar, por nenhum dos caminhos');
+    /* OUTRO lote do mesmo pedido tambem invalidado (o caso que o Codex reproduziu): o registro dele passa a ser o ultimo aberto — e o
+       primeiro lote continua invalidado. Antes: so o ultimo registro aberto valia, e o plano B do primeiro lote despachava */
+    B.roteiro({ pedidos: { 9501: 9 } });
+    await B.despachar(['9501'], 'lote_ml_A1');
+    f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9501).length === 1, 'o lote A do 9501 ser invalidado');
+    await B.despachar(['9501'], 'lote_ml_B1');
+    f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9501).length === 2, 'o lote B do 9501 ser invalidado');
+    assert.deepStrictEqual(f.falhas.filter((x) => x.id === '9501').map((x) => x.lotes), [['lote_ml_A1'], ['lote_ml_B1']]);
+    B.roteiro({ pedidos: { 9501: 24 } });
+    B.zerar();
+    for (const l of ['lote_ml_A1', 'lote_ml_B1']) { pb = await B.planoB(9501, false, l); assert.deepStrictEqual([pb.st, pb.j.mudou, B.doPedido(9501), B.noBling(9501)], [409, true, [], 24], 'o plano B do ' + l); }
+    dj = await B.despachar(['9501'], 'lote_ml_A1');
+    assert.strictEqual(dj.total, 0, 'e o envio repetido do primeiro lote tambem nao volta');
+    pb = await B.planoB(9501, false, 'lote_ml_C1');
+    assert.deepStrictEqual([pb.st, B.noBling(9501)], [200, DESPACHADO], 'um lote novo de verdade despacha');
+    /* so a INVALIDACAO gruda: a recusa por cancelamento (com o lote) nao impede o mesmo lote depois, se o pedido deixar de estar cancelado */
+    B.roteiro({ pedidos: { 9601: 12 } });
+    pb = await B.planoB(9601, false, 'lote_ml_6');
+    assert.deepStrictEqual([pb.st, pb.j.cancelado], [409, true]);
+    B.roteiro({ pedidos: { 9601: 24 } });
+    pb = await B.planoB(9601, false, 'lote_ml_6');
+    assert.deepStrictEqual([pb.st, B.noBling(9601)], [200, DESPACHADO], 'o cancelado recusado nao e operacao invalidada');
     /* o que nao tem cara de lote do app e ignorado (vale como sem lote): nao barra nem e guardado */
     B.roteiro({ pedidos: { 9203: 9 } });
     await B.despachar(['9203'], 'DROP TABLE');
@@ -176,16 +218,112 @@ const DESPACHADO = D.DESPACHADO;
 
     /* ═══ 14 — A FILA NUNCA EXECUTA A OPERACAO JA INVALIDADA: a entrada que ficou na fila (do disco, ao subir) com o lote da invalidacao
        e largada sem ler o pedido; a de OUTRO lote (coleta nova, que ainda nao tinha saido) e despachada ═══ */
-    B = await montar({ pedidos: { 9301: 24, 9302: 24 }, cancelados: 503 }, { despacho: {
+    B = await montar({ pedidos: { 9301: 24, 9302: 24, 9303: 24, 9304: 24, 9305: 24 }, cancelados: 503 }, { despacho: {
       fila: [{ id: '9301', tentativas: 1, ts: Date.now() - 600000, lotes: ['lote_ml_3'] }, { id: '9302', tentativas: 1, ts: Date.now() - 600000, lotes: ['lote_ml_4'] }],
       falhas: [{ id: '9301', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: ['lote_ml_3'], ultimoErro: 'x', em: quando },
-        { id: '9302', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: ['lote_ml_3'], ultimoErro: 'x', em: quando }] } });
+        { id: '9302', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: ['lote_ml_3'], ultimoErro: 'x', em: quando },
+        /* (pro 16: o 9303 tem a invalidacao aberta com a lista de lotes VAZIA; o 9304, uma invalidacao sem lote JA RESOLVIDA e outra aberta, com
+            lote; o 9305, uma desistencia por falha comum (sem lote, aberta) e DEPOIS a invalidacao aberta, com lote) */
+        { id: '9303', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: [], ultimoErro: 'x', em: quando },
+        { id: '9304', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, ultimoErro: 'x', em: quando, resolvidoEm: quando },
+        { id: '9304', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: ['lote_ml_3'], ultimoErro: 'x', em: quando },
+        { id: '9305', tentativas: 8, tentativasPerm: 8, ultimoErro: '400 x', em: quando },
+        { id: '9305', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, lotes: ['lote_ml_3'], ultimoErro: 'x', em: quando }] } });
     s = B.sv;
     f = await B.ate((x) => x.pendentes === 0, 'a fila retomada ao subir esvaziar');
     assert.deepStrictEqual([B.doPedido(9301), B.noBling(9301), falhaDe(f, 9301).length, B.doPedido(9302), B.noBling(9302), falhaDe(f, 9302)], [[], 24, 1, ['GET', 'PATCH →' + DESPACHADO], DESPACHADO, []],
       'a entrada do lote invalidado foi largada sem ler; a do lote novo saiu e fechou o registro');
 
+    /* ═══ 15 — (Codex #41, 3a revisao) A RECUSA SO VALE GRAVADA. Antes: com a gravacao da fila falhando, o plano B registrava a recusa e
+       tirava a entrada da fila SO NA MEMORIA, e respondia 409 — o aparelho parava de tentar; depois de um restart, a entrada voltava do
+       disco (ou a reconciliacao era aceita) e o pedido saia sem coleta nova ═══ */
+    B.roteiro({ pedidos: { 9401: 24, 9402: 24 }, get: 503 });
+    await B.despachar(['9401'], 'lote_ml_5');
+    f = await B.ate((x) => naFila(x, 9401).length === 1 && naFila(x, 9401)[0].tentativas === 1, 'o 9401 ficar pendente na fila');
+    B.roteiro({ pedidos: { 9401: 9 }, get: null });   /* (o Mover reabriu) */
+    B.travarDisco(true);
+    B.zerar();
+    pb = await B.planoB(9401, false, 'lote_ml_5');
+    f = await B.fila();
+    assert.deepStrictEqual([pb.st, pb.j, naFila(f, 9401).length, falhaDe(f, 9401), B.noDisco().fila.filter((x) => x.id === '9401').length, B.noDisco().falhas.filter((x) => x.id === '9401').length],
+      [503, { error: 'não consegui gravar a recusa do despacho — tente de novo', pendente: true }, 1, [], 1, 0], 'nao gravou: a recusa NAO e confirmada (503: o aparelho tenta de novo), e a memoria fica igual ao disco — a entrada na fila, sem registro');
+    /* o servidor reinicia com o disco ainda recusando: a entrada volta do disco e a fila le o pedido reaberto — sem conseguir gravar a
+       invalidacao, NAO a da por feita: desfaz, e o despacho fica pendente, sem PATCH */
+    await B.reiniciar(); s = B.sv;
+    f = await B.ate((x) => naFila(x, 9401).length === 1 && /não consegui gravar a invalidação do despacho — fica pendente$/.test(naFila(x, 9401)[0].erro), 'a rodada da fila, sem conseguir gravar');
+    assert.deepStrictEqual([naFila(f, 9401)[0].transitorio, falhaDe(f, 9401), B.doPedido(9401).indexOf('PATCH →' + DESPACHADO), B.noBling(9401)], [true, [], -1, 9], 'a fila: pendente, sem registro, sem PATCH');
+    /* voltou a gravar: o plano B recusa de vez, registra (com o lote) e tira a entrada da fila — e esta tudo no disco */
+    B.travarDisco(false);
+    pb = await B.planoB(9401, false, 'lote_ml_5');
+    f = await B.fila();
+    assert.deepStrictEqual([pb.st, pb.j.mudou, naFila(f, 9401), f.falhas.filter((x) => x.id === '9401').map((x) => x.lotes), B.noDisco().fila.filter((x) => x.id === '9401').length, B.noDisco().falhas.filter((x) => x.id === '9401').map((x) => x.lotes)],
+      [409, true, [], [['lote_ml_5']], 0, [['lote_ml_5']]], 'gravou: recusado de vez');
+    B.roteiro({ pedidos: { 9401: 24 } });   /* (conferido de novo) */
+    B.zerar();
+    await B.despachar(['9402']);
+    f = await B.ate((x) => x.pendentes === 0 && B.noBling(9402) === DESPACHADO, 'a rodada da fila');
+    assert.deepStrictEqual([B.doPedido(9401), B.noBling(9401)], [[], 24], 'e nada volta sozinho');
+
+    /* ═══ 16 — A RECONCILIACAO DIZ O LOTE DA COLETA. O despacho do lote 70 foi invalidado (o pedido saiu de Verificado); no outro dia o
+       pacote e bipado de novo e o lote 71 fecha — mas o /despachar do 71 nao chegou e o plano B morreu com o app fechado: sobra a
+       reconciliacao. Antes: barrada pelo registro aberto do lote 70 (qualquer reconciliacao era), e o pedido ficava em Verificado ═══ */
+    B.roteiro({ pedidos: { 9701: 9, 9702: 9, 9703: 9, 9704: 9, 9705: 24 } });
+    await B.despachar(['9701', '9702'], 'lote_ml_70');
+    await B.despachar(['9703', '9704']);   /* (o fechamento do lote por uma tela antiga: sem o lote) */
+    f = await B.ate((x) => x.pendentes === 0 && [9701, 9702, 9703, 9704].every((i) => falhaDe(x, i).length === 1), 'os quatro serem invalidados');
+    await B.despachar(['9704'], 'lote_ml_76');   /* (e outro lote do 9704, este com o lote, invalidado tambem: dois registros abertos — um sem lote) */
+    f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9704).length === 2, 'o segundo lote do 9704 ser invalidado');
+    assert.deepStrictEqual(f.falhas.filter((x) => /^970[1-4]$/.test(x.id)).map((x) => [x.id, x.lotes]), [['9701', ['lote_ml_70']], ['9702', ['lote_ml_70']], ['9703', undefined], ['9704', undefined], ['9704', ['lote_ml_76']]]);
+    B.roteiro({ pedidos: { 9701: 24, 9702: 24, 9703: 24, 9704: 24 } });   /* (conferidos de novo) */
+    B.zerar();
+    /* a do MESMO lote, e a que nao diz o lote: barradas, pela fila e pelo plano B — sem nem ler */
+    rr = await B.reconciliar(['9701', '9702'], 'lote_ml_70');
+    assert.strictEqual(rr.total, 0, 'a reconciliacao do lote invalidado');
+    rr = await B.reconciliar(['9701', '9702']);
+    assert.strictEqual(rr.total, 0, 'a reconciliacao sem o lote (a tela antiga): nao da pra saber — barrada, como era');
+    for (const l of ['lote_ml_70', null]) { pb = await B.planoB(9701, true, l); assert.deepStrictEqual([pb.st, pb.j.mudou, B.doPedido(9701), B.noBling(9701)], [409, true, [], 24], 'o plano B da reconciliacao, lote ' + l); }
+    /* a de OUTRO lote (a coleta nova): passa — pela fila (9701) e pelo plano B (9702) —, despacha e fecha o registro */
+    rr = await B.reconciliar(['9701'], 'lote_ml_71');
+    f = await B.ate((x) => x.pendentes === 0 && B.noBling(9701) === DESPACHADO, 'o 9701 sair pela reconciliacao da coleta nova');
+    pb = await B.planoB(9702, true, 'lote_ml_71');
+    f = await B.fila();
+    assert.deepStrictEqual([rr.total, B.doPedido(9701), falhaDe(f, 9701), pb.st, B.noBling(9702), falhaDe(f, 9702)], [1, ['GET', 'PATCH →' + DESPACHADO], [], 200, DESPACHADO, []],
+      'a reconciliacao da coleta NOVA (outro lote) despacha, e a invalidacao fica resolvida');
+    /* e o lote antigo continua sem voltar, mesmo com os registros resolvidos e o pedido reaberto e conferido de novo */
+    B.roteiro({ pedidos: { 9701: 24 } });
+    B.zerar();
+    rr = await B.reconciliar(['9701'], 'lote_ml_70');
+    pb = await B.planoB(9701, true, 'lote_ml_70');
+    assert.deepStrictEqual([rr.total, pb.st, B.doPedido(9701), B.noBling(9701)], [0, 409, [], 24], 'a reconciliacao do lote invalidado, depois de resolvido: nao volta');
+    /* a invalidacao aberta que NAO guardou o lote (o fechamento veio de uma tela antiga): nao da pra saber se e a mesma coleta —
+       barrada, mesmo dizendo o lote; e basta UM registro aberto sem lote (o 9704 tem outro, mais novo, com lote) */
+    for (const id of [9703, 9704]) {
+      rr = await B.reconciliar([String(id)], 'lote_ml_77');
+      pb = await B.planoB(id, true, 'lote_ml_77');
+      assert.deepStrictEqual([rr.total, pb.st, B.doPedido(id), B.noBling(id)], [0, 409, [], 24], 'a invalidacao aberta sem lote barra a reconciliacao do ' + id);
+    }
+    /* (os registros que vieram do disco, no 14) a lista de lotes VAZIA vale como "nao guardou o lote": barrada. E so contam os registros
+       de INVALIDACAO ABERTOS: a invalidacao sem lote ja resolvida (9304) e a desistencia por falha comum (9305) nao barram a coleta nova */
+    rr = await B.reconciliar(['9303'], 'lote_ml_79');
+    assert.deepStrictEqual([rr.total, B.doPedido(9303), B.noBling(9303)], [0, [], 24], 'a invalidacao aberta com a lista de lotes vazia barra');
+    rr = await B.reconciliar(['9304', '9305'], 'lote_ml_79');
+    f = await B.ate((x) => x.pendentes === 0 && B.noBling(9304) === DESPACHADO && B.noBling(9305) === DESPACHADO, 'o 9304 e o 9305 sairem pela reconciliacao da coleta nova');
+    assert.deepStrictEqual([rr.total, falhaDe(f, 9304), falhaDe(f, 9305)], [2, [], []], 'o registro sem lote ja resolvido e a falha comum nao barram a coleta nova');
+    /* a entrada que a reconciliacao poe na fila GUARDA o lote — e a invalidacao dela tambem: depois, a reconciliacao desse lote nao volta */
+    B.roteiro({ get: 503 });
+    rr = await B.reconciliar(['9705'], 'lote_ml_78');
+    f = await B.ate((x) => naFila(x, 9705).length === 1 && naFila(x, 9705)[0].tentativas === 1, 'o 9705 ficar pendente na fila');
+    assert.deepStrictEqual(f.fila.filter((x) => x.id === '9705').map((x) => x.lotes), [['lote_ml_78']], 'a entrada da reconciliacao guarda o lote');
+    B.roteiro({ pedidos: { 9705: 9, 9706: 24 }, get: null });   /* (o Mover reabriu o 9705) */
+    await B.despachar(['9706']);   /* (outro envio: a fila roda de novo) */
+    f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9705).length === 1, 'o 9705 ser invalidado');
+    assert.deepStrictEqual(f.falhas.filter((x) => x.id === '9705').map((x) => [x.mudou, x.lotes]), [[true, ['lote_ml_78']]]);
+    B.roteiro({ pedidos: { 9705: 24 } });
+    B.zerar();
+    rr = await B.reconciliar(['9705'], 'lote_ml_78');
+    assert.deepStrictEqual([rr.total, B.doPedido(9705), B.noBling(9705)], [0, [], 24], 'a reconciliacao do lote que ela mesma teve invalidado: nao volta');
+
     fim = true;
-    console.log('ok — o despacho invalidado nao renasce sozinho (a reconciliacao nao o reenfileira; a coleta nova despacha e fecha o registro; o nunca visto, o que tem coleta nova devendo e o ja resolvido seguem como sempre), e o plano B do app pelo proxy obedece a mesma regra da fila (recusa o cancelado e o fora de Verificado, espera quando nao le, nao repete o ja despachado, nao leva o recado da URL pro Bling); e cada despacho e de um lote: a recusa do plano B tira a entrada da fila, o plano B e o envio repetido do lote invalidado nao voltam, a entrada invalidada que ficou na fila e largada, e outro lote e coleta nova');
+    console.log('ok — o despacho invalidado nao renasce sozinho (a reconciliacao nao o reenfileira; a coleta nova despacha e fecha o registro; o nunca visto, o que tem coleta nova devendo e o ja resolvido seguem como sempre), e o plano B do app pelo proxy obedece a mesma regra da fila (recusa o cancelado e o fora de Verificado, espera quando nao le, nao repete o ja despachado, nao leva o recado da URL pro Bling); e cada despacho e de um lote: a recusa do plano B tira a entrada da fila, o plano B e o envio repetido do lote invalidado nao voltam, a entrada invalidada que ficou na fila e largada, outro lote e coleta nova, a operacao invalidada e pra sempre (em qualquer registro do pedido), a recusa so vale gravada (sem gravar: 503 no plano B, pendente na fila), e a reconciliacao diz o lote da coleta (a do lote invalidado nao volta; a de outro lote — a coleta nova — passa; sem dar pra saber o lote, barrada)');
   } finally { if (s) await s.parar(); for (const p of pastas) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* segue */ } } }
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });
