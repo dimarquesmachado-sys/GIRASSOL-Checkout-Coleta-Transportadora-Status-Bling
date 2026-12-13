@@ -32,7 +32,9 @@ const resposta = (status, corpo) => ({ ok: status >= 200 && status < 300, status
                                                 corpo falha); 'cru' = 200 com o pedido direto, sem o envelope `data`)
        patch: null | <status>,                  como responde a mudanca de situacao (null = 200, e a situacao muda)
        cancelados: null | <status>,             como responde a LISTA dos cancelados (null = 200, os pedidos na situacao 12)
-       situacoes: null | <status> }             como responde a descoberta das situacoes de cancelamento
+       situacoes: null | <status>,              como responde a descoberta das situacoes de cancelamento
+       demora: { '<id>': <ms> } }               a leitura DESTE pedido demora isso pra responder — com o que o Bling tinha quando
+                                                ela CHEGOU (o que mudar durante a espera nao entra na resposta)
    As situacoes da conta de mentira: 6 Em aberto, 9 Atendido, 12 Cancelado, 24 Verificado, 743515 Despachados. */
 function blingDeMentira(pasta) {
   const arq = path.join(pasta, 'bling.json'), log = path.join(pasta, 'bling-chamadas.jsonl');
@@ -53,6 +55,7 @@ function blingDeMentira(pasta) {
     }
     let m = /^\/pedidos\/vendas\/(\d+)$/.exec(cam);
     if (m && metodo === 'GET') {
+      if (st.demora && st.demora[m[1]]) await new Promise((r) => setTimeout(r, Number(st.demora[m[1]])));   /* (o `st` ja foi lido: responde o de quando chegou) */
       if (st.get === 'rede') throw new Error('teste: a rede caiu');
       if (st.get === 'torto') return resposta(200, { data: { id: Number(m[1]), numero: 1 } });   /* (200, sem a situacao) */
       if (st.get === 'ilegivel') return resposta(200, '{"data":{"id":' + m[1] + ',"situacao":{"id":2');   /* (200, o JSON cortado no meio: r.json() falha) */

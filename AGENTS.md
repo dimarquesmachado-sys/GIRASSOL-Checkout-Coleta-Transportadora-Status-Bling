@@ -98,6 +98,12 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (`operacaoInvalidada`): nem o plano B do mesmo lote, nem o envio repetido,
   nem uma entrada que tenha ficado na fila — e a recusa do plano B tira da fila
   a entrada do mesmo pedido, na mesma gravação.
+- **Um caminho por vez em cada pedido**: a fila e o plano B leem o pedido e só
+  depois mudam; o pedido que um está lendo/mudando é dele até decidir
+  (`despachoNaFila`, `despachoNoProxy`). A fila pula o que está com o plano B
+  (fica pra próxima rodada); o plano B responde 503 "tente de novo" pro que
+  está com a fila ou com outro plano B — sem ler, sem registrar, sem mudar.
+  Caminho novo que leia o pedido pra decidir o despacho entra na mesma trava.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
