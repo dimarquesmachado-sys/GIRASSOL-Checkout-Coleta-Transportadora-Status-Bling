@@ -794,9 +794,17 @@ function pullFromBling(){
         // barra a do lote cujo despacho ele invalidou (o pedido saiu de Verificado) e deixa passar a da coleta NOVA do
         // mesmo pedido — que, sem isto, ficava sem reenvio. Sem o lote (o bipe ainda não chegou neste aparelho): vai sem.
         if(typeof despacharNoServidor==='function'){
-          var porLote={};
-          presos.forEach(function(id){ var l=loteDoBipeDeHoje(existingMap[id])||''; (porLote[l]=porLote[l]||[]).push(id); });
-          Object.keys(porLote).forEach(function(l){ despacharNoServidor(porLote[l],true,l||undefined); });
+          var porLote={}, bipesRec={};
+          presos.forEach(function(id){
+            var l=loteDoBipeDeHoje(existingMap[id])||''; (porLote[l]=porLote[l]||[]).push(id);
+            // (Codex #42) e a identidade do bipe dessa coleta: o servidor confere (o retirado não volta) e a recusa vem dele
+            var ex=existingMap[id];
+            if(l&&ex) for(var q=0;q<scans.length;q++){ var sq=scans[q]; if(sq&&sq.tipo!=='lote'&&sq.etiqueta===ex.etiqueta&&sq.date===ex.date&&sq.loteId===l){ bipesRec[String(id)]=scanIdOf(sq); break; } }
+          });
+          Object.keys(porLote).forEach(function(l){
+            var bl={}; porLote[l].forEach(function(id){ if(bipesRec[String(id)]) bl[String(id)]=bipesRec[String(id)]; });
+            despacharNoServidor(porLote[l],true,l||undefined,bl);
+          });
         }
       }
     }

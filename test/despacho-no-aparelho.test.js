@@ -150,7 +150,9 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   a.mundo.pullFromBling();
   await vazar();
   const despachos = () => a.chamadas.filter((c) => c[1] === '/despachar');
-  const RECONCILIACAO = [['POST', '/despachar', { blingIds: [71, 77], reconciliacao: true, lote: 'lote_melhorenvio_111' }], ['POST', '/despachar', { blingIds: [75], reconciliacao: true, lote: 'lote_melhorenvio_222' }],
+  /* (Codex #42) com a identidade do bipe de cada coleta — o do lote; o sem lote vai sem */
+  const idR = (id) => 'S_N' + id + '_' + hoje + '_10:00|' + (1000 + id);
+  const RECONCILIACAO = [['POST', '/despachar', { blingIds: [71, 77], reconciliacao: true, lote: 'lote_melhorenvio_111', bipes: { 71: idR(71), 77: idR(77) } }], ['POST', '/despachar', { blingIds: [75], reconciliacao: true, lote: 'lote_melhorenvio_222', bipes: { 75: idR(75) } }],
     ['POST', '/despachar', { blingIds: [76], reconciliacao: true }]];
   assert.deepStrictEqual(despachos(), RECONCILIACAO, 'so o coletado de HOJE ainda em Verificado, COM a marca — um envio por lote, com o lote do bipe de HOJE (o de ontem nao); o sem lote vai sem');
   assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.date===todayStr();}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['71:coletado', '72:pendente', '73:pendente', '74:problema', '75:coletado', '76:coletado', '77:coletado'],
@@ -236,6 +238,8 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   assert.deepStrictEqual([a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.etiqueta+(s.loteId?"+lote":"");})')],
     [['E91:coletado', 'E92:pendente', 'E93:coletado'], ['E91+lote', 'E93+lote']], 'o recusado volta pra pendente e o bipe velho sai');
   assert.ok(a.avisos.some((x) => /1 pedido\(s\) NÃO despachado\(s\) — tirado\(s\) do lote em outro aparelho: E92/.test(x[0])), JSON.stringify(a.avisos));
+  /* (Codex #42) o lote fica com o total certo — e o registro dele continua, dizendo qual foi recusado */
+  assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return [s.qtd,s.recusados];})'), [[2, ['E92']]], 'o lote: 3 entregues viram 2, com o recusado dito');
   /* 7e — o plano B (o /despachar nao respondeu): leva a identidade do bipe na URL; o 409 "retirado" do servidor faz o mesmo */
   a = aparelho();
   a.rodar('packages=' + JSON.stringify([Object.assign(P(95, 'E95'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E95', mkt: 'melhorenvio', date: hoje, time: '12:00', ts: 3000, loteId: 'lote_x' }]) + ';');
@@ -245,6 +249,31 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   await vazar(); await a.passar();
   assert.deepStrictEqual([a.chamadas[1][1], a.rodar('packages[0].status'), a.rodar('scans.length'), a.relogio.length],
     ['/bling/pedidos/vendas/95/situacoes/743515?lote=lote_x&bipe=' + encodeURIComponent(id95), 'pendente', 0, 0], 'plano B com o bipe na URL; o 409 "retirado" devolve o pacote (e nao insiste)');
+  /* 7g — (Codex #42) a recusa VELHA que chega depois de o pacote ter sido bipado de novo e coletado em outro lote: so o bipe recusado
+     sai; a coleta nova fica (o pedido continua coletado) */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(98, 'E98'), { status: 'coletado', colTs: 5000 })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E98', mkt: 'melhorenvio', date: hoje, time: '12:20', ts: 3300, loteId: 'lote_a' },
+    { etiqueta: 'E98', mkt: 'melhorenvio', date: hoje, time: '12:30', ts: 3400, loteId: 'lote_b' }, { tipo: 'lote', id: 'lote_a', mkt: 'melhorenvio', date: hoje, time: '12:21', qtd: 1 }]) + ';');
+  assert.strictEqual(a.mundo.aplicarRecusaDoLote(['98'], { 98: 'S_E98_' + hoje + '_12:20|3300' }), 0);
+  assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('packages[0].colTs'), a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.ts;})'), a.rodar('scans.filter(function(s){return s.tipo==="lote";})[0].qtd')],
+    ['coletado', 5000, [3400], 0], 'a coleta nova fica; o bipe velho sai, e o lote velho perde ele');
+  /* 7h — a recusa sem a identidade do bipe (nao se sabe de que bipe e): nada muda aqui */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(99, 'E99'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E99', mkt: 'melhorenvio', date: hoje, time: '12:40', ts: 3500, loteId: 'lote_c' }]) + ';');
+  assert.deepStrictEqual([a.mundo.aplicarRecusaDoLote(['99'], null), a.mundo.aplicarRecusaDoLote(['99'], {}), a.rodar('packages[0].status'), a.rodar('scans.length')], [0, 0, 'coletado', 1]);
+  a.rodar('scans=[];');   /* (nem o bipe aqui: continua sem saber de que bipe e a recusa) */
+  assert.deepStrictEqual([a.mundo.aplicarRecusaDoLote(['99'], null), a.rodar('packages[0].status')], [0, 'coletado'], 'sem a identidade, nada muda — nem sem bipe nenhum aqui');
+  /* 7i — (Codex #42) o lote MUDA durante a conferencia (cancelaram uma bipagem): a resposta nao fecha o lote que ninguem confirmou */
+  a = aparelho();
+  montarLote(a);
+  let soltar = null;
+  a.responde((m, c) => (c === '/lote/validar' ? new Promise((ok) => { soltar = () => ok(resp(200, { ok: true, retirados: [] })); }) : resp(200, { ok: true, total: 2 })));
+  a.mundo.finalizeColeta();
+  await vazar();
+  a.rodar('colSession.splice(colSession.indexOf("E93"),1); scans=scans.filter(function(s){return s.etiqueta!=="E93";});');
+  soltar(); await vazar();
+  assert.deepStrictEqual([a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), a.chamadas.filter((c) => c[1] === '/despachar').length, a.avisos.some((x) => /O lote mudou durante a conferência/.test(x[0]))], [0, 0, true],
+    'o lote mudou na espera: nao fecha, e diz');
   /* 7f — o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta tambem */
   a = aparelho();
   a.rodar('packages=' + JSON.stringify([Object.assign(P(96, 'E96'), { status: 'coletado' }), Object.assign(P(97, 'E97'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E96', mkt: 'melhorenvio', date: hoje, time: '12:10', ts: 3100, loteId: 'lote_y' }, { etiqueta: 'E97', mkt: 'melhorenvio', date: hoje, time: '12:11', ts: 3200, loteId: 'lote_y' }]) + ';');

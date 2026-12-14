@@ -1152,7 +1152,19 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
   id = String(id);
   // 14/12 (revisão do Codex de 14/12): o bipe deste pacote foi retirado em outro aparelho — o lote fechou sobre uma cópia
   // velha. Recusado sem ler o Bling (409: o app não insiste). Pra mandar, é bipar de novo (outro bipe).
-  if (despachoDeBipeRetirado(id, bipe)) return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
+  if (despachoDeBipeRetirado(id, bipe)) {
+    // (Codex #42) e a operação dele que o /despachar já tinha posto na fila (a resposta se perdeu: é assim que o plano B começa)
+    // sai junto, gravada ANTES de responder — senão a fila mandava o PATCH quando o pedido estivesse em Verificado. A entrada
+    // com o bipe de uma coleta NOVA fica; a sem a identidade dos bipes (a tela antiga) sai se o pacote só tem bipe retirado.
+    const ent = despachoFila.find(x => String(x.id) === id);
+    if (ent && (Array.isArray(ent.bipes) ? entradaDeBipeRetirado(ent) : despachoDeBipeRetirado(id, undefined))) {
+      const filaAntes = despachoFila;
+      despachoFila = despachoFila.filter(x => String(x.id) !== id);
+      if (!saveDespachoFila()) { despachoFila = filaAntes; return { status: 503, corpo: { error: 'não consegui gravar a saída da fila — tente de novo', pendente: true } }; }
+      console.warn('↩ Despacho do #' + id + ' largado da fila: o bipe dele foi retirado em outro aparelho (plano B)');
+    }
+    return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
+  }
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
@@ -1243,6 +1255,14 @@ async function processarFilaDespacho() {
       if ((item.lotes || []).some(l => operacaoInvalidada(item.id, l))) {
         despachoFila = despachoFila.filter(x => x.id !== item.id);
         console.warn('↩ Despacho do #' + item.id + ' largado da fila: a operação desse lote já tinha sido invalidada');
+        saveDespachoFila();
+        continue;
+      }
+      // 14/12 (Codex #42): a operação cujo bipe foi retirado DEPOIS de enfileirada (o lote fechou sobre a cópia velha) sai da
+      // fila sem PATCH — a entrada com o bipe de uma coleta nova (não retirado) segue
+      if (entradaDeBipeRetirado(despachoFila.find(x => x.id === item.id) || item)) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        console.warn('↩ Despacho do #' + item.id + ' largado da fila: o bipe dele foi retirado em outro aparelho');
         saveDespachoFila();
         continue;
       }
@@ -1389,8 +1409,19 @@ app.post('/despachar', requireAuth, (req, res) => {
   const naFila = new Set(despachoFila.map(x => x.id));
   const antes = despachoFila.slice();
   // (o pedido que já estava na fila ganha o lote deste envio — objeto novo: se a gravação falhar, o `antes` volta inteiro)
-  if (lote) despachoFila = despachoFila.map(x => (ids.indexOf(x.id) !== -1 && (x.lotes || []).indexOf(lote) === -1 ? Object.assign({}, x, { lotes: juntarLotes(x.lotes, [lote]) }) : x));
-  ids.forEach(id => { if (!naFila.has(id)) despachoFila.push(Object.assign({ id, tentativas: 0, ts: Date.now() }, lote ? { lotes: [lote] } : {})); });
+  // (Codex #42) a entrada guarda a identidade do bipe de cada envio (`bipes`) — é por ela que a fila larga, sem PATCH, a operação
+  // cujo bipe foi retirado depois de enfileirada. Um envio SEM a identidade (a tela antiga) deixa a entrada sem a lista: não se sabe.
+  const bipeDe = id => (typeof bipes[id] === 'string' && idDeRetiradaValido(bipes[id]) ? bipes[id] : null);
+  despachoFila = despachoFila.map(x => {
+    if (ids.indexOf(x.id) === -1) return x;
+    const b = bipeDe(x.id), ls = lote && (x.lotes || []).indexOf(lote) === -1 ? juntarLotes(x.lotes, [lote]) : x.lotes;
+    const bs = Array.isArray(x.bipes) && b ? (x.bipes.indexOf(b) === -1 ? x.bipes.concat([b]) : x.bipes) : undefined;
+    if (ls === x.lotes && (bs === x.bipes || (bs === undefined && x.bipes === undefined))) return x;
+    const n = Object.assign({}, x, ls ? { lotes: ls } : {});
+    if (bs) n.bipes = bs; else delete n.bipes;
+    return n;
+  });
+  ids.forEach(id => { if (!naFila.has(id)) { const b = bipeDe(id); despachoFila.push(Object.assign({ id, tentativas: 0, ts: Date.now() }, lote ? { lotes: [lote] } : {}, b ? { bipes: [b] } : {})); } });
   // Se não conseguiu gravar, NÃO confirma: o cliente precisa saber pra cair no
   // fallback dele. Confirmar aqui faria o operador fechar o lote achando que está
   // garantido, e um restart levaria os despachos embora.
@@ -1740,6 +1771,11 @@ function pacoteSoComBipeRetirado(etiqueta, dia) {
 }
 // o pedido `id` (do Bling) pode ir pra Despachado? Não, se o bipe dele que o aparelho diz (`bipe`) foi retirado — ou, sem
 // a identidade (a tela antiga), se o pacote dele ficou só com bipe retirado
+// (Codex #42) a entrada da fila cujos bipes — os que o aparelho disse ao enfileirar — foram TODOS retirados: o lote fechou sobre
+// a cópia velha. A entrada sem a identidade de algum bipe (a tela antiga) não é julgada por aqui (não se sabe de que bipe é).
+function entradaDeBipeRetirado(x) {
+  return !!(x && Array.isArray(x.bipes) && x.bipes.length && x.bipes.every(b => bipeRetiradoSemLote(b)));
+}
 function despachoDeBipeRetirado(id, bipe) {
   if (typeof bipe === 'string' && idDeRetiradaValido(bipe)) return bipeRetiradoSemLote(bipe);
   const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));

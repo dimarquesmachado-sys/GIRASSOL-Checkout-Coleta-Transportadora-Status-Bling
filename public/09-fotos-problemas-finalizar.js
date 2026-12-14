@@ -276,9 +276,14 @@ function conferirLoteNoServidor(){
   if(!ids.length){ finalizeColeta(true); return; }
   _conferindoLote=true;
   var feito=false;
+  // (Codex #42) o lote como estava quando a conferência começou: se ele MUDAR durante a espera (cancelaram uma bipagem, trocaram
+  // o card), a resposta não fecha o lote que ninguém confirmou — a pessoa confere e fecha de novo
+  var revisao=function(){ return String(activeMkt)+'#'+colSession.join('|')+'#'+problemaPkgs.join('|')+'#'+bipesDoLoteAberto().join('|'); };
+  var naConferencia=revisao();
   function seguir(retirados){
     if(feito) return;
     feito=true; _conferindoLote=false;
+    if(revisao()!==naConferencia){ toast('O lote mudou durante a conferência — confira e feche de novo','warn'); return; }
     if(retirados&&retirados.length){
       var fora=tirarBipesRetirados(retirados), nums=[];
       acertarLoteDepoisDaRetirada(fora,true);
@@ -440,25 +445,42 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes){
 // 14/12 (revisão do Codex de 14/12): o servidor RECUSOU o despacho destes pedidos — o bipe deles tinha sido TIRADO do lote
 // em outro aparelho (este fechou sobre a cópia velha). O pacote volta pra pendente aqui (pra mandar, é bipar de novo: outro
 // bipe), o bipe velho sai deste aparelho e o aviso diz quais. → quantos voltaram
+// (Codex #42) A recusa é de UM bipe (`bipes[id]`, a identidade): ela só desfaz a coleta que é desse bipe. Se o pacote tem outro
+// bipe (bipado de novo e coletado em outro lote — a recusa velha chegando depois), só o bipe recusado sai; a coleta nova fica.
+// Sem a identidade não se sabe de que bipe é a recusa: nada muda aqui (o servidor já não despachou). E o lote do bipe recusado
+// fica com o total certo — o registro dele continua, com o pedido que foi recusado (`recusados`).
 function aplicarRecusaDoLote(ids,bipes){
-  var n=0, nums=[];
+  var n=0, nums=[], mexeu=false;
   (ids||[]).forEach(function(id){
-    if(id==null) return;
+    var bid=id!=null&&bipes&&bipes[String(id)];
+    if(!bid) return;
     for(var i=0;i<packages.length;i++){
       var p=packages[i];
-      if(String(p.blingId)!==String(id)||p.status!=='coletado') continue;
-      p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs='tirado do lote em outro aparelho — não foi despachado';
-      n++; nums.push(p.numero);
-      var bid=bipes&&bipes[String(id)];
+      if(String(p.blingId)!==String(id)) continue;
+      var outro=false, lotesDele=[];
       for(var j=scans.length-1;j>=0;j--){
         var s=scans[j];
-        if(s&&s.tipo!=='lote'&&s.etiqueta===p.etiqueta&&s.date===p.date&&(bid?scanIdOf(s)===bid:!!s.loteId)) scans.splice(j,1);
+        if(!s||s.tipo==='lote'||s.etiqueta!==p.etiqueta||s.date!==p.date) continue;
+        if(scanIdOf(s)===bid){ if(s.loteId) lotesDele.push(s.loteId); scans.splice(j,1); mexeu=true; }
+        else outro=true;
+      }
+      lotesDele.forEach(function(l){
+        for(var k=0;k<scans.length;k++){
+          var L=scans[k];
+          if(L&&L.tipo==='lote'&&L.id===l&&(L.recusados||[]).indexOf(p.numero)===-1){
+            L.qtd=Math.max(0,(Number(L.qtd)||0)-1); L.recusados=(L.recusados||[]).concat([p.numero]); delete L._sv; mexeu=true;
+          }
+        }
+      });
+      if(!outro&&p.status==='coletado'){
+        p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs='tirado do lote em outro aparelho — não foi despachado';
+        n++; nums.push(p.numero); mexeu=true;
       }
       break;
     }
   });
+  if(mexeu){ sv('expv5_pkgs',packages); svScans(); }
   if(!n) return 0;
-  sv('expv5_pkgs',packages); svScans();
   toast('⚠ '+n+' pedido(s) NÃO despachado(s) — tirado(s) do lote em outro aparelho: '+nums.join(', ')+'. Confira; pra mandar, bipe de novo','err');
   if(typeof renderMktGrid==='function') renderMktGrid();
   if(typeof updateBadge==='function') updateBadge();
