@@ -204,6 +204,32 @@ const T = require('./_servidor.js');
     await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, X12b, { loteId: 'lote_ml_' + (t12 + 4) })], removedKeys: [] }, B);
     assert.deepStrictEqual([(await info(9812)).coletado, (await info(9812)).lote_fechado], [true, true], 'o bipe do mesmo fechamento chegou: o coletado vale');
 
+    /* ═══ 10 — (Codex #42, 3ª revisão) A RETIRADA QUE CHEGA DURANTE A LEITURA DO PEDIDO: a fila e o plano B conferem o bipe antes de
+       ler o Bling — e a leitura demora. A retirada que chega nesse meio é conferida de novo logo antes de o PATCH sair: ele não sai ═══ */
+    const bj10 = JSON.parse(fs.readFileSync(path.join(bling, 'bling.json'), 'utf8'));
+    Object.assign(bj10.pedidos, { 9814: 24, 9815: 24, 9816: 24 }); bj10.get = null; bj10.demora = { 9814: 1500, 9815: 1500, 9816: 800 };
+    fs.writeFileSync(path.join(bling, 'bling.json'), JSON.stringify(bj10));
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9814, 'E14'), pacote(9815, 'E15'), pacote(9816, 'E16')], confirmado: true, idsBling: [9814, 9815, 9816] }, A);
+    const X14 = bipe('E14', '9814', '12:00', 9800), X15 = bipe('E15', '9815', '12:01', 9810), X16 = bipe('E16', '9816', '12:02', 9820);
+    await s.pedir('POST', '/sync/scans', { scans: [X14, X15, X16], removedKeys: [] }, B);
+    const lendo = (pid) => esperar(() => chamadasBling().some((c) => c.m === 'GET' && c.c === '/pedidos/vendas/' + pid), 10000);
+    /* a fila: enfileirado (nenhum retirado), a leitura começa — e a retirada chega durante ela */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9814'], lote: 'lote_ml_800', bipes: { 9814: id(X14) } }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'enfileirado');
+    assert.ok(await lendo(9814), 'a fila está lendo o 9814 no Bling');
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X14)] }, A);
+    assert.ok(await esperar(async () => (await fila()).indexOf('9814') === -1, 10000), 'a fila largou o 9814');
+    assert.deepStrictEqual([patchesDe(9814), situacao(9814)], [0, 24], 'a fila: a retirada chegou durante a leitura — o PATCH não saiu (o achado do Codex)');
+    /* o plano B: o PATCH pelo proxy lê o pedido (no veto) — e a retirada chega durante a leitura */
+    const planoB = s.pedir('PATCH', '/bling/pedidos/vendas/9815/situacoes/743515?lote=lote_ml_801&bipe=' + encodeURIComponent(id(X15)), undefined, B);
+    assert.ok(await lendo(9815), 'o plano B está lendo o 9815 no Bling');
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X15)] }, A);
+    r = await planoB;
+    assert.deepStrictEqual([r.st, r.j.retirado, patchesDe(9815), situacao(9815)], [409, true, 0, 24], 'o plano B: recusado, sem o PATCH');
+    /* o que NÃO muda: sem retirada, a leitura que demora termina no despacho */
+    r = await s.pedir('PATCH', '/bling/pedidos/vendas/9816/situacoes/743515?lote=lote_ml_802&bipe=' + encodeURIComponent(id(X16)), undefined, B);
+    assert.deepStrictEqual([r.st, situacao(9816)], [200, 743515], 'sem retirada: despachado');
+
     fim = true;
     console.log('ok — o lote fechado sobre a copia velha: o servidor diz antes de fechar o que foi retirado, recusa o bipe com lote, o coletado e o despacho (fila e plano B) do pacote retirado — tambem depois de reiniciar —, e o bipe novo (a acao explicita) passa');
   } finally { await s.parar(); }

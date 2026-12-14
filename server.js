@@ -502,7 +502,11 @@ function ritmoAvisar(rota, params) {
   ritmoChamar(rota, params).catch(() => {});   // best-effort: nunca atrapalha a chamada real
 }
 
-async function blingFetch(url, options = {}, retries = 3) {
+// (Codex #42, 3ª revisão) `options.antesDeSair`: conferida logo antes de CADA saída — depois da espera do ritmo e da renovação do
+// token, e de novo em cada repetição. O despacho confere ali se o bipe do pacote não foi retirado nesse meio (a leitura do pedido,
+// a pausa e a fila do ritmo levam segundos); se ela lançar, a chamada não sai. (Não vai pro fetch.)
+async function blingFetch(url, opcoes = {}, retries = 3) {
+  const { antesDeSair, ...options } = opcoes;
   // Em pausa: nem tenta. Falhar rápido aqui é o que deixa a cota se recuperar.
   if (blingPausado()) {
     throw new Error('Bling em pausa por limite de requisições — liberando em ' + blingSegundosRestantes() + 's');
@@ -522,6 +526,7 @@ async function blingFetch(url, options = {}, retries = 3) {
     if (blingPausado()) {
       throw new Error('Bling em pausa por limite de requisições — liberando em ' + blingSegundosRestantes() + 's');
     }
+    if (antesDeSair) antesDeSair();
     // Timeout em TODAS as chamadas: node-fetch não tem padrão, então uma conexão
     // pendurada segurava o await pra sempre (e junto a fila de despacho e a
     // busca de NF, que rodam em série).
@@ -902,6 +907,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
     const r = await blingFetch(url, {
       method: req.method,
       body: ['GET','HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body),
+      // (Codex #42, 3ª revisão) o bipe retirado DURANTE a leitura do pedido (no veto acima) ou a pausa: o PATCH não sai
+      antesDeSair: ehDespacho ? () => { if (despachoDeBipeRetirado(idDespacho, req.query.bipe)) throw erroBipeRetirado(idDespacho); } : undefined,
     });
 
     const data = await r.json().catch(() => ({}));
@@ -916,6 +923,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
     const statusOut = r.status === 401 ? 502 : r.status;
     res.status(statusOut).json(data);
   } catch (err) {
+    if (err && err.bipeRetirado) { const v = recusaPelaRetirada(idDespacho); return res.status(v.status).json(v.corpo); }
     // Em pausa: devolve 503 com o tempo QUE FALTA, pra quem chamou esperar o
     // prazo real em vez de uma tabela fixa (que podia esgotar antes da liberação).
     if (blingPausado()) {
@@ -1148,23 +1156,28 @@ function fecharDesistencias(id) {
 // despacharia sozinha quando o pedido voltasse pra Verificado. E o plano B do MESMO lote que já foi invalidado (o
 // aparelho ainda tentando, pela tabela de esperas) é recusado sem ler.
 // → null (pode despachar) | { status, corpo }
+// 14/12 (revisão do Codex de 14/12): o bipe deste pacote foi retirado em outro aparelho — o lote fechou sobre uma cópia velha.
+// Recusado (409: o app não insiste). Pra mandar, é bipar de novo (outro bipe).
+// (Codex #42) E a operação dele que o /despachar já tinha posto na fila (a resposta se perdeu: é assim que o plano B começa) sai
+// junto, gravada ANTES de responder — senão a fila mandava o PATCH quando o pedido estivesse em Verificado. A entrada com o bipe
+// de uma coleta NOVA fica; a sem a identidade dos bipes (a tela antiga) sai se o pacote só tem bipe retirado.
+function recusaPelaRetirada(id) {
+  id = String(id);
+  const ent = despachoFila.find(x => String(x.id) === id);
+  if (ent && (Array.isArray(ent.bipes) ? entradaDeBipeRetirado(ent) : despachoDeBipeRetirado(id, undefined))) {
+    const filaAntes = despachoFila;
+    despachoFila = despachoFila.filter(x => String(x.id) !== id);
+    if (!saveDespachoFila()) { despachoFila = filaAntes; return { status: 503, corpo: { error: 'não consegui gravar a saída da fila — tente de novo', pendente: true } }; }
+    console.warn('↩ Despacho do #' + id + ' largado da fila: o bipe dele foi retirado em outro aparelho (plano B)');
+  }
+  return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
+}
+// (Codex #42, 3ª revisão) o erro que a conferência da hora de sair lança quando o bipe foi retirado DURANTE a espera (a leitura
+// do pedido no Bling, a pausa, o ritmo): o PATCH não sai
+function erroBipeRetirado(id) { const e = new Error('o bipe do pedido #' + id + ' foi retirado em outro aparelho durante a espera — o despacho não saiu'); e.bipeRetirado = true; return e; }
 async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
   id = String(id);
-  // 14/12 (revisão do Codex de 14/12): o bipe deste pacote foi retirado em outro aparelho — o lote fechou sobre uma cópia
-  // velha. Recusado sem ler o Bling (409: o app não insiste). Pra mandar, é bipar de novo (outro bipe).
-  if (despachoDeBipeRetirado(id, bipe)) {
-    // (Codex #42) e a operação dele que o /despachar já tinha posto na fila (a resposta se perdeu: é assim que o plano B começa)
-    // sai junto, gravada ANTES de responder — senão a fila mandava o PATCH quando o pedido estivesse em Verificado. A entrada
-    // com o bipe de uma coleta NOVA fica; a sem a identidade dos bipes (a tela antiga) sai se o pacote só tem bipe retirado.
-    const ent = despachoFila.find(x => String(x.id) === id);
-    if (ent && (Array.isArray(ent.bipes) ? entradaDeBipeRetirado(ent) : despachoDeBipeRetirado(id, undefined))) {
-      const filaAntes = despachoFila;
-      despachoFila = despachoFila.filter(x => String(x.id) !== id);
-      if (!saveDespachoFila()) { despachoFila = filaAntes; return { status: 503, corpo: { error: 'não consegui gravar a saída da fila — tente de novo', pendente: true } }; }
-      console.warn('↩ Despacho do #' + id + ' largado da fila: o bipe dele foi retirado em outro aparelho (plano B)');
-    }
-    return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
-  }
+  if (despachoDeBipeRetirado(id, bipe)) return recusaPelaRetirada(id);   // (sem ler o Bling)
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
@@ -1301,7 +1314,10 @@ async function processarFilaDespacho() {
       else try {
         // timeout explícito: sem ele uma conexão pendurada (node-fetch 2 não tem
         // timeout padrão) travaria a fila inteira para sempre.
-        const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + item.id + '/situacoes/' + DESPACHADO_ID, { method: 'PATCH', timeout: 30000 });
+        // (Codex #42, 3ª revisão) a retirada que chegou DURANTE a leitura acima (ou a espera do ritmo): conferida logo antes de o
+        // PATCH sair, com a entrada como está agora — se foi, ele não sai
+        const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + item.id + '/situacoes/' + DESPACHADO_ID, { method: 'PATCH', timeout: 30000,
+          antesDeSair: () => { if (entradaDeBipeRetirado(despachoFila.find(x => x.id === item.id) || item)) throw erroBipeRetirado(item.id); } });
         if (r.ok) sucesso = true;
         else {
           const t = await r.text();
@@ -1313,7 +1329,8 @@ async function processarFilaDespacho() {
           // 429/408/5xx = instabilidade. Nenhum deles é motivo pra desistir do pedido.
           else if (r.status === 401 || r.status === 429 || r.status === 408 || r.status >= 500) transitorio = true;
         }
-      } catch (e) { erro = e.message; transitorio = true; } // rede/timeout = temporário
+      } catch (e) { erro = e.message; transitorio = true; } // rede/timeout = temporário (e o bipe retirado na espera: o PATCH não
+                                                             // saiu, e a próxima rodada larga a entrada sem ler — acima)
 
       if (sucesso) {
         despachoFila = despachoFila.filter(x => x.id !== item.id);
