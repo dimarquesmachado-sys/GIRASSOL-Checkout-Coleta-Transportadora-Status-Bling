@@ -410,11 +410,12 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // bipes da sessão). null = este aparelho ainda não tem o bipe com o lote.
 function loteDoBipeDeHoje(p){
   if(!p||!p.etiqueta) return null;
+  var achou=null, tsMax=-1;   // (Codex #42) o bipe MAIS RECENTE com lote — o do histórico anterior não é a coleta de agora
   for(var i=0;i<scans.length;i++){
     var s=scans[i];
-    if(s&&s.etiqueta===p.etiqueta&&s.date===p.date&&s.loteId) return String(s.loteId);
+    if(s&&s.etiqueta===p.etiqueta&&s.date===p.date&&s.loteId&&(Number(s.ts)||0)>tsMax){ tsMax=Number(s.ts)||0; achou=String(s.loteId); }
   }
-  return null;
+  return achou;
 }
 // Envia os IDs ao servidor, que faz os PATCHs em background (sobrevive ao app fechar).
 // Se o servidor não responder (ex: deploy ainda sem a rota /despachar), cai no
@@ -462,18 +463,19 @@ function aplicarRecusaDoLote(ids,bipes){
     for(var i=0;i<packages.length;i++){
       var p=packages[i];
       if(String(p.blingId)!==String(id)) continue;
-      var outro=false, lotesDele=[];
+      var outro=false, lotesDele=[], tsRec=Number(String(bid).slice(String(bid).lastIndexOf('|')+1))||0;
       for(var j=scans.length-1;j>=0;j--){
         var s=scans[j];
         if(!s||s.tipo==='lote'||s.etiqueta!==p.etiqueta||s.date!==p.date) continue;
         if(scanIdOf(s)===bid){ if(s.loteId) lotesDele.push(s.loteId); scans.splice(j,1); mexeu=true; }
-        else outro=true;
+        else if((Number(s.ts)||0)>tsRec) outro=true;   // (Codex #42) só bipe POSTERIOR ao recusado é coleta nova; o histórico anterior não segura o estado
       }
       lotesDele.forEach(function(l){
         for(var k=0;k<scans.length;k++){
           var L=scans[k];
           if(L&&L.tipo==='lote'&&L.id===l&&(L.recusados||[]).indexOf(p.numero)===-1){
-            L.qtd=Math.max(0,(Number(L.qtd)||0)-1); L.recusados=(L.recusados||[]).concat([p.numero]); delete L._sv; mexeu=true;
+            if(p.status!=='problema') L.qtd=Math.max(0,(Number(L.qtd)||0)-1);   // (Codex #42) pacote com problema não entrou no qtd do lote
+            L.recusados=(L.recusados||[]).concat([p.numero]); delete L._sv; mexeu=true;
           }
         }
       });

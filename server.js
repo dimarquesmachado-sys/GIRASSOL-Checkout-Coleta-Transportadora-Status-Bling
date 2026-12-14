@@ -1781,6 +1781,27 @@ function pacoteSoComBipeRetirado(etiqueta, dia, indice) { return (indice || indi
 function entradaDeBipeRetirado(x) {
   return !!(x && Array.isArray(x.bipes) && x.bipes.length && x.bipes.every(b => bipeRetiradoSemLote(b)));
 }
+// (Codex #42) O "coletado" que o /sync/packages descartou porque o pacote só tinha bipe retirado fica GUARDADO (em memória,
+// 10 min): o /sync/packages e o /sync/scans de um mesmo envio chegam em ordem qualquer — se o bipe NOVO chega depois, o
+// pacote ainda ficaria pendente. Quando o /sync/scans aceita um bipe não retirado do pacote, o "coletado" guardado é reaplicado.
+const coletaAdiada = new Map();
+const COLETA_ADIADA_TTL = 10 * 60 * 1000;
+function reaplicarColetaAdiada() {
+  if (!coletaAdiada.size) return;
+  let mudou = false, ind = null;   /* (o índice das retiradas, uma vez — ver indiceDoRetirado) */
+  coletaAdiada.forEach((x, k) => {
+    if (Date.now() - x.em > COLETA_ADIADA_TTL) { coletaAdiada.delete(k); return; }
+    const i = sharedPackages.findIndex(q => q && q.blingId != null && String(q.blingId) === k);
+    if (i < 0) return;
+    const q = sharedPackages[i];
+    const et = q.etiqueta || x.p.etiqueta, dia = q.date || x.p.date;
+    if (!et || !dia || pacoteSoComBipeRetirado(et, dia, ind || (ind = indiceDoRetirado()))) return;
+    if (!sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === dia)) return;
+    sharedPackages[i] = mesclarPacote(q, x.p, false);
+    coletaAdiada.delete(k); mudou = true;
+  });
+  if (mudou) savePackagesToDisk();
+}
 function despachoDeBipeRetirado(id, bipe, indice) {
   if (typeof bipe === 'string' && idDeRetiradaValido(bipe)) return bipeRetiradoSemLote(bipe);
   const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));
@@ -2091,6 +2112,7 @@ app.post('/sync/packages', requireAuth, (req, res) => {
         // (sem a coleta — status pendente, sem hora: o merge fica com o estado que o servidor já tinha; o pacote novo nasce pendente)
         const sem = Object.assign({}, p, { status: 'pendente' });
         delete sem.colT; delete sem.colTs; delete sem.obs;
+        coletaAdiada.set(k, { p, em: Date.now() });
         p = sem; coletaRecusada.push(k);
       }
       if (pacotesRemovidos[k] && (Date.now() - pacotesRemovidos[k]) > REMOVIDO_TTL) delete pacotesRemovidos[k];
@@ -2228,6 +2250,7 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
     saveScansToDisk();      // só os scans mudaram
+    reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
