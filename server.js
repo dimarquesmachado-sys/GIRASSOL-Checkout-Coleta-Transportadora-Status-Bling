@@ -1757,6 +1757,34 @@ function idsRetirados(todas) {
 }
 loadScansRetirados();
 
+// (Codex #42, 4ª revisão — "preserve a confirmação de lote fechado após a rebipagem") OS BIPES FECHADOS QUE O DEDUP TIROU DA LISTA.
+// O bipe que fechou num lote AQUI é registro: a retirada atrasada dele não o desfaz (bipeRetiradoSemLote olhava se o servidor
+// ainda o tem fechado). Mas o pacote bipado e fechado DE NOVO no mesmo dia tira o primeiro da lista (o dedup por etiqueta+dia
+// fica com o fechado mais novo) — e o primeiro, mandado de novo pelo aparelho que o fechou, passava a ser "retirado": recusado
+// no lote, e o aparelho apagava o registro e descontava uma entrega válida. Aqui fica a identidade de cada bipe FECHADO que o
+// dedup tirou (raro: só a re-bipagem fechada no mesmo dia), com o lote e quando, pelo mesmo prazo das retiradas.
+const FECHADOS_FORA_FILE = '/data/scans-fechados-fora.json';
+let fechadosFora = {}, fechadosForaSujo = false;   // (sujo: a gravação falhou — a próxima sincronização tenta de novo)
+function podarFechadosFora() {
+  const lim = Date.now() - SCAN_RETIRADO_TTL;
+  Object.keys(fechadosFora).forEach(k => { if (!(quandoRetirou(fechadosFora[k]) >= lim)) delete fechadosFora[k]; });
+  const ks = Object.keys(fechadosFora);
+  if (ks.length > SCANS_RETIRADOS_MAX) ks.sort((a, b) => quandoRetirou(fechadosFora[a]) - quandoRetirou(fechadosFora[b])).slice(0, ks.length - SCANS_RETIRADOS_MAX).forEach(k => { delete fechadosFora[k]; });
+}
+function loadFechadosFora() {
+  try { if (fs.existsSync(FECHADOS_FORA_FILE)) fechadosFora = JSON.parse(fs.readFileSync(FECHADOS_FORA_FILE, 'utf8')) || {}; }
+  catch (e) { console.warn('⚠ Erro ao ler os bipes fechados que saíram da lista:', e.message); fechadosFora = {}; }
+  if (!fechadosFora || typeof fechadosFora !== 'object' || Array.isArray(fechadosFora)) fechadosFora = {};
+  podarFechadosFora();
+}
+function saveFechadosFora() {
+  podarFechadosFora();
+  const tmp = FECHADOS_FORA_FILE + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify(fechadosFora)); fs.renameSync(tmp, FECHADOS_FORA_FILE); return true; }
+  catch (e) { console.warn('⚠ Erro ao salvar os bipes fechados que saíram da lista:', e.message); return false; }
+}
+loadFechadosFora();
+
 // ── O LOTE FECHADO COM A CÓPIA VELHA (14/12 — revisão do Codex de 14/12, P1 "Um aparelho fecha o lote depois de outro ter
 // retirado o pacote") ─────────────────────────────────────────────────────────────────────────────────────────────────────
 // O caso dele: o pedido 9801 no lote; o aparelho A tira o pacote (a retirada fica guardada aqui); o B, com a cópia velha
@@ -1771,7 +1799,7 @@ loadScansRetirados();
 // A tela antiga (que não manda a identidade do bipe no despacho) é conferida pelo pacote: o dia dele tem retirada e nenhum
 // bipe vivo. → o bipe `id` foi retirado e o servidor não o tem fechado num lote?
 function bipeRetiradoSemLote(id) {
-  if (!idDeRetiradaValido(id) || !scansRetirados[id]) return false;
+  if (!idDeRetiradaValido(id) || !scansRetirados[id] || fechadosFora[id]) return false;   // (fechado aqui e tirado pelo dedup: registro)
   return !sharedScans.some(s => s && s.tipo !== 'lote' && s.loteId && scanIdOf(s) === id);
 }
 // a etiqueta e o dia de uma identidade de bipe 'S_<etiqueta>_<AAAA-MM-DD>_<HH:MM>|<ts>' (a etiqueta pode ter "_")
@@ -2239,7 +2267,8 @@ app.post('/sync/scans', requireAuth, (req, res) => {
         if (!s.loteId) { barrados++; return; }
         // 14/12 (revisão do Codex de 14/12): a cópia COM lote de um bipe retirado é o lote fechado sobre a versão velha
         // (o aparelho não soube da retirada) — não entra, a menos que o servidor já tenha ESSE bipe fechado num lote
-        if (!(cur && cur.loteId && scanIdOf(cur) === scanIdOf(s))) { barrados++; comLoteBarrados.push(scanIdOf(s)); return; }
+        // (Codex #42, 4ª revisão) — nem se ESSE bipe já fechou aqui e o dedup o tirou da lista (fechadosFora): é registro
+        if (!(cur && cur.loteId && scanIdOf(cur) === scanIdOf(s)) && !fechadosFora[scanIdOf(s)]) { barrados++; comLoteBarrados.push(scanIdOf(s)); return; }
       }
       if(!cur) { map.set(k, s); return; }
       // Cliente atualiza: lote sempre (pode ganhar obs/fotos), scan se ganhou loteId
@@ -2274,6 +2303,10 @@ app.post('/sync/scans', requireAuth, (req, res) => {
       else if((s.ts||0) > (cur.ts||0)) winners.set(k2, s);
     });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
+    // (Codex #42, 4ª revisão) o bipe FECHADO que o dedup tirou (o pacote fechado de novo no dia): continua registro — ver fechadosFora
+    let tirouFechado = false;
+    all.forEach(s => { if (s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && !fechadosFora[scanIdOf(s)]) { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; tirouFechado = true; } });
+    if (tirouFechado || fechadosForaSujo) fechadosForaSujo = !saveFechadosFora();
     saveScansToDisk();      // só os scans mudaram
     reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória

@@ -230,6 +230,35 @@ const T = require('./_servidor.js');
     r = await s.pedir('PATCH', '/bling/pedidos/vendas/9816/situacoes/743515?lote=lote_ml_802&bipe=' + encodeURIComponent(id(X16)), undefined, B);
     assert.deepStrictEqual([r.st, situacao(9816)], [200, 743515], 'sem retirada: despachado');
 
+    /* ═══ 11 — (Codex #42, 4ª revisão) O FECHADO AQUI CONTINUA REGISTRO DEPOIS DA RE-BIPAGEM: o bipe fechou no lote; a retirada
+       atrasada de outro aparelho chega (não desfaz: é registro); o pacote é bipado e fechado DE NOVO no dia — o dedup fica com o
+       mais novo e tira o primeiro da lista. O primeiro, mandado de novo pelo aparelho que o fechou, era recusado no lote (o
+       aparelho apagava o registro e descontava a entrega). E na outra ordem: o dedup primeiro, a retirada atrasada depois ═══ */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9817, 'E17'), pacote(9818, 'E18')], confirmado: true, idsBling: [9817, 9818] }, A);
+    const X17 = bipe('E17', '9817', '13:00', 10000, { loteId: 'lote_ml_900' }), Y17 = bipe('E17', '9817', '13:10', 10100, { loteId: 'lote_ml_901' });
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [X17], removedKeys: [] }, B)).j, { ok: true });
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X17)] }, A);   /* (a retirada atrasada) */
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(X17)] }, B)).j.retirados, [], 'fechado aqui antes da retirada: registro');
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [Y17], removedKeys: [] }, B)).j, { ok: true }, 'bipado e fechado de novo no dia');
+    r = await s.pedir('POST', '/sync/scans', { scans: [X17, Y17], removedKeys: [] }, B);
+    assert.deepStrictEqual(r.j, { ok: true }, 'o primeiro, mandado de novo: NÃO é recusado no lote (o achado do Codex)');
+    assert.deepStrictEqual([(await s.pedir('POST', '/lote/validar', { bipes: [id(X17)] }, B)).j.retirados, (await s.pedir('POST', '/despachar', { blingIds: ['9817'], lote: 'lote_ml_900', bipes: { 9817: id(X17) } }, B)).j.recusados],
+      [[], undefined], 'nem na conferência, nem no despacho');
+    /* a outra ordem: fechado, fechado de novo (o dedup tira o primeiro), e só DEPOIS a retirada atrasada do primeiro */
+    const X18 = bipe('E18', '9818', '13:20', 10200, { loteId: 'lote_ml_902' }), Y18 = bipe('E18', '9818', '13:30', 10300, { loteId: 'lote_ml_903' });
+    await s.pedir('POST', '/sync/scans', { scans: [X18], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [Y18], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X18)] }, A);
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [X18, Y18], removedKeys: [] }, B)).j, { ok: true }, 'a retirada atrasada depois do dedup: também não recusa');
+    /* e depois de reiniciar (fica no disco) */
+    await s.parar();
+    s = await T.subir(pasta, { bling });
+    A = await s.entrar('ana'); B = await s.entrar('bia');
+    assert.deepStrictEqual([(await s.pedir('POST', '/sync/scans', { scans: [X17, X18], removedKeys: [] }, B)).j, (await s.pedir('POST', '/lote/validar', { bipes: [id(X17), id(X18)] }, B)).j.retirados],
+      [{ ok: true }, []], 'depois do restart: os dois continuam registro');
+    /* o que NÃO muda: o bipe retirado que nunca fechou aqui, mandado com lote, continua recusado */
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [comLote(X1)], removedKeys: [] }, B)).j, { ok: true, recusados_no_lote: [id(X1)] }, 'o da cópia velha continua recusado');
+
     fim = true;
     console.log('ok — o lote fechado sobre a copia velha: o servidor diz antes de fechar o que foi retirado, recusa o bipe com lote, o coletado e o despacho (fila e plano B) do pacote retirado — tambem depois de reiniciar —, e o bipe novo (a acao explicita) passa');
   } finally { await s.parar(); }
