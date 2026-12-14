@@ -276,14 +276,19 @@ function conferirLoteNoServidor(){
   if(!ids.length){ finalizeColeta(true); return; }
   _conferindoLote=true;
   var feito=false;
-  // (Codex #42) o lote como estava quando a conferência começou: se ele MUDAR durante a espera (cancelaram uma bipagem, trocaram
-  // o card), a resposta não fecha o lote que ninguém confirmou — a pessoa confere e fecha de novo
-  var revisao=function(){ return String(activeMkt)+'#'+colSession.join('|')+'#'+problemaPkgs.join('|')+'#'+bipesDoLoteAberto().join('|'); };
+  // (Codex #42) o lote como estava quando a conferência começou: se ele MUDAR durante a espera (cancelaram uma bipagem, voltaram
+  // da confirmação, trocaram o card), a resposta não fecha o lote que ninguém confirmou — a pessoa confere e fecha de novo. O
+  // que o servidor disse que foi retirado sai do lote daqui do mesmo jeito.
+  var revisao=function(){ return String(activeMkt)+'#'+colSession.join('|')+'#'+problemaPkgs.join('|')+'#'+bipesDoLoteAberto().join('|')+'#'+(encerrandoParcial?1:0); };
   var naConferencia=revisao();
   function seguir(retirados){
     if(feito) return;
     feito=true; _conferindoLote=false;
-    if(revisao()!==naConferencia){ toast('O lote mudou durante a conferência — confira e feche de novo','warn'); return; }
+    if(revisao()!==naConferencia){
+      if(retirados&&retirados.length) acertarLoteDepoisDaRetirada(tirarBipesRetirados(retirados),true);
+      toast('⚠ O lote mudou durante a conferência — confira e feche de novo','err'); beepError();
+      return;
+    }
     if(retirados&&retirados.length){
       var fora=tirarBipesRetirados(retirados), nums=[];
       acertarLoteDepoisDaRetirada(fora,true);

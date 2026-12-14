@@ -267,13 +267,24 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   a = aparelho();
   montarLote(a);
   let soltar = null;
-  a.responde((m, c) => (c === '/lote/validar' ? new Promise((ok) => { soltar = () => ok(resp(200, { ok: true, retirados: [] })); }) : resp(200, { ok: true, total: 2 })));
+  a.responde((m, c) => (c === '/lote/validar' ? new Promise((ok) => { soltar = () => ok(resp(200, { ok: true, retirados: [id9('E91', 0)] })); }) : resp(200, { ok: true, total: 2 })));
   a.mundo.finalizeColeta();
   await vazar();
   a.rodar('colSession.splice(colSession.indexOf("E93"),1); scans=scans.filter(function(s){return s.etiqueta!=="E93";});');
   soltar(); await vazar();
-  assert.deepStrictEqual([a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), a.chamadas.filter((c) => c[1] === '/despachar').length, a.avisos.some((x) => /O lote mudou durante a conferência/.test(x[0]))], [0, 0, true],
-    'o lote mudou na espera: nao fecha, e diz');
+  assert.deepStrictEqual([a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), a.chamadas.filter((c) => c[1] === '/despachar').length, a.avisos.some((x) => /O lote mudou durante a conferência/.test(x[0])), a.rodar('colSession')], [0, 0, true, ['E92']],
+    'o lote mudou na espera: nao fecha, e diz — e o que o servidor disse que foi retirado (o E91) saiu do lote daqui do mesmo jeito');
+  /* 7j — voltou da confirmacao (o encerramento parcial desfeito) durante a conferencia: tambem nao fecha */
+  a = aparelho();
+  montarLote(a);
+  a.rodar('encerrandoParcial=true;');
+  let soltar2 = null;
+  a.responde((m, c) => (c === '/lote/validar' ? new Promise((ok) => { soltar2 = () => ok(resp(200, { ok: true, retirados: [] })); }) : resp(200, { ok: true, total: 2 })));
+  a.mundo.finalizeColeta();
+  await vazar();
+  a.rodar('encerrandoParcial=false;');
+  soltar2(); await vazar();
+  assert.deepStrictEqual([a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), a.chamadas.filter((c) => c[1] === '/despachar').length], [0, 0], 'voltou da confirmacao: nao fecha');
   /* 7f — o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta tambem */
   a = aparelho();
   a.rodar('packages=' + JSON.stringify([Object.assign(P(96, 'E96'), { status: 'coletado' }), Object.assign(P(97, 'E97'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E96', mkt: 'melhorenvio', date: hoje, time: '12:10', ts: 3100, loteId: 'lote_y' }, { etiqueta: 'E97', mkt: 'melhorenvio', date: hoje, time: '12:11', ts: 3200, loteId: 'lote_y' }]) + ';');
