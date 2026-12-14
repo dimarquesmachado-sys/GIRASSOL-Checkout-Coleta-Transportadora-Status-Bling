@@ -6,7 +6,8 @@
      · a retirada (o `retiradas` do /sync/scans, a identidade do bipe: chave|ts) tira o bipe e fica guardada;
      · a copia velha do mesmo bipe, de outro aparelho, nao entra — nem depois de o servidor reiniciar;
      · bipar o pacote de novo e OUTRO bipe (outro ts): entra, ate no mesmo minuto;
-     · o bipe que ja tem lote nunca e barrado nem apagado (lote fechado e registro);
+     · o bipe que ja tem lote NO SERVIDOR nunca e barrado nem apagado (lote fechado e registro); a copia com lote de um bipe
+       retirado, que chega depois (o lote fechou sobre a versao velha), e recusada (14/12, revisao do Codex de 14/12);
      · a limpeza de sempre (so `removedKeys`, o aparelho com a versao antiga) continua igual: apaga, sem guardar;
      · o pacote bipado DE NOVO no mesmo minuto do bipe cancelado (a chave so vai ate o minuto: e a mesma) nao e mais
        apagado pela remocao antiga, que vem em todo envio — nem depois de o lote fechar e o bipe sair da janela de envio;
@@ -114,12 +115,19 @@ const T = require('./_servidor.js');
     ok(await mandar(B, { scans: [], removedKeys: [chave(Y)], retiradas: [id(Y)] }));
     assert.strictEqual(await expedido(5002), false, 'retirado');
     assert.deepStrictEqual([(await guardada(id(Y))).por, (await guardada(id(Y))).bipe.photo], ['bia', null], 'quem retirou foi a bia; o que nao e endereco de foto (base64) nao e copiado, venha em que campo vier');
-    /* o B, sem saber da retirada, FECHOU o lote com ele: o bipe vem com loteId — entra (o que aconteceu de fato fica registrado) */
-    ok(await mandar(B, { scans: [Object.assign({}, Y, { loteId: 'lote_ml_1' })], removedKeys: [] }));
-    assert.deepStrictEqual([(await noServidor()).filter((x) => /ETQ-2/.test(x)), await expedido(5002)], [['ETQ-2@11:00#4000+lote'], true], 'a copia COM lote entra');
-    /* e a retirada de um bipe que ja tem lote no servidor nao apaga nada */
-    ok(await mandar(A, { scans: [], removedKeys: [], retiradas: [id(Y)] }));
-    assert.deepStrictEqual((await noServidor()).filter((x) => /ETQ-2/.test(x)), ['ETQ-2@11:00#4000+lote'], 'o bipe de lote fechado fica');
+    /* 14/12 (revisao do Codex de 14/12): o B, sem saber da retirada, FECHOU o lote com ele — a copia vem com loteId. NAO entra:
+       e o lote fechado sobre a versao velha, nao o registro do que aconteceu (o caso inteiro: test/lote-fechado-copia-velha.test.js).
+       Antes entrava ("a copia COM lote entra") e o pacote voltava a contar como bipado num lote fechado */
+    const rY = await mandar(B, { scans: [Object.assign({}, Y, { loteId: 'lote_ml_1' })], removedKeys: [] });
+    assert.deepStrictEqual([rY.st, rY.j], [200, { ok: true, recusados_no_lote: [id(Y)] }], 'a copia COM lote do bipe retirado e recusada — e o aparelho fica sabendo');
+    assert.deepStrictEqual([(await noServidor()).filter((x) => /ETQ-2/.test(x)), await expedido(5002)], [[], false], 'a copia COM lote do bipe retirado nao entra');
+    /* e a retirada de um bipe que ja FECHOU num lote no servidor nao apaga nada — e a copia dele com lote continua entrando (e o mesmo) */
+    const Y2 = bipe('ETQ-2', '70002', '11:30', 4500, { loteId: 'lote_ml_1b' });
+    ok(await mandar(B, { scans: [Y2], removedKeys: [] }));
+    ok(await mandar(A, { scans: [], removedKeys: [], retiradas: [id(Y2)] }));
+    assert.deepStrictEqual((await noServidor()).filter((x) => /ETQ-2/.test(x)), ['ETQ-2@11:30#4500+lote'], 'o bipe de lote fechado fica');
+    ok(await mandar(B, { scans: [Y2], removedKeys: [] }));
+    assert.deepStrictEqual([(await noServidor()).filter((x) => /ETQ-2/.test(x)), await expedido(5002)], [['ETQ-2@11:30#4500+lote'], true], 'a copia do bipe que ja fechou aqui continua entrando (nao e recusada)');
 
     /* ═══ 5 — a limpeza de sempre (o aparelho com a versao antiga: so removedKeys) continua igual — apaga, sem guardar ═══ */
     const Z = bipe('ETQ-3', '70003', '12:00', 5000, { photoUrl: 'https://exemplo.supabase.co/' + 'a'.repeat(600), photo: 'https://exemplo.supabase.co/' + 'b'.repeat(600) });

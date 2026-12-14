@@ -94,7 +94,7 @@ function tirarBipesRetirados(ids){
   }
   return fora;
 }
-function acertarLoteDepoisDaRetirada(fora){
+function acertarLoteDepoisDaRetirada(fora,semAviso){   // (semAviso: quem chamou dá o aviso dele — 09 › conferirLoteNoServidor)
   var doLote=0, hoje=todayStr();
   for(var i=0;i<(fora?fora.length:0);i++){
     var s=fora[i];
@@ -108,7 +108,7 @@ function acertarLoteDepoisDaRetirada(fora){
   if(typeof salvarSessaoColeta==='function') salvarSessaoColeta();
   var ca=document.getElementById('confirmArea');
   if(ca&&colSession.length===0) ca.classList.remove('show');
-  if(typeof toast==='function') toast('↩ '+doLote+' pacote(s) retirado(s) do lote em outro aparelho','warn');
+  if(!semAviso&&typeof toast==='function') toast('↩ '+doLote+' pacote(s) retirado(s) do lote em outro aparelho','warn');
   if(activeMkt&&typeof renderPkgList==='function') renderPkgList();
   return doLote;
 }

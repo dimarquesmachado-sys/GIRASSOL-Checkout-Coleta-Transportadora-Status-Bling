@@ -161,6 +161,11 @@ function syncToServer(confirmadoPeloBling){
     body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys, retiradas: retiradasEnviadas })
   }).then(function(r){
     if(!(r && r.ok)) return;
+    // 14/12 (revisão do Codex de 14/12): o bipe COM lote que o servidor barrou (tinha sido tirado do lote em outro
+    // aparelho: este fechou sobre a cópia velha) — o pedido dele volta pra pendente aqui (09 › recusaPorBipes)
+    if(typeof r.json==='function') r.json().then(function(d){
+      if(d&&Array.isArray(d.recusados_no_lote)&&d.recusados_no_lote.length&&typeof recusaPorBipes==='function') recusaPorBipes(d.recusados_no_lote);
+    }).catch(function(){});
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
     if(retiradasEnviadas.length){
       retiradasScan = retiradasScan.filter(function(id){ return retiradasEnviadas.indexOf(id) === -1; });
@@ -250,6 +255,13 @@ function loadFromServer(cb, completo){
 
     // Merge scans: adiciona scans do servidor que não existem localmente
     if(serverScans.length>0){
+      // (Codex #42, 7ª revisão) o lote que este aparelho já tem: as recusas que o servidor sabe e este não se somam aqui (09 › juntarRecusasDoLote)
+      try{
+        var lotesAqui={}, juntou=false;
+        scans.forEach(function(s){ if(s&&s.tipo==='lote') lotesAqui[s.id]=s; });
+        serverScans.forEach(function(L){ if(L&&L.tipo==='lote'&&lotesAqui[L.id]&&juntarRecusasDoLote(lotesAqui[L.id],L)) juntou=true; });
+        if(juntou) console.log('📥 recusas de lote vindas do servidor juntadas aqui');
+      }catch(eJ){ console.warn('⚠ recusas do lote:',eJ&&eJ.message); }
       var localIds={};
       scans.forEach(function(s){
         var key=(s.tipo==='lote'?s.id:s.etiqueta+'_'+s.date+'_'+s.time);

@@ -255,7 +255,57 @@ function voltarDoEncerrar(){
 }
 
 // ═══ FINALIZAR ═══
-function finalizeColeta(){
+// 14/12 (revisão do Codex de 14/12, P1 "Um aparelho fecha o lote depois de outro ter retirado o pacote"): ANTES DE FECHAR,
+// o servidor confere a identidade dos bipes deste lote (conferirLoteNoServidor). O caso: o aparelho A tirou o pacote do
+// lote; o B, com a cópia velha (o download falhou), fechava — a tela contava a entrega e o pedido ia pra Despachado. Agora
+// o pacote tirado em outro aparelho sai do lote daqui, com o aviso, e o lote NÃO fecha nesse toque: pra mandar o pacote, é
+// bipar de novo (outro bipe). Sem resposta do servidor (sem rede), fecha como antes — e o servidor barra depois.
+var _conferindoLote=false;
+// as identidades dos bipes de HOJE, sem lote, dos pacotes desta sessão (o que este fechamento vai fechar)
+function bipesDoLoteAberto(){
+  var hoje=todayStr(), ids=[];
+  for(var i=0;i<scans.length;i++){
+    var s=scans[i];
+    if(s&&s.tipo!=='lote'&&!s.loteId&&s.date===hoje&&colSession.indexOf(s.etiqueta)!==-1) ids.push(scanIdOf(s));
+  }
+  return ids;
+}
+function conferirLoteNoServidor(){
+  if(_conferindoLote) return;
+  var ids=bipesDoLoteAberto();
+  if(!ids.length){ finalizeColeta(true); return; }
+  _conferindoLote=true;
+  var feito=false;
+  // (Codex #42) o lote como estava quando a conferência começou: se ele MUDAR durante a espera (cancelaram uma bipagem, voltaram
+  // da confirmação, trocaram o card), a resposta não fecha o lote que ninguém confirmou — a pessoa confere e fecha de novo. O
+  // que o servidor disse que foi retirado sai do lote daqui do mesmo jeito.
+  var revisao=function(){ return String(activeMkt)+'#'+colSession.join('|')+'#'+problemaPkgs.join('|')+'#'+bipesDoLoteAberto().join('|')+'#'+(encerrandoParcial?1:0); };
+  var naConferencia=revisao();
+  function seguir(retirados){
+    if(feito) return;
+    feito=true; _conferindoLote=false;
+    if(revisao()!==naConferencia){
+      if(retirados&&retirados.length) acertarLoteDepoisDaRetirada(tirarBipesRetirados(retirados),true);
+      toast('⚠ O lote mudou durante a conferência — confira e feche de novo','err'); beepError();
+      return;
+    }
+    if(retirados&&retirados.length){
+      var fora=tirarBipesRetirados(retirados), nums=[];
+      acertarLoteDepoisDaRetirada(fora,true);
+      fora.forEach(function(sf){ var n=sf.numero||sf.etiqueta; for(var k=0;k<packages.length;k++){ if(packages[k].etiqueta===sf.etiqueta){ n=packages[k].numero||n; break; } } if(nums.indexOf(n)===-1) nums.push(n); });
+      toast('⚠ Lote NÃO fechado: '+(nums.length?nums.join(', '):retirados.length+' pacote(s)')+' foi tirado deste lote em outro aparelho — confira e feche de novo (pra mandar, bipe de novo)','err');
+      beepError();
+      return;
+    }
+    finalizeColeta(true);
+  }
+  var prazo=setTimeout(function(){ seguir(null); },6000);   // o servidor não respondeu em 6 s: fecha (ele barra depois)
+  apiFetch('/lote/validar',{method:'POST',body:JSON.stringify({bipes:ids})})
+  .then(function(r){ return r&&r.ok ? r.json() : null; })
+  .then(function(d){ clearTimeout(prazo); seguir(d&&Array.isArray(d.retirados)?d.retirados:null); })
+  .catch(function(){ clearTimeout(prazo); seguir(null); });
+}
+function finalizeColeta(conferido){
   if(!activeMkt||colSession.length===0) return;
   // 28/11 — TRAVA: lote com pedido CANCELADO no Bling não fecha. Fechar marcaria o
   // pacote como entregue e mandaria o pedido pra "Despachado" (tirando do cancelamento).
@@ -287,6 +337,7 @@ function finalizeColeta(){
     document.getElementById('btnFotoVeiculo').scrollIntoView({behavior:'smooth',block:'center'});
     toast('Tire mais '+(3-fotosVeiculo.length)+' foto(s) do veículo!','err'); beepError(); return;
   }
+  if(conferido!==true){ conferirLoteNoServidor(); return; }   // 14/12: o servidor confere os bipes antes (acima)
   var loteDate = todayStr();
 var now=nowTS();
 var nowMs=Date.now(); // timestamp real (colT é só "HH:MM" p/ exibição — não serve p/ contas de tempo)
@@ -332,18 +383,21 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
   uploadLotePhotos(loteId, fotosVeiculo);
   // Atualiza Bling com delay para evitar rate limit (1100ms entre cada)
   var toUpdate=colSession.filter(function(c){return problemaPkgs.indexOf(c)===-1;});
-  var blingIds=[];
+  var blingIds=[], bipesDoLote={};
   toUpdate.forEach(function(chave){
     for(var i=0;i<packages.length;i++){
       if(packages[i].etiqueta===chave&&packages[i].date===loteDate){
-        blingIds.push(packages[i].blingId); break;
+        blingIds.push(packages[i].blingId);
+        // 14/12: a identidade do bipe de cada pedido vai junto — o servidor confere de novo antes de enfileirar
+        for(var j=0;j<scans.length;j++){ var sj=scans[j]; if(sj&&sj.tipo!=='lote'&&sj.etiqueta===chave&&sj.date===loteDate&&sj.loteId===loteId){ bipesDoLote[String(packages[i].blingId)]=scanIdOf(sj); break; } }
+        break;
       }
     }
   });
   // Despacho pelo SERVIDOR (robusto: completa mesmo se o app fechar / iPhone descarregar).
   // Antes era setTimeout no cliente — se o funcionário saísse antes dos timers dispararem,
   // os pedidos ficavam presos em VERIFICADO. Fallback local automático se o servidor não responder.
-  if(blingIds.length>0) despacharNoServidor(blingIds,false,loteId);   // 13/12: o despacho é DESTE lote (o servidor guarda — a operação invalidada não volta por outro caminho)
+  if(blingIds.length>0) despacharNoServidor(blingIds,false,loteId,bipesDoLote);   // 13/12: o despacho é DESTE lote (o servidor guarda — a operação invalidada não volta por outro caminho)
   var mktInfo=MKT[activeMkt]||{n:activeMkt};
   var msgFinal=mktInfo.n+': '+qtdEntregues+' entregues'+(problemaPkgs.length>0?', '+problemaPkgs.length+' problema(s)':'')+' ✓';
   toast(msgFinal,'ok');
@@ -356,11 +410,12 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
 // bipes da sessão). null = este aparelho ainda não tem o bipe com o lote.
 function loteDoBipeDeHoje(p){
   if(!p||!p.etiqueta) return null;
+  var achou=null, tsMax=-1;   // (Codex #42) o bipe MAIS RECENTE com lote — o do histórico anterior não é a coleta de agora
   for(var i=0;i<scans.length;i++){
     var s=scans[i];
-    if(s&&s.etiqueta===p.etiqueta&&s.date===p.date&&s.loteId) return String(s.loteId);
+    if(s&&s.etiqueta===p.etiqueta&&s.date===p.date&&s.loteId&&(Number(s.ts)||0)>tsMax){ tsMax=Number(s.ts)||0; achou=String(s.loteId); }
   }
-  return null;
+  return achou;
 }
 // Envia os IDs ao servidor, que faz os PATCHs em background (sobrevive ao app fechar).
 // Se o servidor não responder (ex: deploy ainda sem a rota /despachar), cai no
@@ -371,24 +426,108 @@ function loteDoBipeDeHoje(p){
 // e manda o `lote` dele (também no plano B): o servidor sabe de que lote é cada despacho, e o que ele invalidou não volta
 // pelo plano B que ainda estava tentando aqui. A reconciliação também diz o lote (o do bipe de hoje — loteDoBipeDeHoje):
 // é por ele que o servidor separa o despacho antigo (barrado) da coleta nova do mesmo pedido (passa).
-function despacharNoServidor(blingIds,reconciliacao,lote){
+// 14/12 (revisão do Codex de 14/12) — `bipes` ({ <blingId>: identidade do bipe }, o fechamento do lote manda): o servidor
+// confere de novo e devolve em `recusados` o pedido cujo bipe foi TIRADO do lote em outro aparelho (aplicarRecusaDoLote).
+function despacharNoServidor(blingIds,reconciliacao,lote,bipes){
   var corpo={blingIds:blingIds};
   if(reconciliacao===true) corpo.reconciliacao=true;
   if(lote) corpo.lote=String(lote);
+  if(bipes&&typeof bipes==='object'&&Object.keys(bipes).length) corpo.bipes=bipes;
   apiFetch('/despachar',{method:'POST',body:JSON.stringify(corpo)})
   .then(function(r){
     if(!r.ok) throw new Error('status '+r.status);
     return r.json();
   })
-  .then(function(d){ console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)'); })
+  .then(function(d){
+    console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
+    if(d&&Array.isArray(d.recusados)&&d.recusados.length) aplicarRecusaDoLote(d.recusados.map(function(x){ return x&&x.id; }),bipes);
+  })
   .catch(function(e){
     console.warn('⚠ /despachar indisponível ('+e.message+') — usando fallback local');
     // plano B local: pedido cancelado no Bling nunca é movido pra Despachado
-    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true,lote);},idx*1200); });
+    blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true,lote,bipes&&bipes[String(id)]);},idx*1200); });
   });
 }
+// 14/12 (revisão do Codex de 14/12): o servidor RECUSOU o despacho destes pedidos — o bipe deles tinha sido TIRADO do lote
+// em outro aparelho (este fechou sobre a cópia velha). O pacote volta pra pendente aqui (pra mandar, é bipar de novo: outro
+// bipe), o bipe velho sai deste aparelho e o aviso diz quais. → quantos voltaram
+// (Codex #42) A recusa é de UM bipe (`bipes[id]`, a identidade): ela só desfaz a coleta que é desse bipe. Se o pacote tem outro
+// bipe (bipado de novo e coletado em outro lote — a recusa velha chegando depois), só o bipe recusado sai; a coleta nova fica.
+// Sem a identidade não se sabe de que bipe é a recusa: nada muda aqui (o servidor já não despachou). E o lote do bipe recusado
+// fica com o total certo — o registro dele continua, com o pedido que foi recusado (`recusados`).
+// (Codex #42, 6ª revisão) `bipes[pedido]`: a identidade recusada — ou TODAS elas (uma lista): o /sync/scans pode recusar dois bipes
+// fechados do mesmo pedido no dia (fechamentos acumulados sem rede, sincronizados juntos). Cada pedido é visto UMA vez, com todas as
+// identidades dele (o pedido repetido na lista não muda nada na 2ª vez): todas saem, e a coleta posterior é a que vem depois da MAIS NOVA recusada (antes, só a última identidade da
+// resposta valia — a outra ficava, contando a entrega, e por ser mais nova segurava o "coletado")
+function aplicarRecusaDoLote(ids,bipes){
+  var n=0, nums=[], mexeu=false;
+  (ids||[]).forEach(function(id){
+    if(id==null) return;
+    var b=bipes&&bipes[String(id)], rec=(Array.isArray(b)?b:[b]).filter(function(x){ return typeof x==='string'&&x; });
+    if(!rec.length) return;
+    for(var i=0;i<packages.length;i++){
+      var p=packages[i];
+      if(String(p.blingId)!==String(id)) continue;
+      var outro=false, lotesDele=[], tsRec=0;
+      rec.forEach(function(r){ var t=Number(String(r).slice(String(r).lastIndexOf('|')+1))||0; if(t>tsRec) tsRec=t; });
+      for(var j=scans.length-1;j>=0;j--){
+        var s=scans[j];
+        if(!s||s.tipo==='lote'||s.etiqueta!==p.etiqueta||s.date!==p.date) continue;
+        if(rec.indexOf(scanIdOf(s))!==-1){ if(s.loteId) lotesDele.push(s.loteId); scans.splice(j,1); mexeu=true; }
+        else if((Number(s.ts)||0)>tsRec) outro=true;   // (Codex #42) só bipe POSTERIOR ao recusado (ao MAIS NOVO deles) é coleta nova; o histórico anterior não segura o estado
+      }
+      lotesDele.forEach(function(l){
+        for(var k=0;k<scans.length;k++){
+          var L=scans[k];
+          if(L&&L.tipo==='lote'&&L.id===l&&(L.recusados||[]).map(String).indexOf(String(p.numero))===-1){
+            if(p.status!=='problema'){ L.qtd=Math.max(0,(Number(L.qtd)||0)-1); L.descontados=(L.descontados||[]).concat([String(p.numero)]); }   // (Codex #42) pacote com problema não entrou no qtd do lote; (7ª revisão) o descontado fica dito — é por ele que a recusa se soma nos outros aparelhos (juntarRecusasDoLote)
+            L.recusados=(L.recusados||[]).concat([String(p.numero)]); delete L._sv; mexeu=true;
+          }
+        }
+      });
+      if(!outro&&p.status==='coletado'){
+        p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs='tirado do lote em outro aparelho — não foi despachado';
+        n++; nums.push(p.numero); mexeu=true;
+      }
+      break;
+    }
+  });
+  if(mexeu){ sv('expv5_pkgs',packages); svScans(); }
+  if(!n) return 0;
+  toast('⚠ '+n+' pedido(s) NÃO despachado(s) — tirado(s) do lote em outro aparelho: '+nums.join(', ')+'. Confira; pra mandar, bipe de novo','err');
+  if(typeof renderMktGrid==='function') renderMktGrid();
+  if(typeof updateBadge==='function') updateBadge();
+  return n;
+}
+// (Codex #42, 7ª revisão — "propague o total corrigido aos clientes que já possuem esse lote") o lote que ESTE aparelho já tem e o
+// servidor tem com mais recusas (outro aparelho recusou depois que este baixou): as recusas se somam aqui também — o loadFromServer
+// só juntava o lote que o aparelho não tinha, e a cópia velha daqui continuava com o total de antes. Cada pedido descontado lá e
+// não aqui é descontado do qtd daqui. → mexeu?
+function juntarRecusasDoLote(loc, srv){
+  if(!loc||!srv||loc.tipo!=='lote'||srv.tipo!=='lote') return false;
+  var lista=function(v){ return Array.isArray(v)?v.map(String):[]; };
+  var rl=lista(loc.recusados), dl=lista(loc.descontados);
+  var rF=lista(srv.recusados).filter(function(x){ return rl.indexOf(x)===-1; }), dF=lista(srv.descontados).filter(function(x){ return dl.indexOf(x)===-1; });
+  if(!rF.length&&!dF.length) return false;
+  loc.recusados=rl.concat(rF);
+  if(dF.length){ loc.descontados=dl.concat(dF); loc.qtd=Math.max(0,(Number(loc.qtd)||0)-dF.length); }
+  return true;
+}
+// (o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta também)
+function recusaPorBipes(ids){
+  var porPedido={}, lista=[];
+  (ids||[]).forEach(function(id){
+    for(var j=0;j<scans.length;j++){
+      var s=scans[j];
+      if(!s||s.tipo==='lote'||scanIdOf(s)!==id) continue;
+      for(var i=0;i<packages.length;i++){ if(packages[i].etiqueta===s.etiqueta&&packages[i].date===s.date){ var k=String(packages[i].blingId); if(!porPedido[k]){ porPedido[k]=[]; lista.push(packages[i].blingId); } if(porPedido[k].indexOf(id)===-1) porPedido[k].push(id); break; } }   // (Codex #42: todas as identidades de cada pedido)
+      break;
+    }
+  });
+  return lista.length ? aplicarRecusaDoLote(lista,porPedido) : 0;
+}
 
-function updateBlingStatus(id,reconciliacao,lote){
+function updateBlingStatus(id,reconciliacao,lote,bipe){
   // Bling v3: PATCH /pedidos/vendas/{id}/situacoes/{idSituacao} sem body
   console.log('🚚 Movendo para DESPACHADOS: #'+id);
   // 13/12: este PATCH passa pelo servidor, que antes de mandar pro Bling lê o pedido — a mesma regra da fila
@@ -402,14 +541,20 @@ function updateBlingStatus(id,reconciliacao,lote){
   // caía em t=260s e ainda pegava a pausa, e o pedido era abandonado.
   var ESPERAS = [20000, 60000, 180000, 420000];   // 20s, 1min, 3min, 7min
   // o recado pro servidor (não vai pro Bling): a marca da reconciliação e/ou o lote da coleta
-  var recado = [reconciliacao===true ? 'reconciliacao=1' : '', lote ? 'lote='+encodeURIComponent(lote) : ''].filter(Boolean).join('&');
+  var recado = [reconciliacao===true ? 'reconciliacao=1' : '', lote ? 'lote='+encodeURIComponent(lote) : '', bipe ? 'bipe='+encodeURIComponent(bipe) : ''].filter(Boolean).join('&');
   if(recado) recado = '?'+recado;
   function tentarDespacho(tentativa){
     apiFetch('/bling/pedidos/vendas/'+id+'/situacoes/743515'+recado,{method:'PATCH'})
     .then(function(r){
       if(r.ok){ console.log('✅ DESPACHADO: #'+id+(tentativa?' (tentativa '+(tentativa+1)+')':'')); return; }
       return r.text().then(function(txt){
-        if(r.status===409){ console.warn('🚫 Despacho #'+id+' RECUSADO pelo servidor — não insiste: '+txt.substring(0,200)); return; }
+        if(r.status===409){
+          console.warn('🚫 Despacho #'+id+' RECUSADO pelo servidor — não insiste: '+txt.substring(0,200));
+          // 14/12: recusado porque o pacote foi tirado do lote em outro aparelho — volta pra pendente aqui (aplicarRecusaDoLote)
+          var j409=null; try{ j409=JSON.parse(txt); }catch(e409){}
+          if(j409&&j409.retirado===true){ var mb={}; if(bipe) mb[String(id)]=bipe; aplicarRecusaDoLote([id],bipe?mb:null); }
+          return;
+        }
         var espera = ESPERAS[tentativa];
         // Se o servidor informou QUANTO falta da pausa (503 com pausaSegundos),
         // espera esse tempo real +5s. Tabela fixa podia esgotar antes da liberação
