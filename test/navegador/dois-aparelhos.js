@@ -13,7 +13,11 @@
      6. a retirada que chega DURANTE a restauracao da coleta (o app reaplica a lista 1,5 s depois de restaurar) nao volta pro
         lote — com o relogio do navegador parado, pra cair exatamente nesse meio;
      7. (Codex #40) retirou e BIPOU DE NOVO NO MESMO MINUTO com o outro celular do mesmo usuario sem rede: quando ele volta, o
-        download traz o bipe novo e a retirada do antigo juntos — fica o bipe novo, e o pacote continua no lote em andamento.
+        download traz o bipe novo e a retirada do antigo juntos — fica o bipe novo, e o pacote continua no lote em andamento;
+     8. (14/12, revisao do Codex de 14/12) o LOTE FECHADO SOBRE A COPIA VELHA: o 2o celular, sem saber da retirada (o download
+        falha), fecha o lote — o servidor diz que o pacote foi tirado e o lote NAO fecha; fechado de novo, vai sem ele. E quando
+        nem a conferencia responde (fecha sem ela), o servidor recusa o bipe com lote e o despacho, e o celular devolve o pacote
+        pra pendente. Em nenhum dos dois o pedido aparece como expedido.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -170,7 +174,60 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
       'o 2º celular ficou com o bipe NOVO (o antigo saiu) e o pacote continua no lote em andamento dele');
     await C.abrir(); await C.p.waitForTimeout(2500);
     assert.deepStrictEqual([await doPacote(C), (await C.estado()).sessao], [[T1 + 20000], ['ETQ-2']], 'e reiniciando, também');
+    /* ═══ 8 — (14/12, revisão do Codex de 14/12) O LOTE FECHADO SOBRE A CÓPIA VELHA. Dois celulares da Ana: o E bipa três; o F restaura
+       a coleta com os três; o E tira o 5011; o F volta com o download falhando e fecha o lote ═══ */
+    await s.pedir('POST', '/sync/packages', { packages: [pac(5011, '70011', 'ETQ-11', 'Rui Alves'), pac(5012, '70012', 'ETQ-12', 'Lia Rocha'), pac(5013, '70013', 'ETQ-13', 'Davi Neri')], confirmado: true, idsBling: [5011, 5012, 5013] }, tAna);
+    const info = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)];
+    const E = await aparelho('ana', tAna);
+    await E.p.waitForTimeout(2500);   /* (a restauração da coleta da Ana — 300 ms + o reaplicar de 1,5 s — antes de mexer) */
+    await E.p.evaluate(() => { if (activeMkt) closeColeta(); lastCode = ''; });
+    await E.card('ml'); await E.p.waitForTimeout(300);
+    for (const c of ['ETQ-11', 'ETQ-12', 'ETQ-13']) { await E.p.evaluate(() => { lastCode = ''; }); await E.bipar(c); await E.p.waitForTimeout(300); }
+    await E.sincronizar();
+    const F = await aparelho('ana', tAna);
+    await F.p.waitForTimeout(2500);
+    assert.deepStrictEqual((await F.estado()).sessao.filter((x) => /ETQ-1\d/.test(x)).sort(), ['ETQ-11', 'ETQ-12', 'ETQ-13'], 'o F restaurou a coleta com os três');
+    await F.ctx.setOffline(true);
+    await E.p.evaluate(() => cancelarScan('ETQ-11')); await E.sincronizar();
+    assert.strictEqual((await info(5011)).bipado, false, 'o E tirou o 5011');
+    await F.ctx.setOffline(false);
+    await F.ctx.route('**/sync/data*', (r) => r.abort());   /* (o download falha: o F não fica sabendo da retirada) */
+    const despachos = [];
+    F.p.on('request', (rq) => { if (/\/despachar$/.test(rq.url())) despachos.push(JSON.parse(rq.postData() || '{}')); });
+    const fechar = () => F.p.evaluate(() => { encerrandoParcial = true; fotosVeiculo = ['f1', 'f2', 'f3']; finalizeColeta(); });
+    const lotesF = () => F.p.evaluate(() => scans.filter((x) => x.tipo === 'lote').length);
+    const nLotes = await lotesF();
+    await fechar(); await F.p.waitForTimeout(800);
+    const avisoF = await F.p.evaluate(() => Array.from(document.querySelectorAll('#toasts .toast')).map((t) => t.textContent).join(' | '));
+    assert.deepStrictEqual([await lotesF(), despachos.length, (await F.estado()).sessao.filter((x) => /ETQ-1\d/.test(x)).sort(), /Lote NÃO fechado/.test(avisoF)], [nLotes, 0, ['ETQ-12', 'ETQ-13'], true],
+      'o lote NÃO fechou sobre o pacote tirado: ele saiu do lote do F, com o aviso — ' + avisoF);
+    if (OUT) await F.p.screenshot({ path: path.join(OUT, '8-lote-nao-fechou.png') });
+    await fechar(); await F.p.waitForTimeout(1200);
+    assert.deepStrictEqual([await lotesF(), despachos.map((d) => d.blingIds.map(String).sort())], [nLotes + 1, [['5012', '5013']]], 'fechado de novo: foi sem o 5011');
+    assert.deepStrictEqual([(await info(5011)).coletado, (await info(5011)).bipado], [false, false], 'o 5011 não aparece como expedido');
+    /* 8b — nem a conferência responde: o F fecha sobre a cópia velha; o servidor recusa o bipe com lote e o despacho, e o F devolve o pacote */
+    await s.pedir('POST', '/sync/packages', { packages: [pac(5014, '70014', 'ETQ-14', 'Bia Melo')], confirmado: true, idsBling: [5014] }, tAna);
+    await E.sincronizar(); await E.card('ml'); await E.p.waitForTimeout(300);
+    await E.p.evaluate(() => { lastCode = ''; }); await E.bipar('ETQ-14'); await E.p.waitForTimeout(300); await E.sincronizar();
+    await F.ctx.unroute('**/sync/data*'); await F.sincronizar(); await F.card('ml'); await F.p.waitForTimeout(300);
+    await F.p.evaluate(() => { if (colSession.indexOf('ETQ-14') === -1) { colSession.push('ETQ-14'); salvarSessaoColeta(); } });   /* (o F com o 14 no lote, como na restauração) */
+    await F.ctx.setOffline(true);
+    await E.p.evaluate(() => cancelarScan('ETQ-14')); await E.sincronizar();
+    await F.ctx.setOffline(false);
+    await F.ctx.route('**/sync/data*', (r) => r.abort());
+    await F.ctx.route('**/lote/validar', (r) => r.abort());   /* (a conferência não responde: fecha sem ela) */
+    /* (e o despacho também não chega — nem o plano B: quem avisa o F é a RESPOSTA DO /sync/scans, com o bipe com lote que ele barrou;
+       a recusa do /despachar e do plano B estão em test/despacho-no-aparelho.test.js) */
+    await F.ctx.route('**/despachar', (r) => r.abort()); await F.ctx.route('**/bling/**', (r) => r.abort());
+    despachos.length = 0;
+    await fechar(); await F.p.waitForTimeout(1500);
+    await F.p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(ok, 900); }));
+    const p14 = await F.p.evaluate(() => { const p = packages.filter((x) => String(x.blingId) === '5014')[0]; return { status: p && p.status, bipes: scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-14').length }; });
+    assert.deepStrictEqual([p14, (await info(5014)).coletado, (await info(5014)).bipado], [{ status: 'pendente', bipes: 0 }, false, false],
+      'sem a conferência o lote fechou — e o servidor recusou o bipe com lote: o F devolveu o 5014 pra pendente, largou o bipe velho, e ele não aparece como expedido');
+    if (OUT) await F.p.screenshot({ path: path.join(OUT, '8b-recusado-volta.png') });
+
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
-    console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular');
+    console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular; (14/12) o lote não fecha sobre a cópia velha, e o fechado sem a conferência é recusado e volta pra pendente');
   } finally { await b.close(); await s.parar(); try { fs.rmSync(pasta, { recursive: true, force: true }); } catch (e) { /* segue */ } }
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

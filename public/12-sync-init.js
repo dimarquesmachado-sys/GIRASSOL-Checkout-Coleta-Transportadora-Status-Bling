@@ -161,6 +161,11 @@ function syncToServer(confirmadoPeloBling){
     body: JSON.stringify({ scans: scanHoje, removedKeys: removedScanKeys, retiradas: retiradasEnviadas })
   }).then(function(r){
     if(!(r && r.ok)) return;
+    // 14/12 (revisão do Codex de 14/12): o bipe COM lote que o servidor barrou (tinha sido tirado do lote em outro
+    // aparelho: este fechou sobre a cópia velha) — o pedido dele volta pra pendente aqui (09 › recusaPorBipes)
+    if(typeof r.json==='function') r.json().then(function(d){
+      if(d&&Array.isArray(d.recusados_no_lote)&&d.recusados_no_lote.length&&typeof recusaPorBipes==='function') recusaPorBipes(d.recusados_no_lote);
+    }).catch(function(){});
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
     if(retiradasEnviadas.length){
       retiradasScan = retiradasScan.filter(function(id){ return retiradasEnviadas.indexOf(id) === -1; });

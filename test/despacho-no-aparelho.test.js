@@ -174,8 +174,81 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   await vazar();
   const doLote = a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return s.id;})');
   assert.deepStrictEqual([doLote.length, /^lote_melhorenvio_\d+$/.test(doLote[0])], [1, true], 'o lote fechado: ' + JSON.stringify(doLote));
-  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: [81, 82], lote: doLote[0] }]], 'o lote: os dois entregues, sem a marca e com o id DESTE lote; o do problema ficou de fora');
+  const idB = (e, i) => 'S_' + e + '_' + hoje + '_10:0' + i + '|' + (1000 + i);
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/lote/validar'), [['POST', '/lote/validar', { bipes: [idB('E81', 0), idB('E82', 1), idB('E83', 2)] }]], '14/12: antes de fechar, o servidor confere os bipes do lote');
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: [81, 82], lote: doLote[0], bipes: { 81: idB('E81', 0), 82: idB('E82', 1) } }]], 'o lote: os dois entregues, sem a marca e com o id DESTE lote (e a identidade do bipe de cada um); o do problema ficou de fora');
   assert.deepStrictEqual(a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), ['E81:coletado', 'E82:coletado', 'E83:problema']);
   assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.loteId;})'), [doLote[0], doLote[0], doLote[0]], 'e os bipes ganharam o mesmo lote');
-  console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com — e com o lote do bipe de hoje de cada pedido — (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min');
+  /* ═══ 7 — (14/12, revisao do Codex de 14/12) O PACOTE TIRADO DO LOTE EM OUTRO APARELHO. O caso dele: o A tirou o pacote; o B,
+     com a copia velha (o download falhou), fechava o lote — contava a entrega e o pedido ia pra Despachado ═══ */
+  const montarLote = (b) => {
+    b.rodar('packages=' + JSON.stringify([P(91, 'E91'), P(92, 'E92'), P(93, 'E93')]) + '; activeMkt="melhorenvio"; colSession=["E91","E92","E93"]; problemaPkgs=[]; fotosVeiculo=["f1","f2","f3"];'
+      + 'scans=' + JSON.stringify(['E91', 'E92', 'E93'].map((e, i) => ({ etiqueta: e, mkt: 'melhorenvio', date: hoje, time: '11:0' + i, ts: 2000 + i, user: 'ana' }))) + ';');
+  };
+  const id9 = (e, i) => 'S_' + e + '_' + hoje + '_11:0' + i + '|' + (2000 + i);
+  /* 7a — o servidor diz que o bipe do E92 foi retirado: o lote NAO fecha; o E92 sai do lote daqui, com o aviso; nada vai pro /despachar */
+  a = aparelho();
+  montarLote(a);
+  a.responde((m, c) => (c === '/lote/validar' ? resp(200, { ok: true, retirados: [id9('E92', 1)] }) : resp(200, { ok: true, total: 2 })));
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.deepStrictEqual([a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), a.chamadas.filter((c) => c[1] === '/despachar').length, a.rodar('colSession'),
+    a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), a.rodar('scans.map(function(s){return s.etiqueta;})')],
+    [0, 0, ['E91', 'E93'], ['E91:pendente', 'E92:pendente', 'E93:pendente'], ['E91', 'E93']], 'o lote nao fecha sobre o pacote tirado em outro aparelho');
+  assert.deepStrictEqual(a.avisos, [['⚠ Lote NÃO fechado: E92 foi tirado deste lote em outro aparelho — confira e feche de novo (pra mandar, bipe de novo)', 'err']], 'um aviso so, com o pedido');
+  /* o toque seguinte (o lote como ficou: o E92 agora falta) — so fecha com o encerramento parcial, como qualquer pacote que falta */
+  a.responde((m, c) => (c === '/lote/validar' ? resp(200, { ok: true, retirados: [] }) : resp(200, { ok: true, total: 2 })));
+  a.rodar('encerrandoParcial=true;');
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar').map((c) => c[2].blingIds), [[91, 93]], 'fechado de novo, sem o tirado');
+  /* 7b — dois toques seguidos enquanto o servidor confere: uma conferencia so (e um lote so) */
+  a = aparelho();
+  montarLote(a);
+  a.responde((m, c) => (c === '/lote/validar' ? resp(200, { ok: true, retirados: [] }) : resp(200, { ok: true, total: 3 })));
+  a.mundo.finalizeColeta(); a.mundo.finalizeColeta();
+  await vazar();
+  assert.deepStrictEqual([a.chamadas.filter((c) => c[1] === '/lote/validar').length, a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length')], [1, 1], 'um toque a mais nao confere nem fecha duas vezes');
+  /* 7c — sem resposta do servidor (sem rede; ou 6 s sem resposta): fecha como antes — quem barra e o servidor, depois */
+  a = aparelho();
+  montarLote(a);
+  a.responde((m, c) => { if (c === '/lote/validar') throw new Error('sem rede'); return resp(200, { ok: true, total: 3 }); });
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.strictEqual(a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), 1, 'sem rede: o lote fecha');
+  a = aparelho();
+  montarLote(a);
+  a.responde((m, c) => (c === '/lote/validar' ? new Promise(() => {}) : resp(200, { ok: true, total: 3 })));
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.strictEqual(a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), 0, 'esperando o servidor: ainda nao fechou');
+  const prazo = a.relogio.find((t) => t.ms === 6000);
+  assert.ok(prazo, 'o prazo de 6 s');
+  prazo.fn(); await vazar();
+  assert.strictEqual(a.rodar('scans.filter(function(s){return s.tipo==="lote";}).length'), 1, '6 s sem resposta: fecha');
+  /* 7d — o lote fechou (sem rede na conferencia) e o /despachar RECUSOU o E92 (o bipe dele tinha sido retirado): ele volta pra
+     pendente aqui, o bipe velho (com o lote) sai e o aviso diz qual */
+  a = aparelho();
+  montarLote(a);
+  a.responde((m, c) => { if (c === '/lote/validar') throw new Error('sem rede'); return resp(200, { ok: true, total: 2, recusados: [{ id: '92', motivo: 'retirado' }] }); });
+  a.mundo.finalizeColeta();
+  await vazar();
+  assert.deepStrictEqual([a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.etiqueta+(s.loteId?"+lote":"");})')],
+    [['E91:coletado', 'E92:pendente', 'E93:coletado'], ['E91+lote', 'E93+lote']], 'o recusado volta pra pendente e o bipe velho sai');
+  assert.ok(a.avisos.some((x) => /1 pedido\(s\) NÃO despachado\(s\) — tirado\(s\) do lote em outro aparelho: E92/.test(x[0])), JSON.stringify(a.avisos));
+  /* 7e — o plano B (o /despachar nao respondeu): leva a identidade do bipe na URL; o 409 "retirado" do servidor faz o mesmo */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(95, 'E95'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E95', mkt: 'melhorenvio', date: hoje, time: '12:00', ts: 3000, loteId: 'lote_x' }]) + ';');
+  a.responde((m, c) => (c === '/despachar' ? resp(500, {}) : resp(409, { error: 'retirado', recusado: true, retirado: true })));
+  const id95 = 'S_E95_' + hoje + '_12:00|3000';
+  a.mundo.despacharNoServidor(['95'], false, 'lote_x', { 95: id95 });
+  await vazar(); await a.passar();
+  assert.deepStrictEqual([a.chamadas[1][1], a.rodar('packages[0].status'), a.rodar('scans.length'), a.relogio.length],
+    ['/bling/pedidos/vendas/95/situacoes/743515?lote=lote_x&bipe=' + encodeURIComponent(id95), 'pendente', 0, 0], 'plano B com o bipe na URL; o 409 "retirado" devolve o pacote (e nao insiste)');
+  /* 7f — o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta tambem */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(96, 'E96'), { status: 'coletado' }), Object.assign(P(97, 'E97'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E96', mkt: 'melhorenvio', date: hoje, time: '12:10', ts: 3100, loteId: 'lote_y' }, { etiqueta: 'E97', mkt: 'melhorenvio', date: hoje, time: '12:11', ts: 3200, loteId: 'lote_y' }]) + ';');
+  assert.strictEqual(a.mundo.recusaPorBipes(['S_E96_' + hoje + '_12:10|3100', 'S_nada_' + hoje + '_12:00|1']), 1);
+  assert.deepStrictEqual([a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), a.rodar('scans.map(function(s){return s.etiqueta;})')], [['E96:pendente', 'E97:coletado'], ['E97']]);
+  console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com — e com o lote do bipe de hoje de cada pedido — (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min; (14/12) o lote nao fecha sobre o pacote tirado em outro aparelho, e o recusado pelo servidor volta pra pendente');
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

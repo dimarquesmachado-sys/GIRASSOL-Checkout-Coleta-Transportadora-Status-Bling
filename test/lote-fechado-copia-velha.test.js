@@ -1,0 +1,133 @@
+'use strict';
+/* test/lote-fechado-copia-velha.test.js — O LOTE FECHADO SOBRE A COPIA VELHA (14/12 — revisao do Codex de 14/12, P1 "Um aparelho
+   fecha o lote depois de outro ter retirado o pacote").
+   O caso dele: o pedido 9801 no lote; o aparelho A tira o pacote (a retirada fica guardada); o B, com a copia velha (o download
+   do /sync/data falhou), fecha o lote. A tela do B contava a entrega, o servidor gravava o bipe COM lote, o pedido ia pra fila e
+   o Bling recebia o PATCH pra Despachado (743515) — e o /info/expedido (o que o Mover le) dizia expedido, ate depois de reiniciar.
+   Aqui, com o server.js DE VERDADE (processo a parte, disco temporario, Bling de mentira):
+     · /lote/validar diz, antes de fechar, quais bipes do lote ja foram retirados;
+     · /sync/scans recusa a copia COM lote do bipe retirado (e diz qual) — o que ja fechou aqui continua sendo registro;
+     · /sync/packages nao aceita o "coletado" do pacote que so tem bipe retirado (o resto do pacote entra);
+     · /despachar nao enfileira o pedido do bipe retirado (pela identidade do bipe; sem ela — a tela antiga —, pelo pacote) e
+       devolve `recusados`; o plano B (o PATCH pelo proxy) responde 409 `retirado` sem chamar o Bling;
+     · bipar de novo (outro bipe) e a "nova acao explicita": esse lote fecha, o coletado pega e o despacho vai;
+     · tudo vale depois de reiniciar; e o /info/expedido continua dizendo NAO expedido do retirado. */
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const T = require('./_servidor.js');
+
+(async () => {
+  const pasta = T.pastaNova(), bling = T.pastaNova();
+  let s = await T.subir(pasta, { bling });
+  let fim = false;
+  process.on('exit', (c) => { if (!fim && c === 0) { console.error('FALHOU: parou no meio'); process.exitCode = 1; } });
+  try {
+    let A = await s.entrar('ana'), B = await s.entrar('bia');
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const pacote = (id, etiqueta, extra) => Object.assign({ blingId: id, numero: String(id), etiqueta, mkt: 'ml', status: 'pendente', date: hoje }, extra || {});
+    const bipe = (etiqueta, numero, time, ts, extra) => Object.assign({ etiqueta, mkt: 'ml', date: hoje, time, ts, user: 'bia', numero }, extra || {});
+    const id = (b) => 'S_' + b.etiqueta + '_' + b.date + '_' + b.time + '|' + b.ts;
+    const info = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)];
+    const fila = async () => ((await s.pedir('GET', '/admin/despacho-fila?k=' + T.ADMIN_KEY)).j.fila || []).map((x) => String(x.id)).sort();
+    /* o Bling de mentira (test/_preparo.js): os quatro pedidos em Verificado; cada chamada fica anotada */
+    fs.writeFileSync(path.join(bling, 'bling.json'), JSON.stringify({ pedidos: { 9801: 24, 9802: 24, 9803: 24, 9804: 24 } }));
+    const chamadasBling = () => { try { return fs.readFileSync(path.join(bling, 'bling-chamadas.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (e) { return []; } };
+    const patchesDe = (pid) => chamadasBling().filter((c) => c.m === 'PATCH' && c.c.indexOf('/pedidos/vendas/' + pid + '/') === 0).length;
+    const situacao = (pid) => JSON.parse(fs.readFileSync(path.join(bling, 'bling.json'), 'utf8')).pedidos[pid];
+    const esperar = async (cond, ms) => { const ate = Date.now() + (ms || 8000); while (Date.now() < ate) { if (await cond()) return true; await new Promise((ok) => setTimeout(ok, 100)); } return false; };
+
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9801, 'E1'), pacote(9802, 'E2'), pacote(9803, 'E3'), pacote(9804, 'E4')], confirmado: true, idsBling: [9801, 9802, 9803, 9804] }, A);
+    const X1 = bipe('E1', '9801', '10:00', 1000), X2 = bipe('E2', '9802', '10:01', 1100), X3 = bipe('E3', '9803', '10:02', 1200);
+    await s.pedir('POST', '/sync/scans', { scans: [X1, X2, X3], removedKeys: [] }, B);
+    /* o A tira o 9801 do lote */
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X1)] }, A);
+    assert.strictEqual((await info(9801)).bipado, false, 'retirado');
+
+    /* ═══ 1 — ANTES DE FECHAR: o servidor diz qual bipe do lote ja foi retirado ═══ */
+    let r = await s.pedir('POST', '/lote/validar', { bipes: [id(X1), id(X2), id(X3)] }, B);
+    assert.deepStrictEqual([r.st, r.j], [200, { ok: true, retirados: [id(X1)] }], 'o B pergunta antes de fechar: o 9801 foi retirado');
+    assert.strictEqual((await s.pedir('POST', '/lote/validar', {}, B)).st, 400, 'sem a lista: 400');
+    assert.strictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(X1)] })).st, 401, 'sem sessao: nao responde');
+
+    /* ═══ 2 — o B fechou mesmo assim (sem rede na conferencia, a tela antiga): o servidor recusa o que vem da copia velha ═══ */
+    const L = 'lote_ml_777', comLote = (b) => Object.assign({}, b, { loteId: L });
+    r = await s.pedir('POST', '/sync/scans', { scans: [comLote(X1), comLote(X2), comLote(X3)], removedKeys: [] }, B);
+    assert.deepStrictEqual([r.st, r.j], [200, { ok: true, recusados_no_lote: [id(X1)] }], 'a copia COM lote do bipe retirado nao entra — e o aparelho fica sabendo');
+    assert.deepStrictEqual([await info(9801), (await info(9802)).lote_fechado], [{ conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: false, lote_fechado: null }, true], 'o 9801 continua fora; o 9802 fechou');
+    const ts = Date.now();
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9801, 'E1', { status: 'coletado', colT: '10:05', colTs: ts }), pacote(9802, 'E2', { status: 'coletado', colT: '10:05', colTs: ts }), pacote(9803, 'E3', { status: 'coletado', colT: '10:05', colTs: ts, nf: '555' })] }, B);
+    assert.deepStrictEqual([r.st, r.j.ok, r.j.coleta_recusada], [200, true, ['9801']], 'o coletado do 9801 (so com bipe retirado) nao pega');
+    assert.deepStrictEqual([(await info(9801)).coletado, (await info(9801)).status, (await info(9802)).coletado, (await info(9803)).coletado], [false, 'pendente', true, true], 'o Mover le: o 9801 NAO foi expedido');
+    /* o despacho do lote: com a identidade de cada bipe */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9801', '9802', '9803'], lote: L, bipes: { 9801: id(X1), 9802: id(X2), 9803: id(X3) } }, B);
+    assert.deepStrictEqual([r.st, r.j.ok, r.j.total, r.j.recusados], [200, true, 2, [{ id: '9801', motivo: 'retirado' }]], 'o 9801 nao vai pra fila: volta em recusados');
+    assert.deepStrictEqual((await fila()).filter((x) => x === '9801'), [], 'e nao esta na fila');
+    assert.ok(await esperar(() => situacao(9802) === 743515 && situacao(9803) === 743515), 'a fila despachou o 9802 e o 9803 (os do lote que valiam)');
+    /* a tela antiga (sem a identidade do bipe): conferido pelo pacote — o dia dele so tem bipe retirado */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9801'], lote: L }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [0, [{ id: '9801', motivo: 'retirado' }]], 'sem a identidade: recusado pelo pacote');
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9801'], reconciliacao: true, lote: L }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [0, [{ id: '9801', motivo: 'retirado' }]], 'nem pela reconciliacao');
+    /* o plano B (o PATCH pelo proxy): 409 sem chamar o Bling — com e sem a identidade */
+    r = await s.pedir('PATCH', '/bling/pedidos/vendas/9801/situacoes/743515?lote=' + L + '&bipe=' + encodeURIComponent(id(X1)), undefined, B);
+    assert.deepStrictEqual([r.st, r.j.recusado, r.j.retirado], [409, true, true], 'plano B: recusado');
+    r = await s.pedir('PATCH', '/bling/pedidos/vendas/9801/situacoes/743515', undefined, B);
+    assert.deepStrictEqual([r.st, r.j.retirado], [409, true], 'plano B sem a identidade: recusado pelo pacote');
+    assert.deepStrictEqual([patchesDe(9801), situacao(9801)], [0, 24], 'o Bling nao recebeu PATCH do 9801: continua em Verificado');
+
+    /* ═══ 3 — reiniciar (o deploy do Render): continua recusando ═══ */
+    await s.parar();
+    s = await T.subir(pasta, { bling });
+    A = await s.entrar('ana'); B = await s.entrar('bia');
+    r = await s.pedir('POST', '/sync/scans', { scans: [comLote(X1)], removedKeys: [] }, B);
+    assert.deepStrictEqual(r.j, { ok: true, recusados_no_lote: [id(X1)] }, 'depois do restart: a copia com lote continua de fora');
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9801, 'E1', { status: 'coletado', colT: '10:05', colTs: ts })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9801)).coletado], [['9801'], false], 'e o coletado tambem');
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9801'], lote: L, bipes: { 9801: id(X1) } }, B);
+    assert.deepStrictEqual(r.j.recusados, [{ id: '9801', motivo: 'retirado' }]);
+
+    /* ═══ 4 — a NOVA ACAO EXPLICITA: bipar o 9801 de novo (outro bipe) — esse lote fecha, o coletado pega e o despacho vai ═══ */
+    const X1b = bipe('E1', '9801', '10:20', 5000);
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(X1b)] }, B)).j.retirados, [], 'o bipe novo nao foi retirado');
+    /* (o despacho com a identidade nova passa mesmo antes de o bipe novo chegar ao servidor: e outro bipe) */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9801'], lote: 'lote_ml_778', bipes: { 9801: id(X1b) } }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'o despacho do bipe novo passa');
+    r = await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, X1b, { loteId: 'lote_ml_778' })], removedKeys: [] }, B);
+    assert.deepStrictEqual(r.j, { ok: true }, 'o bipe novo com lote entra');
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9801, 'E1', { status: 'coletado', colT: '10:21', colTs: Date.now() })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9801)).coletado, (await info(9801)).lote_fechado], [undefined, true, true], 'agora o 9801 foi expedido de verdade');
+    assert.ok(await esperar(() => situacao(9801) === 743515), 'e o despacho do bipe novo chegou no Bling');
+
+    /* ═══ 5 — o que NAO muda: o pacote sem retirada nenhuma (e o despacho antes de o bipe chegar, a corrida normal) passa ═══ */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9804'], lote: 'lote_ml_779' }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'sem retirada: passa (o bipe ainda pode estar chegando)');
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9804, 'E4', { status: 'coletado', colT: '10:30', colTs: Date.now() })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9804)).coletado], [undefined, true], 'e o coletado dele pega');
+
+    /* ═══ 6 — o bipe que FECHOU num lote aqui antes da retirada chegar (o B fechou primeiro; a retirada do A, de uma copia velha,
+       chegou depois): e registro — a retirada nao o desfaz, e o despacho, o coletado e a conferencia dele seguem valendo ═══ */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9805, 'E5')], confirmado: true, idsBling: [9805] }, A);
+    const X5 = bipe('E5', '9805', '10:40', 6000, { loteId: 'lote_ml_780' });
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [X5], removedKeys: [] }, B)).j, { ok: true });
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X5)] }, A);
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(X5)] }, B)).j.retirados, [], 'fechado aqui antes: nao conta como retirado');
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9805, 'E5', { status: 'coletado', colT: '10:41', colTs: Date.now() })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9805)).coletado], [undefined, true], 'o coletado dele pega');
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9805'], lote: 'lote_ml_780', bipes: { 9805: id(X5) } }, B);
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'e o despacho vai');
+
+    /* ═══ 7 — o coletado recusado nao passa por cima do que o servidor tinha: o A marcou PROBLEMA e tirou o bipe; o "coletado" mais
+       novo da copia velha do B nao vira pendente nem coletado — fica o problema ═══ */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9806, 'E6')], confirmado: true, idsBling: [9806] }, A);
+    const X6 = bipe('E6', '9806', '10:50', 7000);
+    await s.pedir('POST', '/sync/scans', { scans: [X6], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9806, 'E6', { status: 'problema', colT: '10:51', colTs: Date.now() - 60000, obs: 'caixa amassada' })] }, A);
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X6)] }, A);
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9806, 'E6', { status: 'coletado', colT: '10:55', colTs: Date.now() })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9806)).status], [['9806'], 'problema'], 'o coletado da copia velha nao apaga o problema que o A marcou');
+
+    fim = true;
+    console.log('ok — o lote fechado sobre a copia velha: o servidor diz antes de fechar o que foi retirado, recusa o bipe com lote, o coletado e o despacho (fila e plano B) do pacote retirado — tambem depois de reiniciar —, e o bipe novo (a acao explicita) passa');
+  } finally { await s.parar(); }
+})().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

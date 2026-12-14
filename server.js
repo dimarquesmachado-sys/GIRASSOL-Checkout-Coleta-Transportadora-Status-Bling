@@ -893,7 +893,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   try {
     // 13/12 — o despacho pelo app obedece à MESMA regra da fila: lê o pedido antes (vetoDoDespachoPeloApp)
     if (ehDespacho) {
-      const veto = await vetoDoDespachoPeloApp(idDespacho, req.query.reconciliacao === '1', loteValido(req.query.lote));
+      const veto = await vetoDoDespachoPeloApp(idDespacho, req.query.reconciliacao === '1', loteValido(req.query.lote), req.query.bipe);
       if (veto) return res.status(veto.status).json(veto.corpo);
     }
     const writeMethod = ['POST','PUT','PATCH','DELETE'].includes(req.method);
@@ -1148,8 +1148,11 @@ function fecharDesistencias(id) {
 // despacharia sozinha quando o pedido voltasse pra Verificado. E o plano B do MESMO lote que já foi invalidado (o
 // aparelho ainda tentando, pela tabela de esperas) é recusado sem ler.
 // → null (pode despachar) | { status, corpo }
-async function vetoDoDespachoPeloApp(id, reconciliacao, lote) {
+async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
   id = String(id);
+  // 14/12 (revisão do Codex de 14/12): o bipe deste pacote foi retirado em outro aparelho — o lote fechou sobre uma cópia
+  // velha. Recusado sem ler o Bling (409: o app não insiste). Pra mandar, é bipar de novo (outro bipe).
+  if (despachoDeBipeRetirado(id, bipe)) return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
@@ -1357,6 +1360,16 @@ app.post('/despachar', requireAuth, (req, res) => {
   if (!Array.isArray(blingIds) || blingIds.length === 0) return res.status(400).json({ error: 'blingIds obrigatório' });
   let ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
   const lote = loteValido(req.body.lote);   // de que lote é este envio (o fechamento do lote manda o dele; a reconciliação, o do bipe de hoje)
+  // 14/12 (revisão do Codex de 14/12): o pedido cujo bipe foi RETIRADO em outro aparelho não vai pra fila — o lote foi
+  // fechado sobre uma cópia velha. Volta em `recusados`: o aparelho devolve o pacote pra pendente e avisa.
+  const bipes = req.body.bipes && typeof req.body.bipes === 'object' && !Array.isArray(req.body.bipes) ? req.body.bipes : {};
+  const recusados = ids.filter(id => despachoDeBipeRetirado(id, bipes[id])).map(id => ({ id, motivo: 'retirado' }));
+  if (recusados.length) {
+    console.warn('↩ /despachar: ' + recusados.length + ' pedido(s) com o bipe retirado em outro aparelho não foram enfileirados (o lote fechou sobre uma cópia velha)');
+    ids = ids.filter(id => !recusados.some(r => r.id === id));
+    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length, recusados });
+  }
+  const comRecusa = (o) => (recusados.length ? Object.assign(o, { recusados }) : o);
   // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
   // que foi INVALIDADO (o pedido saiu de Verificado e voltou): só uma coleta NOVA vale — o envio sem a marca (o
   // fechamento de um lote), ou a reconciliação de OUTRO lote, que não o invalidado (reconciliacaoBarrada).
@@ -1364,13 +1377,13 @@ app.post('/despachar', requireAuth, (req, res) => {
     const livres = ids.filter(id => !reconciliacaoBarrada(id, lote));
     if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
     ids = livres;
-    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length });
+    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
   } else if (lote) {
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
     const livres = ids.filter(id => !operacaoInvalidada(id, lote));
     if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
     ids = livres;
-    if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length });
+    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
   }
   // GRAVA ANTES de responder: se o processo cair agora, a fila continua no disco.
   const naFila = new Set(despachoFila.map(x => x.id));
@@ -1385,7 +1398,7 @@ app.post('/despachar', requireAuth, (req, res) => {
     despachoFila = antes; // desfaz, pra não ficar só na memória achando que persistiu
     return res.status(500).json({ ok: false, erro: 'não foi possível gravar a fila de despacho' });
   }
-  res.json({ ok: true, total: ids.length, naFila: despachoFila.length });
+  res.json(comRecusa({ ok: true, total: ids.length, naFila: despachoFila.length }));
   processarFilaDespacho();
 });
 
@@ -1638,7 +1651,10 @@ loadSaidos();
 // aqui pela IDENTIDADE do bipe: a chave (etiqueta + dia + hora:minuto) MAIS o `ts` (ms) do bipe.
 //   · a cópia velha desse mesmo bipe, de qualquer aparelho, não entra mais (nem depois de restart);
 //   · bipar o pacote de novo é OUTRO bipe (outro ts): entra normalmente, até no mesmo minuto;
-//   · o bipe que já tem lote (loteId) nunca é barrado nem apagado por aqui: lote fechado é registro.
+//   · o bipe que já tem lote (loteId) NO SERVIDOR nunca é barrado nem apagado por aqui: lote fechado é registro.
+//     14/12 (revisão do Codex de 14/12, P1): mas a cópia velha do bipe retirado que CHEGA com lote — o aparelho B, sem
+//     saber da retirada, fechou o lote com ela — não é registro do que aconteceu: é o lote fechado sobre uma versão velha.
+//     Ela é barrada como qualquer cópia velha (ver "O LOTE FECHADO COM A CÓPIA VELHA", abaixo).
 // As limpezas AUTOMÁTICAS (coleta parada 25 min, trocar ou fechar o card) NÃO entram aqui: continuam
 // valendo só no envio de quem limpou, como sempre. Um aparelho atrasado que expira a coleta não
 // pode apagar de vez o que outro aparelho está bipando agora.
@@ -1691,6 +1707,44 @@ function idsRetirados(todas) {
   return Object.keys(scansRetirados).filter(k => todas || quandoRetirou(scansRetirados[k]) >= lim);
 }
 loadScansRetirados();
+
+// ── O LOTE FECHADO COM A CÓPIA VELHA (14/12 — revisão do Codex de 14/12, P1 "Um aparelho fecha o lote depois de outro ter
+// retirado o pacote") ─────────────────────────────────────────────────────────────────────────────────────────────────────
+// O caso dele: o pedido 9801 no lote; o aparelho A tira o pacote (a retirada fica guardada aqui); o B, com a cópia velha
+// (o download do /sync/data falhou), fecha o lote. A tela do B contava a entrega, o bipe voltava COM lote (a cópia com loteId
+// passava pela regra "lote fechado é registro"), o pedido ia pra fila e o Bling recebia o PATCH pra Despachado — e o
+// Mover mostrava "expedido". Agora o servidor confere a IDENTIDADE do bipe antes de fechar e antes de enfileirar:
+//   · /lote/validar — o aparelho pergunta, antes de fechar, quais bipes do lote dele já foram retirados (e não fecha);
+//   · /sync/scans — a cópia com lote de um bipe retirado não entra (a menos que o servidor já tenha ESSE bipe fechado);
+//   · /despachar e o plano B (o PATCH pelo proxy) — o pedido cujo bipe foi retirado não vai pra fila nem pro Bling: volta
+//     em `recusados`, e o aparelho devolve o pacote pra pendente e avisa (pra mandar, é bipar de novo: outro bipe);
+//   · /sync/packages — o "coletado" do pacote que só tem bipe retirado (nenhum bipe vivo no dia dele) não pega.
+// A tela antiga (que não manda a identidade do bipe no despacho) é conferida pelo pacote: o dia dele tem retirada e nenhum
+// bipe vivo. → o bipe `id` foi retirado e o servidor não o tem fechado num lote?
+function bipeRetiradoSemLote(id) {
+  if (!idDeRetiradaValido(id) || !scansRetirados[id]) return false;
+  return !sharedScans.some(s => s && s.tipo !== 'lote' && s.loteId && scanIdOf(s) === id);
+}
+// a etiqueta e o dia de uma identidade de bipe 'S_<etiqueta>_<AAAA-MM-DD>_<HH:MM>|<ts>' (a etiqueta pode ter "_")
+function etiquetaDiaDoId(id) {
+  const k = String(id).slice(2, String(id).lastIndexOf('|')), p = k.split('_');
+  return p.length >= 3 ? { etiqueta: p.slice(0, -2).join('_'), date: p[p.length - 2] } : null;
+}
+// o pacote (etiqueta e dia) ficou só com bipe RETIRADO: há retirada de bipe dele no dia, e nenhum bipe vivo
+function pacoteSoComBipeRetirado(etiqueta, dia) {
+  if (!etiqueta || !dia) return false;
+  const et = String(etiqueta), d = String(dia);
+  const retirou = Object.keys(scansRetirados).some(rid => { const x = etiquetaDiaDoId(rid); return !!(x && x.etiqueta === et && x.date === d && bipeRetiradoSemLote(rid)); });
+  if (!retirou) return false;
+  return !sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === d && !bipeRetiradoSemLote(scanIdOf(s)));
+}
+// o pedido `id` (do Bling) pode ir pra Despachado? Não, se o bipe dele que o aparelho diz (`bipe`) foi retirado — ou, sem
+// a identidade (a tela antiga), se o pacote dele ficou só com bipe retirado
+function despachoDeBipeRetirado(id, bipe) {
+  if (typeof bipe === 'string' && idDeRetiradaValido(bipe)) return bipeRetiradoSemLote(bipe);
+  const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));
+  return !!(p && pacoteSoComBipeRetirado(p.etiqueta, p.date));
+}
 
 function loadSharedFromDisk() {
   sharedPackages = lerComBackup(PACKAGES_FILE, 'packages');
@@ -1985,9 +2039,18 @@ app.post('/sync/packages', requireAuth, (req, res) => {
     const voltouDeVerdade = (k) => !!confirmado && doBling.has(k);
 
     let novos = 0, atualizados = 0, bloqueados = 0;
+    const coletaRecusada = [];
     packages.forEach(p => {
       if (!p || p.blingId == null) return;
       const k = String(p.blingId);
+      // 14/12 (revisão do Codex de 14/12): o "coletado" do pacote que só tem bipe RETIRADO (o lote fechou sobre a cópia
+      // velha em outro aparelho) não pega — o resto do pacote entra como sempre; o estado fica o que o servidor tinha
+      if (p.status === 'coletado' && pacoteSoComBipeRetirado(p.etiqueta || (idx.get(k) || {}).etiqueta, p.date)) {
+        // (sem a coleta — status pendente, sem hora: o merge fica com o estado que o servidor já tinha; o pacote novo nasce pendente)
+        const sem = Object.assign({}, p, { status: 'pendente' });
+        delete sem.colT; delete sem.colTs; delete sem.obs;
+        p = sem; coletaRecusada.push(k);
+      }
       if (pacotesRemovidos[k] && (Date.now() - pacotesRemovidos[k]) > REMOVIDO_TTL) delete pacotesRemovidos[k];
       if (pacotesRemovidos[k]) {
         if (!voltouDeVerdade(k)) { bloqueados++; return; }   // celular atrasado: não ressuscita
@@ -2024,13 +2087,23 @@ app.post('/sync/packages', requireAuth, (req, res) => {
       console.log('🔄 sync/packages: +' + novos + ' novos, ' + atualizados + ' atualizados, ' +
                   removidosOk + ' removidos, ' + bloqueados + ' bloqueados (lápide) — total ' + sharedPackages.length);
     }
-    return res.json({ ok: true, total: sharedPackages.length, removidos: removidosOk });
+    if (coletaRecusada.length) console.warn('↩ sync/packages: ' + coletaRecusada.length + ' "coletado" de pacote com o bipe retirado em outro aparelho não pegou');
+    return res.json(Object.assign({ ok: true, total: sharedPackages.length, removidos: removidosOk }, coletaRecusada.length ? { coleta_recusada: coletaRecusada } : {}));
   }
   res.json({ ok: true });
 });
 
 // Chave única de um scan (mesmo formato usado no cliente)
 function scanKeyOf(s){ return s && s.tipo==='lote' ? 'L_'+s.id : 'S_'+(s?s.etiqueta:'')+'_'+(s?s.date:'')+'_'+(s?s.time:''); }
+
+// 14/12 (revisão do Codex de 14/12) — ANTES DE FECHAR O LOTE, o aparelho pergunta: dos bipes deste lote (as identidades),
+// quais já foram retirados em outro aparelho? → { ok, retirados: [identidade…] }. Com algum, o lote não fecha: o aparelho
+// tira o pacote da sessão e avisa (pra mandar, é bipar de novo). Sem rede, o lote fecha — e o servidor barra depois.
+app.post('/lote/validar', requireAuth, (req, res) => {
+  const ids = Array.isArray(req.body && req.body.bipes) ? req.body.bipes.slice(0, 500) : null;
+  if (!ids) return res.status(400).json({ ok: false, erro: 'bipes obrigatório' });
+  res.json({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) });
+});
 
 app.post('/sync/scans', requireAuth, (req, res) => {
   const { scans, removedKeys, retiradas } = req.body;
@@ -2052,7 +2125,7 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // aparelhos), o bipe FICA — nem a limpeza antiga (removedKeys) deste envio tira ele —, o resto do envio é juntado
     // como sempre e o aparelho recebe erro, pra mandar a retirada de novo.
     let barrados = 0;
-    const novas = new Set(), aTirar = [];
+    const novas = new Set(), aTirar = [], comLoteBarrados = [];
     if (Array.isArray(retiradas)) retiradas.slice(0, 500).forEach(id => {
       if (!idDeRetiradaValido(id)) return;
       const k = id.slice(0, id.lastIndexOf('|'));
@@ -2070,10 +2143,15 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     aTirar.forEach(x => { if (retiradaNaoGravou && novas.has(x.id)) seguros.add(x.k); else map.delete(x.k); });
     scans.forEach(s => {
       if(!s) return;
-      // a cópia velha de um bipe RETIRADO não volta (o que já tem lote nunca é barrado: é registro)
-      if (s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]) { barrados++; return; }
+      // a cópia velha de um bipe RETIRADO não volta (o que já tem lote AQUI nunca é barrado: é registro)
       const k = scanKeyOf(s);
       const cur = map.get(k);
+      if (s.tipo !== 'lote' && scansRetirados[scanIdOf(s)]) {
+        if (!s.loteId) { barrados++; return; }
+        // 14/12 (revisão do Codex de 14/12): a cópia COM lote de um bipe retirado é o lote fechado sobre a versão velha
+        // (o aparelho não soube da retirada) — não entra, a menos que o servidor já tenha ESSE bipe fechado num lote
+        if (!(cur && cur.loteId && scanIdOf(cur) === scanIdOf(s))) { barrados++; comLoteBarrados.push(scanIdOf(s)); return; }
+      }
       if(!cur) { map.set(k, s); return; }
       // Cliente atualiza: lote sempre (pode ganhar obs/fotos), scan se ganhou loteId
       if(s.tipo==='lote') { map.set(k, s); return; }
@@ -2111,7 +2189,8 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
-    if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)');
+    if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
+    if (comLoteBarrados.length) return res.json({ ok: true, recusados_no_lote: comLoteBarrados });
   }
   res.json({ ok: true });
 });
