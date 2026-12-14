@@ -171,6 +171,39 @@ const T = require('./_servidor.js');
     assert.ok(await esperar(async () => (await fila()).indexOf('9810') === -1), 'depois do restart: a entrada do bipe retirado sai da fila');
     assert.deepStrictEqual([patchesDe(9810), situacao(9810)], [0, 24], 'sem PATCH');
 
+    /* ═══ 9 — (Codex #42, 2ª revisão) A COLETA ADIADA É DO FECHAMENTO QUE A MANDOU: o "coletado" recusado (o pacote só tinha bipe
+       retirado) fica guardado uns minutos — o /sync/packages e o /sync/scans de um fechamento chegam em ordem qualquer. Só o bipe
+       novo FECHADO no lote desse fechamento (o lote nasce no mesmo toque do coletado: a hora dele e o colTs diferem de milissegundos)
+       o reaplica; o bipe novo ainda ABERTO (a bipagem em andamento) não — nem o fechado num lote de outra hora ═══ */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9811, 'E11'), pacote(9812, 'E12')], confirmado: true, idsBling: [9811, 9812] }, A);
+    const X11 = bipe('E11', '9811', '11:30', 9500), X12 = bipe('E12', '9812', '11:31', 9510);
+    await s.pedir('POST', '/sync/scans', { scans: [X11, X12], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X11), id(X12)] }, A);
+    const t11 = Date.now();
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9811, 'E11', { status: 'coletado', colT: '11:32', colTs: t11 })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9811)).coletado], [['9811'], false], 'o coletado da cópia velha: recusado (e guardado)');
+    const X11b = bipe('E11', '9811', '11:33', 9600);
+    await s.pedir('POST', '/sync/scans', { scans: [X11b], removedKeys: [] }, A);
+    assert.deepStrictEqual([(await info(9811)).bipado, (await info(9811)).coletado, (await info(9811)).status], [true, false, 'pendente'], 'bipado de novo, ainda SEM fechar: não vira coletado (o achado do Codex)');
+    await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, X11b, { loteId: 'lote_ml_' + (t11 - 3600000) })], removedKeys: [] }, A);
+    assert.deepStrictEqual([(await info(9811)).lote_fechado, (await info(9811)).coletado], [true, false], 'fechado num lote de OUTRA hora: também não (não é o fechamento daquele coletado)');
+    /* o coletado sem a hora (colTs vazio, de uma tela antiga) e o bipe novo aberto: também não (o bipe sem lote não "bate" com a hora 0) */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9813, 'E13')], confirmado: true, idsBling: [9813] }, A);
+    const X13 = bipe('E13', '9813', '11:35', 9550);
+    await s.pedir('POST', '/sync/scans', { scans: [X13], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X13)] }, A);
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9813, 'E13', { status: 'coletado', colT: '11:36', colTs: null })] }, B);
+    assert.deepStrictEqual(r.j.coleta_recusada, ['9813']);
+    await s.pedir('POST', '/sync/scans', { scans: [bipe('E13', '9813', '11:37', 9650)], removedKeys: [] }, A);
+    assert.deepStrictEqual([(await info(9813)).bipado, (await info(9813)).coletado], [true, false], 'sem a hora do coletado: o bipe aberto não reaplica');
+    /* o caso de verdade: o aparelho bipou de novo e fechou — o coletado chegou ANTES do bipe novo (recusado: ainda só o retirado)… */
+    const X12b = bipe('E12', '9812', '11:40', 9700), t12 = Date.now();
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9812, 'E12', { status: 'coletado', colT: '11:40', colTs: t12 })] }, B);
+    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9812)).coletado], [['9812'], false], 'o coletado chegou antes do bipe novo');
+    /* …e o bipe novo, fechado no lote daquele toque, chega depois: o coletado guardado é reaplicado */
+    await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, X12b, { loteId: 'lote_ml_' + (t12 + 4) })], removedKeys: [] }, B);
+    assert.deepStrictEqual([(await info(9812)).coletado, (await info(9812)).lote_fechado], [true, true], 'o bipe do mesmo fechamento chegou: o coletado vale');
+
     fim = true;
     console.log('ok — o lote fechado sobre a copia velha: o servidor diz antes de fechar o que foi retirado, recusa o bipe com lote, o coletado e o despacho (fila e plano B) do pacote retirado — tambem depois de reiniciar —, e o bipe novo (a acao explicita) passa');
   } finally { await s.parar(); }

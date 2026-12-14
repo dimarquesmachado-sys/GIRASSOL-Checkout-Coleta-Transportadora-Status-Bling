@@ -1784,8 +1784,16 @@ function entradaDeBipeRetirado(x) {
 // (Codex #42) O "coletado" que o /sync/packages descartou porque o pacote só tinha bipe retirado fica GUARDADO (em memória,
 // 10 min): o /sync/packages e o /sync/scans de um mesmo envio chegam em ordem qualquer — se o bipe NOVO chega depois, o
 // pacote ainda ficaria pendente. Quando o /sync/scans aceita um bipe não retirado do pacote, o "coletado" guardado é reaplicado.
+// (Codex #42, 2ª revisão — "uma bipagem em andamento passa a informar uma expedição que não aconteceu") Mas só pelo bipe FECHADO
+// no lote do MESMO fechamento que mandou aquele "coletado": o lote 'lote_<mkt>_<ms>' nasce no mesmo toque que põe o coletado no
+// pacote (finalizeColeta, public/09 — o `colTs` e o ms do lote diferem de milissegundos). O bipe novo ainda aberto (bipado de
+// novo, sem fechar) não reaplica — senão o pacote virava "coletado" sem fechamento nenhum —, nem o fechado num lote de outra hora.
 const coletaAdiada = new Map();
 const COLETA_ADIADA_TTL = 10 * 60 * 1000;
+function doFechamentoDaColeta(loteId, colTs) {
+  const l = String(loteId || ''), ms = Number(l.slice(l.lastIndexOf('_') + 1)), t = Number(colTs);
+  return ms > 0 && Math.abs(ms - t) <= 60000;   // (o bipe sem lote: '' vira 0 — não é; sem a hora do coletado: NaN — não é)
+}
 function reaplicarColetaAdiada() {
   if (!coletaAdiada.size) return;
   let mudou = false, ind = null;   /* (o índice das retiradas, uma vez — ver indiceDoRetirado) */
@@ -1796,7 +1804,7 @@ function reaplicarColetaAdiada() {
     const q = sharedPackages[i];
     const et = q.etiqueta || x.p.etiqueta, dia = q.date || x.p.date;
     if (!et || !dia || pacoteSoComBipeRetirado(et, dia, ind || (ind = indiceDoRetirado()))) return;
-    if (!sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === dia)) return;
+    if (!sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === dia && doFechamentoDaColeta(s.loteId, x.p.colTs))) return;
     sharedPackages[i] = mesclarPacote(q, x.p, false);
     coletaAdiada.delete(k); mudou = true;
   });
