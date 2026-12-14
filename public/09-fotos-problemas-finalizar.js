@@ -479,9 +479,9 @@ function aplicarRecusaDoLote(ids,bipes){
       lotesDele.forEach(function(l){
         for(var k=0;k<scans.length;k++){
           var L=scans[k];
-          if(L&&L.tipo==='lote'&&L.id===l&&(L.recusados||[]).indexOf(p.numero)===-1){
-            if(p.status!=='problema') L.qtd=Math.max(0,(Number(L.qtd)||0)-1);   // (Codex #42) pacote com problema não entrou no qtd do lote
-            L.recusados=(L.recusados||[]).concat([p.numero]); delete L._sv; mexeu=true;
+          if(L&&L.tipo==='lote'&&L.id===l&&(L.recusados||[]).map(String).indexOf(String(p.numero))===-1){
+            if(p.status!=='problema'){ L.qtd=Math.max(0,(Number(L.qtd)||0)-1); L.descontados=(L.descontados||[]).concat([String(p.numero)]); }   // (Codex #42) pacote com problema não entrou no qtd do lote; (7ª revisão) o descontado fica dito — é por ele que a recusa se soma nos outros aparelhos (juntarRecusasDoLote)
+            L.recusados=(L.recusados||[]).concat([String(p.numero)]); delete L._sv; mexeu=true;
           }
         }
       });
@@ -498,6 +498,20 @@ function aplicarRecusaDoLote(ids,bipes){
   if(typeof renderMktGrid==='function') renderMktGrid();
   if(typeof updateBadge==='function') updateBadge();
   return n;
+}
+// (Codex #42, 7ª revisão — "propague o total corrigido aos clientes que já possuem esse lote") o lote que ESTE aparelho já tem e o
+// servidor tem com mais recusas (outro aparelho recusou depois que este baixou): as recusas se somam aqui também — o loadFromServer
+// só juntava o lote que o aparelho não tinha, e a cópia velha daqui continuava com o total de antes. Cada pedido descontado lá e
+// não aqui é descontado do qtd daqui. → mexeu?
+function juntarRecusasDoLote(loc, srv){
+  if(!loc||!srv||loc.tipo!=='lote'||srv.tipo!=='lote') return false;
+  var lista=function(v){ return Array.isArray(v)?v.map(String):[]; };
+  var rl=lista(loc.recusados), dl=lista(loc.descontados);
+  var rF=lista(srv.recusados).filter(function(x){ return rl.indexOf(x)===-1; }), dF=lista(srv.descontados).filter(function(x){ return dl.indexOf(x)===-1; });
+  if(!rF.length&&!dF.length) return false;
+  loc.recusados=rl.concat(rF);
+  if(dF.length){ loc.descontados=dl.concat(dF); loc.qtd=Math.max(0,(Number(loc.qtd)||0)-dF.length); }
+  return true;
 }
 // (o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta também)
 function recusaPorBipes(ids){

@@ -23,7 +23,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const resp = (status, corpo) => ({ ok: status >= 200 && status < 300, status, json: async () => corpo, text: async () => JSON.stringify(corpo) });
 const vazar = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
-function aparelho() {
+function aparelho(extras) {   /* (extras: mais arquivos do app, depois destes — ex.: o 12, pro loadFromServer) */
   const guardado = {}, chamadas = [], relogio = [], avisos = [];
   let responder = () => resp(200, {});
   const el = () => ({ classList: { remove() {}, add() {} }, style: {}, value: '', innerHTML: '', disabled: false, scrollIntoView() {} });
@@ -45,7 +45,7 @@ function aparelho() {
   };
   mundo.window = mundo;
   vm.createContext(mundo);
-  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
+  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js'].concat(extras || [])) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
   /* (o que os outros arquivos do app declaram e estes usam) */
   vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=[]; function getPkgsAtivos(){ return packages.filter(function(p){ return p.date===todayStr(); }); }', mundo);
   return { mundo, chamadas, relogio, avisos, responde: (f) => { responder = f; },
@@ -300,6 +300,7 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   assert.strictEqual(a.mundo.recusaPorBipes(['S_E88_' + hoje + '_13:10|4100', 'S_E88_' + hoje + '_13:00|4000']), 1);
   assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).length'), a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return [s.id,s.qtd,s.recusados];})')],
     ['pendente', 0, [['lote_p', 0, ['E88']], ['lote_q', 0, ['E88']]]], 'os dois bipes recusados saem, os dois lotes perdem a entrega, o pedido volta');
+  assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return s.descontados;})'), [['E88'], ['E88']], '(7ª revisão) o descontado fica dito no lote — é por ele que a recusa se soma nos outros aparelhos');
   /* e com um bipe DEPOIS dos dois recusados (a coleta nova de verdade): ela fica, e o pedido continua coletado */
   a = aparelho();
   a.rodar('packages=' + JSON.stringify([Object.assign(P(87, 'E87'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E87', mkt: 'melhorenvio', date: hoje, time: '13:00', ts: 4000, loteId: 'lote_p' },
@@ -312,5 +313,20 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
     { etiqueta: 'E86', mkt: 'melhorenvio', date: hoje, time: '13:10', ts: 4100 }, { etiqueta: 'E86', mkt: 'melhorenvio', date: hoje, time: '13:20', ts: 4200, loteId: 'lote_r' }]) + ';');
   assert.strictEqual(a.mundo.aplicarRecusaDoLote(['86'], { 86: ['S_E86_' + hoje + '_13:20|4200', 'S_E86_' + hoje + '_13:00|4000'] }), 1);
   assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('scans.map(function(s){return s.ts;})')], ['pendente', [4100]], 'o do meio fica (é bipe vivo), mas não segura o coletado');
+  /* 7l — (Codex #42, 7ª revisão) A RECUSA FEITA EM OUTRO APARELHO CHEGA AQUI: este aparelho já tinha o lote (baixado antes da recusa); o
+     loadFromServer só juntava o lote que ele não tinha, e a cópia daqui ficava com o total de antes (e voltava pro servidor) */
+  a = aparelho();
+  const L7 = (x) => Object.assign({ tipo: 'lote', id: 'lote_s', mkt: 'melhorenvio', date: hoje, time: '14:00', qtd: 3 }, x || {});
+  a.rodar('var Laqui=' + JSON.stringify(L7()) + ';');
+  assert.deepStrictEqual([a.rodar('juntarRecusasDoLote(Laqui,' + JSON.stringify(L7({ qtd: 2, recusados: ['85'], descontados: ['85'] })) + ')'), a.rodar('[Laqui.qtd,Laqui.recusados,Laqui.descontados]')], [true, [2, ['85'], ['85']]], 'a recusa de lá: aqui também');
+  assert.deepStrictEqual([a.rodar('juntarRecusasDoLote(Laqui,' + JSON.stringify(L7({ qtd: 2, recusados: ['85'], descontados: ['85'] })) + ')'), a.rodar('Laqui.qtd')], [false, 2], 'a mesma de novo: não desconta duas vezes');
+  assert.deepStrictEqual([a.rodar('juntarRecusasDoLote(Laqui,' + JSON.stringify(L7({ recusados: ['84'] })) + ')'), a.rodar('[Laqui.qtd,Laqui.recusados]')], [true, [2, ['85', '84']]], 'a do pacote com problema (não descontada lá): só a recusa');
+  /* o loadFromServer de verdade (o 12): o lote daqui ganha a recusa de lá, e fica gravado */
+  a = aparelho(['12-sync-init.js']);
+  a.rodar('scans=' + JSON.stringify([L7({ _sv: 1 })]) + ';packages=[];');
+  a.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: [], scans: [L7({ qtd: 2, recusados: ['85'], descontados: ['85'] })] }) : resp(200, { ok: true })));
+  let baixou = null; a.mundo.loadFromServer((ok) => { baixou = ok; }); await vazar();
+  assert.deepStrictEqual([baixou, a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return [s.qtd,s.recusados];})'), JSON.parse(a.rodar('localStorage.getItem("expv5_scans")') || '[]').filter((x) => x.tipo === 'lote').map((x) => x.qtd)],
+    [true, [[2, ['85']]], [2]], 'o lote que este aparelho já tinha: o total corrigido chega aqui (e fica gravado)');
   console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com — e com o lote do bipe de hoje de cada pedido — (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min; (14/12) o lote nao fecha sobre o pacote tirado em outro aparelho, e o recusado pelo servidor volta pra pendente');
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

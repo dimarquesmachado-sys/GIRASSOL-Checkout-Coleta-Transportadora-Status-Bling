@@ -298,6 +298,35 @@ const T = require('./_servidor.js');
     r = await s.pedir('POST', '/despachar', { blingIds: ['9821'], lote: 'lote_ml_907' }, B);
     assert.ok(await esperar(() => situacao(9821) === 743515, 10000), 'sem retirada: a entrada antiga despacha');
 
+    /* ═══ 13 — (Codex #42, 7ª revisão) A CORREÇÃO DO LOTE SOBREVIVE À CÓPIA VELHA DE OUTRO APARELHO: o lote de 3 foi corrigido pela
+       recusa (qtd 2, recusados ['9822']); o aparelho que baixou o lote antes manda a cópia dele (qtd 3, sem recusados) — antes, ela
+       trocava o registro inteiro: qtd 3 de volta e a recusa apagada ═══ */
+    const lote13 = (extra) => Object.assign({ tipo: 'lote', id: 'lote_ml_950', mkt: 'ml', date: hoje, time: '15:00', qtd: 3, user: 'bia' }, extra || {});
+    const doServidor = async () => ((await s.pedir('GET', '/sync/data', undefined, A)).j.scans || []).find((x) => x && x.tipo === 'lote' && x.id === 'lote_ml_950');
+    await s.pedir('POST', '/sync/scans', { scans: [lote13()], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [lote13({ qtd: 2, recusados: ['9822'], descontados: ['9822'] })], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [lote13({ obs: 'caixa amassada' })], removedKeys: [] }, A);   /* (a cópia velha, com uma obs nova) */
+    let L13 = await doServidor();
+    assert.deepStrictEqual([L13.qtd, L13.recusados, L13.descontados, L13.obs], [2, ['9822'], ['9822'], 'caixa amassada'], 'a cópia velha não desfaz a recusa (e a obs nova dela vale)');
+    /* outro aparelho, também da cópia de 3, recusa OUTRO pedido: as duas se somam */
+    await s.pedir('POST', '/sync/scans', { scans: [lote13({ qtd: 2, recusados: ['9823'], descontados: ['9823'] })], removedKeys: [] }, A);
+    L13 = await doServidor();
+    assert.deepStrictEqual([L13.qtd, L13.recusados.slice().sort(), L13.descontados.slice().sort()], [1, ['9822', '9823'], ['9822', '9823']], 'duas recusas de aparelhos diferentes: as duas valem');
+    /* a recusa do pacote com problema (não entrou no qtd): não desconta */
+    await s.pedir('POST', '/sync/scans', { scans: [lote13({ qtd: 1, recusados: ['9822', '9823', '9824'], descontados: ['9822', '9823'] })], removedKeys: [] }, B);
+    await s.pedir('POST', '/sync/scans', { scans: [lote13()], removedKeys: [] }, A);
+    L13 = await doServidor();
+    assert.deepStrictEqual([L13.qtd, L13.recusados.slice().sort()], [1, ['9822', '9823', '9824']], 'o com problema é recusado sem descontar');
+    await s.pedir('POST', '/sync/scans', { scans: [lote13({ qtd: 1, recusados: ['9822', '9823'], descontados: ['9822', '9823'] })], removedKeys: [] }, A);   /* (a cópia que só não tem a do problema) */
+    L13 = await doServidor();
+    assert.deepStrictEqual([L13.qtd, L13.recusados.slice().sort()], [1, ['9822', '9823', '9824']], 'a cópia sem a recusa do problema não a apaga');
+    /* e depois de reiniciar (está no disco) */
+    await s.parar();
+    s = await T.subir(pasta, { bling });
+    A = await s.entrar('ana'); B = await s.entrar('bia');
+    await s.pedir('POST', '/sync/scans', { scans: [lote13()], removedKeys: [] }, A);
+    assert.strictEqual((await doServidor()).qtd, 1, 'reiniciado: a cópia velha continua sem desfazer');
+
     /* o que NÃO muda: o bipe retirado que nunca fechou aqui, mandado com lote, continua recusado */
     assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [comLote(X1)], removedKeys: [] }, B)).j, { ok: true, recusados_no_lote: [id(X1)] }, 'o da cópia velha continua recusado');
 

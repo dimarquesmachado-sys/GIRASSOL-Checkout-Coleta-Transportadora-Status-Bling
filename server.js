@@ -2216,6 +2216,21 @@ app.post('/sync/packages', requireAuth, (req, res) => {
 
 // Chave única de um scan (mesmo formato usado no cliente)
 function scanKeyOf(s){ return s && s.tipo==='lote' ? 'L_'+s.id : 'S_'+(s?s.etiqueta:'')+'_'+(s?s.date:'')+'_'+(s?s.time:''); }
+// (Codex #42, 7ª revisão — "preserve as correções do lote ao sincronizar outros aparelhos") O LOTE CORRIGIDO PELA RECUSA NÃO VOLTA
+// PELA CÓPIA VELHA. O registro do lote é trocado inteiro a cada envio (ele ganha obs/fotos) — e o aparelho que baixou o lote ANTES
+// da recusa mandava a cópia dele (qtd 3, sem `recusados`) por cima da corrigida (qtd 2, recusados ['9801']). Agora as recusas se
+// somam: `recusados` é a união, e cada pedido descontado do qtd (`descontados` — o pacote com problema é recusado sem descontar,
+// ele não entrou no qtd) que a cópia que chega não tem é descontado dela. O resto do registro é o da cópia que chega, como antes.
+function mesclarLote(cur, s) {
+  if (!cur || cur.tipo !== 'lote' || !s || s.tipo !== 'lote') return s;
+  const lista = v => (Array.isArray(v) ? v.map(String) : []);
+  const rs = lista(s.recusados), ds = lista(s.descontados);
+  const rFaltam = lista(cur.recusados).filter(x => rs.indexOf(x) === -1), dFaltam = lista(cur.descontados).filter(x => ds.indexOf(x) === -1);
+  if (!rFaltam.length && !dFaltam.length) return s;
+  const n = Object.assign({}, s, { recusados: rs.concat(rFaltam) });
+  if (dFaltam.length) { n.descontados = ds.concat(dFaltam); n.qtd = Math.max(0, (Number(s.qtd) || 0) - dFaltam.length); }
+  return n;
+}
 
 // 14/12 (revisão do Codex de 14/12) — ANTES DE FECHAR O LOTE, o aparelho pergunta: dos bipes deste lote (as identidades),
 // quais já foram retirados em outro aparelho? → { ok, retirados: [identidade…] }. Com algum, o lote não fecha: o aparelho
@@ -2276,7 +2291,7 @@ app.post('/sync/scans', requireAuth, (req, res) => {
       }
       if(!cur) { map.set(k, s); return; }
       // Cliente atualiza: lote sempre (pode ganhar obs/fotos), scan se ganhou loteId
-      if(s.tipo==='lote') { map.set(k, s); return; }
+      if(s.tipo==='lote') { map.set(k, mesclarLote(cur, s)); return; }
       if(s.loteId && !cur.loteId) { map.set(k, s); return; }
       // 13/12: a MESMA chave (o mesmo minuto) com `ts` MAIS NOVO é outro bipe do pacote — bipou de novo logo
       // depois de cancelar. Fica o mais novo (a mesma regra do dedup abaixo), se nenhum dos dois tem lote.

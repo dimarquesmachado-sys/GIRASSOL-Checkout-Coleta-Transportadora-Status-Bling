@@ -255,6 +255,13 @@ function loadFromServer(cb, completo){
 
     // Merge scans: adiciona scans do servidor que não existem localmente
     if(serverScans.length>0){
+      // (Codex #42, 7ª revisão) o lote que este aparelho já tem: as recusas que o servidor sabe e este não se somam aqui (09 › juntarRecusasDoLote)
+      try{
+        var lotesAqui={}, juntou=false;
+        scans.forEach(function(s){ if(s&&s.tipo==='lote') lotesAqui[s.id]=s; });
+        serverScans.forEach(function(L){ if(L&&L.tipo==='lote'&&lotesAqui[L.id]&&juntarRecusasDoLote(lotesAqui[L.id],L)) juntou=true; });
+        if(juntou) console.log('📥 recusas de lote vindas do servidor juntadas aqui');
+      }catch(eJ){ console.warn('⚠ recusas do lote:',eJ&&eJ.message); }
       var localIds={};
       scans.forEach(function(s){
         var key=(s.tipo==='lote'?s.id:s.etiqueta+'_'+s.date+'_'+s.time);
