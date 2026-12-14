@@ -276,9 +276,17 @@ function conferirLoteNoServidor(){
   if(!ids.length){ finalizeColeta(true); return; }
   _conferindoLote=true;
   var feito=false;
+  // (revisão do Codex de 14/12, 2ª) a confirmação do operador vale pra ESTA sessão: se durante a espera (até 6 s) ele cancelou
+  // uma bipagem ou voltou da confirmação, o fechamento não segue sozinho — ele confirma de novo.
+  var assinatura=colSession.join('|'), parcial=encerrandoParcial;
   function seguir(retirados){
     if(feito) return;
     feito=true; _conferindoLote=false;
+    if(colSession.join('|')!==assinatura||encerrandoParcial!==parcial||!activeMkt){
+      if(retirados&&retirados.length){ var f2=tirarBipesRetirados(retirados); acertarLoteDepoisDaRetirada(f2,true); }
+      toast('⚠ O lote mudou durante a conferência — confira e confirme o fechamento de novo','err'); beepError();
+      return;
+    }
     if(retirados&&retirados.length){
       var fora=tirarBipesRetirados(retirados), nums=[];
       acertarLoteDepoisDaRetirada(fora,true);
@@ -441,22 +449,37 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes){
 // em outro aparelho (este fechou sobre a cópia velha). O pacote volta pra pendente aqui (pra mandar, é bipar de novo: outro
 // bipe), o bipe velho sai deste aparelho e o aviso diz quais. → quantos voltaram
 function aplicarRecusaDoLote(ids,bipes){
-  var n=0, nums=[];
+  var n=0, nums=[], mexeu=false;
   (ids||[]).forEach(function(id){
     if(id==null) return;
     for(var i=0;i<packages.length;i++){
       var p=packages[i];
       if(String(p.blingId)!==String(id)||p.status!=='coletado') continue;
-      p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs='tirado do lote em outro aparelho — não foi despachado';
-      n++; nums.push(p.numero);
       var bid=bipes&&bipes[String(id)];
+      // (revisão do Codex de 14/12, 2ª) com a identidade do bipe recusado: só mexe no pacote se ESSE bipe ainda está aqui.
+      // Uma recusa antiga que chega depois de o pacote ser bipado de novo e coletado em outro lote não reverte a coleta nova.
+      var tinha=false;
       for(var j=scans.length-1;j>=0;j--){
         var s=scans[j];
-        if(s&&s.tipo!=='lote'&&s.etiqueta===p.etiqueta&&s.date===p.date&&(bid?scanIdOf(s)===bid:!!s.loteId)) scans.splice(j,1);
+        if(!s||s.tipo==='lote'||s.etiqueta!==p.etiqueta||s.date!==p.date) continue;
+        if(bid?scanIdOf(s)===bid:!!s.loteId){
+          tinha=true; mexeu=true; scans.splice(j,1);
+          // o lote fechado não conta mais este pacote como entregue (o registro do lote fica, com a correção anotada)
+          if(s.loteId){ for(var k=0;k<scans.length;k++){ var L=scans[k]; if(L&&L.tipo==='lote'&&L.id===s.loteId){ L.qtd=Math.max(0,(Number(L.qtd)||0)-1); if(!L.recusados) L.recusados=[]; L.recusados.push(p.numero||p.etiqueta); break; } } }
+        }
       }
+      if(bid){
+        if(!tinha) break;   // o bipe recusado não está mais aqui: o pacote é de outra coleta
+        var resta=false;
+        for(var m=0;m<scans.length;m++){ var sm=scans[m]; if(sm&&sm.tipo!=='lote'&&sm.etiqueta===p.etiqueta&&sm.date===p.date){ resta=true; break; } }
+        if(resta) break;   // há bipe novo do pacote: a coleta atual fica
+      }
+      p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs='tirado do lote em outro aparelho — não foi despachado';
+      n++; nums.push(p.numero);
       break;
     }
   });
+  if(mexeu&&!n) svScans();
   if(!n) return 0;
   sv('expv5_pkgs',packages); svScans();
   toast('⚠ '+n+' pedido(s) NÃO despachado(s) — tirado(s) do lote em outro aparelho: '+nums.join(', ')+'. Confira; pra mandar, bipe de novo','err');

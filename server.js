@@ -1152,7 +1152,22 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
   id = String(id);
   // 14/12 (revisão do Codex de 14/12): o bipe deste pacote foi retirado em outro aparelho — o lote fechou sobre uma cópia
   // velha. Recusado sem ler o Bling (409: o app não insiste). Pra mandar, é bipar de novo (outro bipe).
-  if (despachoDeBipeRetirado(id, bipe)) return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
+  if (despachoDeBipeRetirado(id, bipe)) {
+    // (revisão do Codex de 14/12, 2ª) a recusa também TIRA DA FILA a operação deste lote — o /despachar pode ter gravado a
+    // entrada e só a resposta se perdido (é assim que o plano B começa): a fila retomada despacharia o pacote que o app já
+    // devolveu pra pendente. Só sai a operação DESTE lote; a de uma coleta nova (outro lote) fica. Gravado antes do 409.
+    const daFilaR = despachoFila.find(x => String(x.id) === id);
+    const lotesQ = daFilaR && Array.isArray(daFilaR.lotes) ? daFilaR.lotes : [];
+    if (daFilaR && (!lote || !lotesQ.length || lotesQ.indexOf(lote) !== -1)) {
+      const filaAntesR = despachoFila, restam = lote ? lotesQ.filter(l => l !== lote) : [];
+      despachoFila = restam.length ? despachoFila.map(x => (String(x.id) === id ? Object.assign({}, x, { lotes: restam }) : x)) : despachoFila.filter(x => String(x.id) !== id);
+      if (!saveDespachoFila()) {
+        despachoFila = filaAntesR;
+        return { status: 503, corpo: { error: 'não consegui gravar a recusa do despacho — tente de novo', pendente: true } };
+      }
+    }
+    return { status: 409, corpo: { error: 'o pacote foi retirado do lote em outro aparelho — só um bipe novo despacha', recusado: true, retirado: true } };
+  }
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
