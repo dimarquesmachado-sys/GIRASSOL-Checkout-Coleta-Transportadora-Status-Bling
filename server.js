@@ -1383,7 +1383,8 @@ app.post('/despachar', requireAuth, (req, res) => {
   // 14/12 (revisão do Codex de 14/12): o pedido cujo bipe foi RETIRADO em outro aparelho não vai pra fila — o lote foi
   // fechado sobre uma cópia velha. Volta em `recusados`: o aparelho devolve o pacote pra pendente e avisa.
   const bipes = req.body.bipes && typeof req.body.bipes === 'object' && !Array.isArray(req.body.bipes) ? req.body.bipes : {};
-  const recusados = ids.filter(id => despachoDeBipeRetirado(id, bipes[id])).map(id => ({ id, motivo: 'retirado' }));
+  let indiceD = null;
+  const recusados = ids.filter(id => despachoDeBipeRetirado(id, bipes[id], indiceD || (indiceD = indiceDoRetirado()))).map(id => ({ id, motivo: 'retirado' }));
   if (recusados.length) {
     console.warn('↩ /despachar: ' + recusados.length + ' pedido(s) com o bipe retirado em outro aparelho não foram enfileirados (o lote fechou sobre uma cópia velha)');
     ids = ids.filter(id => !recusados.some(r => r.id === id));
@@ -1761,14 +1762,18 @@ function etiquetaDiaDoId(id) {
   const k = String(id).slice(2, String(id).lastIndexOf('|')), p = k.split('_');
   return p.length >= 3 ? { etiqueta: p.slice(0, -2).join('_'), date: p[p.length - 2] } : null;
 }
-// o pacote (etiqueta e dia) ficou só com bipe RETIRADO: há retirada de bipe dele no dia, e nenhum bipe vivo
-function pacoteSoComBipeRetirado(etiqueta, dia) {
-  if (!etiqueta || !dia) return false;
-  const et = String(etiqueta), d = String(dia);
-  const retirou = Object.keys(scansRetirados).some(rid => { const x = etiquetaDiaDoId(rid); return !!(x && x.etiqueta === et && x.date === d && bipeRetiradoSemLote(rid)); });
-  if (!retirou) return false;
-  return !sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === d && !bipeRetiradoSemLote(scanIdOf(s)));
+// o pacote (etiqueta e dia) ficou só com bipe RETIRADO: há retirada de bipe dele no dia (que o servidor não tem fechada num
+// lote), e nenhum bipe dele aqui. (Os bipes daqui são todos vivos: o retirado sem lote sai na hora da retirada e ao subir.)
+// MEDIDO (14/12): perguntar pacote a pacote varrendo as retiradas e os bipes custava 1,3 s por /sync/packages com 1.500
+// coletados, 3.000 retiradas e 20.000 bipes (antes: 8 ms) — e cada aparelho sincroniza a cada 30 s. Por isso o ÍNDICE: as
+// retiradas e os bipes por "etiqueta|dia", montado uma vez por pedido HTTP (indiceDoRetirado), e cada pacote é uma consulta.
+function indiceDoRetirado() {
+  const comLote = new Set(), comBipe = new Set(), retirado = new Set();
+  sharedScans.forEach(s => { if (s && s.tipo !== 'lote') { comBipe.add(s.etiqueta + '|' + s.date); if (s.loteId) comLote.add(scanIdOf(s)); } });
+  Object.keys(scansRetirados).forEach(rid => { if (comLote.has(rid)) return; const x = etiquetaDiaDoId(rid); if (x) retirado.add(x.etiqueta + '|' + x.date); });
+  return (etiqueta, dia) => { if (!etiqueta || !dia) return false; const k = String(etiqueta) + '|' + String(dia); return retirado.has(k) && !comBipe.has(k); };
 }
+function pacoteSoComBipeRetirado(etiqueta, dia, indice) { return (indice || indiceDoRetirado())(etiqueta, dia); }
 // o pedido `id` (do Bling) pode ir pra Despachado? Não, se o bipe dele que o aparelho diz (`bipe`) foi retirado — ou, sem
 // a identidade (a tela antiga), se o pacote dele ficou só com bipe retirado
 // (Codex #42) a entrada da fila cujos bipes — os que o aparelho disse ao enfileirar — foram TODOS retirados: o lote fechou sobre
@@ -1776,10 +1781,10 @@ function pacoteSoComBipeRetirado(etiqueta, dia) {
 function entradaDeBipeRetirado(x) {
   return !!(x && Array.isArray(x.bipes) && x.bipes.length && x.bipes.every(b => bipeRetiradoSemLote(b)));
 }
-function despachoDeBipeRetirado(id, bipe) {
+function despachoDeBipeRetirado(id, bipe, indice) {
   if (typeof bipe === 'string' && idDeRetiradaValido(bipe)) return bipeRetiradoSemLote(bipe);
   const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));
-  return !!(p && pacoteSoComBipeRetirado(p.etiqueta, p.date));
+  return !!(p && pacoteSoComBipeRetirado(p.etiqueta, p.date, indice));
 }
 
 function loadSharedFromDisk() {
@@ -2076,12 +2081,13 @@ app.post('/sync/packages', requireAuth, (req, res) => {
 
     let novos = 0, atualizados = 0, bloqueados = 0;
     const coletaRecusada = [];
+    let indiceR = null;   /* (o índice das retiradas: montado só se vier algum "coletado", e uma vez — ver indiceDoRetirado) */
     packages.forEach(p => {
       if (!p || p.blingId == null) return;
       const k = String(p.blingId);
       // 14/12 (revisão do Codex de 14/12): o "coletado" do pacote que só tem bipe RETIRADO (o lote fechou sobre a cópia
       // velha em outro aparelho) não pega — o resto do pacote entra como sempre; o estado fica o que o servidor tinha
-      if (p.status === 'coletado' && pacoteSoComBipeRetirado(p.etiqueta || (idx.get(k) || {}).etiqueta, p.date)) {
+      if (p.status === 'coletado' && pacoteSoComBipeRetirado(p.etiqueta || (idx.get(k) || {}).etiqueta, p.date, indiceR || (indiceR = indiceDoRetirado()))) {
         // (sem a coleta — status pendente, sem hora: o merge fica com o estado que o servidor já tinha; o pacote novo nasce pendente)
         const sem = Object.assign({}, p, { status: 'pendente' });
         delete sem.colT; delete sem.colTs; delete sem.obs;
