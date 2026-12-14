@@ -276,6 +276,28 @@ const T = require('./_servidor.js');
     s = await T.subir(pasta, { bling });
     A = await s.entrar('ana'); B = await s.entrar('bia');
     assert.deepStrictEqual([(await s.pedir('POST', '/sync/scans', { scans: [X19], removedKeys: [] }, B)).j, (await s.pedir('POST', '/lote/validar', { bipes: [id(X19)] }, B)).j.retirados], [{ ok: true }, []], 'e reiniciado de novo: registro');
+    /* (Codex #42, 6ª revisão) o backup leva os fechados que o dedup tirou — sem eles, o volume recuperado recusava o primeiro no lote */
+    const bk = (await s.pedir('GET', '/admin/backup?k=' + T.ADMIN_KEY)).j;
+    assert.ok(bk && bk.fechadosFora && bk.fechadosFora[id(X19)] && bk.fechadosFora[id(X17)], 'o /admin/backup leva os bipes fechados que saíram da lista');
+
+    /* ═══ 12 — (Codex #42, 6ª revisão) A ENTRADA ANTIGA DA FILA (sem a identidade dos bipes: a tela antiga, ou gravada antes deste deploy):
+       a retirada confirmada depois de enfileirar segura o PATCH — conferida pelo pacote, como o /despachar e o plano B ═══ */
+    const bj12 = JSON.parse(fs.readFileSync(path.join(bling, 'bling.json'), 'utf8'));
+    Object.assign(bj12.pedidos, { 9820: 24, 9821: 24 }); bj12.demora = { 9820: 1500, 9821: 300 };
+    fs.writeFileSync(path.join(bling, 'bling.json'), JSON.stringify(bj12));
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9820, 'E20'), pacote(9821, 'E21')], confirmado: true, idsBling: [9820, 9821] }, A);
+    const X20 = bipe('E20', '9820', '14:00', 10600), X21 = bipe('E21', '9821', '14:01', 10610);
+    await s.pedir('POST', '/sync/scans', { scans: [X20, X21], removedKeys: [] }, B);
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9820'], lote: 'lote_ml_906' }, B);   /* (sem `bipes`: a tela antiga) */
+    assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'enfileirado sem a identidade');
+    assert.ok(await esperar(() => chamadasBling().some((c) => c.m === 'GET' && c.c === '/pedidos/vendas/9820'), 10000), 'a fila está lendo o 9820');
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X20)] }, A);
+    assert.ok(await esperar(async () => (await fila()).indexOf('9820') === -1, 10000), 'a fila largou o 9820');
+    assert.deepStrictEqual([patchesDe(9820), situacao(9820)], [0, 24], 'a entrada sem a identidade: a retirada segurou o PATCH (o achado do Codex)');
+    /* o que NÃO muda: a entrada antiga com o bipe vivo despacha */
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9821'], lote: 'lote_ml_907' }, B);
+    assert.ok(await esperar(() => situacao(9821) === 743515, 10000), 'sem retirada: a entrada antiga despacha');
+
     /* o que NÃO muda: o bipe retirado que nunca fechou aqui, mandado com lote, continua recusado */
     assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [comLote(X1)], removedKeys: [] }, B)).j, { ok: true, recusados_no_lote: [id(X1)] }, 'o da cópia velha continua recusado');
 

@@ -1164,7 +1164,7 @@ function fecharDesistencias(id) {
 function recusaPelaRetirada(id) {
   id = String(id);
   const ent = despachoFila.find(x => String(x.id) === id);
-  if (ent && (Array.isArray(ent.bipes) ? entradaDeBipeRetirado(ent) : despachoDeBipeRetirado(id, undefined))) {
+  if (ent && entradaDeBipeRetirado(ent)) {
     const filaAntes = despachoFila;
     despachoFila = despachoFila.filter(x => String(x.id) !== id);
     if (!saveDespachoFila()) { despachoFila = filaAntes; return { status: 503, corpo: { error: 'não consegui gravar a saída da fila — tente de novo', pendente: true } }; }
@@ -1822,9 +1822,13 @@ function pacoteSoComBipeRetirado(etiqueta, dia, indice) { return (indice || indi
 // o pedido `id` (do Bling) pode ir pra Despachado? Não, se o bipe dele que o aparelho diz (`bipe`) foi retirado — ou, sem
 // a identidade (a tela antiga), se o pacote dele ficou só com bipe retirado
 // (Codex #42) a entrada da fila cujos bipes — os que o aparelho disse ao enfileirar — foram TODOS retirados: o lote fechou sobre
-// a cópia velha. A entrada sem a identidade de algum bipe (a tela antiga) não é julgada por aqui (não se sabe de que bipe é).
+// a cópia velha. (Codex #42, 6ª revisão — "confira também as retiradas nas entradas antigas da fila") a entrada SEM a identidade
+// dos bipes (a da tela antiga, ou gravada antes deste deploy) é conferida pelo pacote, como o /despachar e o plano B: o dia dele
+// só tem bipe retirado — antes ela passava sempre, e a retirada confirmada depois de enfileirar não segurava o PATCH.
 function entradaDeBipeRetirado(x) {
-  return !!(x && Array.isArray(x.bipes) && x.bipes.length && x.bipes.every(b => bipeRetiradoSemLote(b)));
+  if (!x) return false;
+  if (Array.isArray(x.bipes) && x.bipes.length) return x.bipes.every(b => bipeRetiradoSemLote(b));
+  return despachoDeBipeRetirado(x.id, undefined);
 }
 // (Codex #42) O "coletado" que o /sync/packages descartou porque o pacote só tinha bipe retirado fica GUARDADO (em memória,
 // 10 min): o /sync/packages e o /sync/scans de um mesmo envio chegam em ordem qualquer — se o bipe NOVO chega depois, o
@@ -2565,7 +2569,10 @@ app.get('/admin/backup', (req, res) => {
     // traria de volta os pedidos que foram removidos de propósito.
     pacotesRemovidos: pacotesRemovidos,
     // 13/12: e as retiradas de bipe, pelo mesmo motivo.
-    scansRetirados: scansRetirados
+    scansRetirados: scansRetirados,
+    // (Codex #42, 6ª revisão) e os bipes FECHADOS que o dedup tirou da lista: sem eles, o volume recuperado do backup recusava
+    // no lote o bipe fechado aqui (o aparelho apagava o registro e descontava uma entrega válida) — ver fechadosFora.
+    fechadosFora: fechadosFora
   });
 });
 
