@@ -455,20 +455,26 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes){
 // bipe (bipado de novo e coletado em outro lote — a recusa velha chegando depois), só o bipe recusado sai; a coleta nova fica.
 // Sem a identidade não se sabe de que bipe é a recusa: nada muda aqui (o servidor já não despachou). E o lote do bipe recusado
 // fica com o total certo — o registro dele continua, com o pedido que foi recusado (`recusados`).
+// (Codex #42, 6ª revisão) `bipes[pedido]`: a identidade recusada — ou TODAS elas (uma lista): o /sync/scans pode recusar dois bipes
+// fechados do mesmo pedido no dia (fechamentos acumulados sem rede, sincronizados juntos). Cada pedido é visto UMA vez, com todas as
+// identidades dele (o pedido repetido na lista não muda nada na 2ª vez): todas saem, e a coleta posterior é a que vem depois da MAIS NOVA recusada (antes, só a última identidade da
+// resposta valia — a outra ficava, contando a entrega, e por ser mais nova segurava o "coletado")
 function aplicarRecusaDoLote(ids,bipes){
   var n=0, nums=[], mexeu=false;
   (ids||[]).forEach(function(id){
-    var bid=id!=null&&bipes&&bipes[String(id)];
-    if(!bid) return;
+    if(id==null) return;
+    var b=bipes&&bipes[String(id)], rec=(Array.isArray(b)?b:[b]).filter(function(x){ return typeof x==='string'&&x; });
+    if(!rec.length) return;
     for(var i=0;i<packages.length;i++){
       var p=packages[i];
       if(String(p.blingId)!==String(id)) continue;
-      var outro=false, lotesDele=[], tsRec=Number(String(bid).slice(String(bid).lastIndexOf('|')+1))||0;
+      var outro=false, lotesDele=[], tsRec=0;
+      rec.forEach(function(r){ var t=Number(String(r).slice(String(r).lastIndexOf('|')+1))||0; if(t>tsRec) tsRec=t; });
       for(var j=scans.length-1;j>=0;j--){
         var s=scans[j];
         if(!s||s.tipo==='lote'||s.etiqueta!==p.etiqueta||s.date!==p.date) continue;
-        if(scanIdOf(s)===bid){ if(s.loteId) lotesDele.push(s.loteId); scans.splice(j,1); mexeu=true; }
-        else if((Number(s.ts)||0)>tsRec) outro=true;   // (Codex #42) só bipe POSTERIOR ao recusado é coleta nova; o histórico anterior não segura o estado
+        if(rec.indexOf(scanIdOf(s))!==-1){ if(s.loteId) lotesDele.push(s.loteId); scans.splice(j,1); mexeu=true; }
+        else if((Number(s.ts)||0)>tsRec) outro=true;   // (Codex #42) só bipe POSTERIOR ao recusado (ao MAIS NOVO deles) é coleta nova; o histórico anterior não segura o estado
       }
       lotesDele.forEach(function(l){
         for(var k=0;k<scans.length;k++){
@@ -500,7 +506,7 @@ function recusaPorBipes(ids){
     for(var j=0;j<scans.length;j++){
       var s=scans[j];
       if(!s||s.tipo==='lote'||scanIdOf(s)!==id) continue;
-      for(var i=0;i<packages.length;i++){ if(packages[i].etiqueta===s.etiqueta&&packages[i].date===s.date){ porPedido[String(packages[i].blingId)]=id; lista.push(packages[i].blingId); break; } }
+      for(var i=0;i<packages.length;i++){ if(packages[i].etiqueta===s.etiqueta&&packages[i].date===s.date){ var k=String(packages[i].blingId); if(!porPedido[k]){ porPedido[k]=[]; lista.push(packages[i].blingId); } if(porPedido[k].indexOf(id)===-1) porPedido[k].push(id); break; } }   // (Codex #42: todas as identidades de cada pedido)
       break;
     }
   });

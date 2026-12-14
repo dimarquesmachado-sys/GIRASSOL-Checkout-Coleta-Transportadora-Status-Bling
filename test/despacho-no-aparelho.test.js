@@ -290,5 +290,27 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   a.rodar('packages=' + JSON.stringify([Object.assign(P(96, 'E96'), { status: 'coletado' }), Object.assign(P(97, 'E97'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E96', mkt: 'melhorenvio', date: hoje, time: '12:10', ts: 3100, loteId: 'lote_y' }, { etiqueta: 'E97', mkt: 'melhorenvio', date: hoje, time: '12:11', ts: 3200, loteId: 'lote_y' }]) + ';');
   assert.strictEqual(a.mundo.recusaPorBipes(['S_E96_' + hoje + '_12:10|3100', 'S_nada_' + hoje + '_12:00|1']), 1);
   assert.deepStrictEqual([a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), a.rodar('scans.map(function(s){return s.etiqueta;})')], [['E96:pendente', 'E97:coletado'], ['E97']]);
+  /* 7k — (Codex #42, 6ª revisão) o /sync/scans recusa DOIS bipes fechados do mesmo pedido no dia (fechamentos acumulados sem rede,
+     sincronizados juntos) — na ordem do mais novo pro mais velho: os dois saem, os dois lotes perdem a entrega e o pedido volta pra
+     pendente (antes, só a última identidade valia: o bipe novo recusado ficava, o lote dele contava e o pedido seguia "coletado") */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(88, 'E88'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E88', mkt: 'melhorenvio', date: hoje, time: '13:00', ts: 4000, loteId: 'lote_p' },
+    { etiqueta: 'E88', mkt: 'melhorenvio', date: hoje, time: '13:10', ts: 4100, loteId: 'lote_q' }, { tipo: 'lote', id: 'lote_p', mkt: 'melhorenvio', date: hoje, time: '13:01', qtd: 1 },
+    { tipo: 'lote', id: 'lote_q', mkt: 'melhorenvio', date: hoje, time: '13:11', qtd: 1 }]) + ';');
+  assert.strictEqual(a.mundo.recusaPorBipes(['S_E88_' + hoje + '_13:10|4100', 'S_E88_' + hoje + '_13:00|4000']), 1);
+  assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).length'), a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return [s.id,s.qtd,s.recusados];})')],
+    ['pendente', 0, [['lote_p', 0, ['E88']], ['lote_q', 0, ['E88']]]], 'os dois bipes recusados saem, os dois lotes perdem a entrega, o pedido volta');
+  /* e com um bipe DEPOIS dos dois recusados (a coleta nova de verdade): ela fica, e o pedido continua coletado */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(87, 'E87'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E87', mkt: 'melhorenvio', date: hoje, time: '13:00', ts: 4000, loteId: 'lote_p' },
+    { etiqueta: 'E87', mkt: 'melhorenvio', date: hoje, time: '13:10', ts: 4100, loteId: 'lote_q' }, { etiqueta: 'E87', mkt: 'melhorenvio', date: hoje, time: '13:20', ts: 4200, loteId: 'lote_r' }]) + ';');
+  assert.strictEqual(a.mundo.aplicarRecusaDoLote(['87', '87'], { 87: ['S_E87_' + hoje + '_13:10|4100', 'S_E87_' + hoje + '_13:00|4000'] }), 0);
+  assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('scans.map(function(s){return s.ts;})')], ['coletado', [4200]], 'a coleta depois das recusadas fica (e o pedido repetido na lista não muda nada na 2ª vez)');
+  /* um bipe ENTRE os dois recusados não é coleta nova (a mais nova recusada é que vale): o pedido volta pra pendente */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([Object.assign(P(86, 'E86'), { status: 'coletado' })]) + ';scans=' + JSON.stringify([{ etiqueta: 'E86', mkt: 'melhorenvio', date: hoje, time: '13:00', ts: 4000, loteId: 'lote_p' },
+    { etiqueta: 'E86', mkt: 'melhorenvio', date: hoje, time: '13:10', ts: 4100 }, { etiqueta: 'E86', mkt: 'melhorenvio', date: hoje, time: '13:20', ts: 4200, loteId: 'lote_r' }]) + ';');
+  assert.strictEqual(a.mundo.aplicarRecusaDoLote(['86'], { 86: ['S_E86_' + hoje + '_13:20|4200', 'S_E86_' + hoje + '_13:00|4000'] }), 1);
+  assert.deepStrictEqual([a.rodar('packages[0].status'), a.rodar('scans.map(function(s){return s.ts;})')], ['pendente', [4100]], 'o do meio fica (é bipe vivo), mas não segura o coletado');
   console.log('ok — o despacho no aparelho: o lote (o fechamento de verdade, so com o que foi entregue) manda sem a marca e a reconciliacao com — e com o lote do bipe de hoje de cada pedido — (tambem no plano B), o cancelado da lista do aparelho nao vai, o 409 do servidor nao e insistido, o 503 segue a tabela de esperas e a pausa nao gasta tentativa, e a reconciliacao so leva o coletado de hoje, uma vez a cada 8 min; (14/12) o lote nao fecha sobre o pacote tirado em outro aparelho, e o recusado pelo servidor volta pra pendente');
 })().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });
