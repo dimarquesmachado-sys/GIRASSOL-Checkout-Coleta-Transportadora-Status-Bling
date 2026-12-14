@@ -256,6 +256,26 @@ const T = require('./_servidor.js');
     A = await s.entrar('ana'); B = await s.entrar('bia');
     assert.deepStrictEqual([(await s.pedir('POST', '/sync/scans', { scans: [X17, X18], removedKeys: [] }, B)).j, (await s.pedir('POST', '/lote/validar', { bipes: [id(X17), id(X18)] }, B)).j.retirados],
       [{ ok: true }, []], 'depois do restart: os dois continuam registro');
+    /* (Codex #42, 5ª revisão) A PROTEÇÃO QUE NÃO GRAVOU: o fechado NÃO sai da lista (fica nos bipes, no disco) — antes, ele saía e a
+       proteção ficava só na memória: depois de reiniciar, o primeiro era recusado no lote. Voltando a gravar, a próxima sincronização tira */
+    await s.pedir('POST', '/sync/packages', { packages: [pacote(9819, 'E19')], confirmado: true, idsBling: [9819] }, A);
+    const X19 = bipe('E19', '9819', '13:40', 10400, { loteId: 'lote_ml_904' }), Y19 = bipe('E19', '9819', '13:50', 10500, { loteId: 'lote_ml_905' });
+    await s.pedir('POST', '/sync/scans', { scans: [X19], removedKeys: [] }, B);
+    const tmpFF = path.join(pasta, 'scans-fechados-fora.json.tmp');
+    fs.mkdirSync(tmpFF);   /* (a gravação da proteção falha) */
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [Y19], removedKeys: [] }, B)).j, { ok: true }, 'fechado de novo, com a proteção sem gravar');
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X19)] }, A);
+    await s.parar();
+    s = await T.subir(pasta, { bling });
+    A = await s.entrar('ana'); B = await s.entrar('bia');
+    assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [X19, Y19], removedKeys: [] }, B)).j, { ok: true }, 'reiniciado: o primeiro continua registro (ficou na lista, no disco)');
+    fs.rmdirSync(tmpFF);
+    await s.pedir('POST', '/sync/scans', { scans: [X19, Y19], removedKeys: [] }, B);   /* (voltou a gravar: a proteção vai pro disco e ele sai da lista) */
+    assert.ok(JSON.parse(fs.readFileSync(path.join(pasta, 'scans-fechados-fora.json'), 'utf8'))[id(X19)], 'a proteção gravada');
+    await s.parar();
+    s = await T.subir(pasta, { bling });
+    A = await s.entrar('ana'); B = await s.entrar('bia');
+    assert.deepStrictEqual([(await s.pedir('POST', '/sync/scans', { scans: [X19], removedKeys: [] }, B)).j, (await s.pedir('POST', '/lote/validar', { bipes: [id(X19)] }, B)).j.retirados], [{ ok: true }, []], 'e reiniciado de novo: registro');
     /* o que NÃO muda: o bipe retirado que nunca fechou aqui, mandado com lote, continua recusado */
     assert.deepStrictEqual((await s.pedir('POST', '/sync/scans', { scans: [comLote(X1)], removedKeys: [] }, B)).j, { ok: true, recusados_no_lote: [id(X1)] }, 'o da cópia velha continua recusado');
 

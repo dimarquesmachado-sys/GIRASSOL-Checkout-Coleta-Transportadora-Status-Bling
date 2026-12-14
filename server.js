@@ -1764,7 +1764,7 @@ loadScansRetirados();
 // no lote, e o aparelho apagava o registro e descontava uma entrega válida. Aqui fica a identidade de cada bipe FECHADO que o
 // dedup tirou (raro: só a re-bipagem fechada no mesmo dia), com o lote e quando, pelo mesmo prazo das retiradas.
 const FECHADOS_FORA_FILE = '/data/scans-fechados-fora.json';
-let fechadosFora = {}, fechadosForaSujo = false;   // (sujo: a gravação falhou — a próxima sincronização tenta de novo)
+let fechadosFora = {};
 function podarFechadosFora() {
   const lim = Date.now() - SCAN_RETIRADO_TTL;
   Object.keys(fechadosFora).forEach(k => { if (!(quandoRetirou(fechadosFora[k]) >= lim)) delete fechadosFora[k]; });
@@ -2302,11 +2302,14 @@ app.post('/sync/scans', requireAuth, (req, res) => {
       else if(!s.loteId && cur.loteId) { /* mantém cur */ }
       else if((s.ts||0) > (cur.ts||0)) winners.set(k2, s);
     });
-    sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s);
-    // (Codex #42, 4ª revisão) o bipe FECHADO que o dedup tirou (o pacote fechado de novo no dia): continua registro — ver fechadosFora
-    let tirouFechado = false;
-    all.forEach(s => { if (s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && !fechadosFora[scanIdOf(s)]) { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; tirouFechado = true; } });
-    if (tirouFechado || fechadosForaSujo) fechadosForaSujo = !saveFechadosFora();
+    // (Codex #42, 4ª revisão) o bipe FECHADO que o dedup tira (o pacote fechado de novo no dia): continua registro — ver fechadosFora.
+    // (5ª revisão) A ORDEM: a proteção vai pro DISCO antes de ele sair da lista; se ela não gravar, ele NÃO sai (fica nos bipes, no disco
+    // — dois fechados do mesmo pacote no dia, até a próxima sincronização tentar de novo): nunca a lista sem ele e a proteção só na memória
+    const tirados = all.filter(s => s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && !fechadosFora[scanIdOf(s)]);
+    tirados.forEach(s => { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; });
+    const ficam = new Set();
+    if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
+    sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
     saveScansToDisk();      // só os scans mudaram
     reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
