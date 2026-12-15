@@ -920,7 +920,12 @@ app.all('/bling/*', requireAuth, async (req, res) => {
     }
     // o despacho pelo app que deu certo fecha as desistências abertas do pedido (como a fila faz)
     // (15/12, A202) e deixa o recibo da operação (o lote e o bipe dela)
-    if (ehDespacho && r.ok) { fecharDesistencias(idDespacho); registrarRecibo(idDespacho, ctxDespacho.lote ? [ctxDespacho.lote] : [], [ctxDespacho.bipe], 'app'); saveDespachoFila(); }
+    // (Codex #44) o recibo só confirma GRAVADO: sem gravar, o PATCH saiu mas o app recebe 503 (pendente) e tenta de novo — a nova
+    // tentativa acha o recibo (ou o pedido em Despachado) e grava antes de confirmar
+    if (ehDespacho && r.ok) {
+      fecharDesistencias(idDespacho); registrarRecibo(idDespacho, ctxDespacho.lote ? [ctxDespacho.lote] : [], [ctxDespacho.bipe], 'app');
+      if (!saveDespachoFila()) return res.status(503).json({ error: 'o despacho saiu, mas não consegui gravar o recibo — tente de novo', pendente: true });
+    }
     // Bling 401 vira 502 para não confundir com erro de sessão do nosso servidor
     const statusOut = r.status === 401 ? 502 : r.status;
     res.status(statusOut).json(data);
@@ -1301,14 +1306,19 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   }
   if (ctx) { ctx.lote = lote; ctx.bipe = bipe; }
   // (15/12 — item E1: A202) a operação deste lote já despachada (o recibo): resolvida, sem ler nem repetir o PATCH
-  if (operacaoConcluida(id, lote)) return { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } };
+  // (Codex #44) e só confirma com o recibo no disco (o que ficou só na memória — a gravação falhou — é gravado agora)
+  if (operacaoConcluida(id, lote)) return saveDespachoFila() ? { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } } : { status: 503, corpo: { error: 'não consegui gravar o recibo do despacho — tente de novo', pendente: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
   let oQue = 'cancelado', sit = null;
   if (!pedidoEstaCancelado(id)) { sit = await situacaoDoPedidoNoBling(id); oQue = oQueFazerComOPedido(sit); }
   if (oQue === 'despachar') return null;
-  if (oQue === 'feito') { fecharDesistencias(id); registrarRecibo(id, lote ? [lote] : [], [bipe], 'ja'); saveDespachoFila(); return { status: 200, corpo: { ok: true, jaDespachado: true } }; }
+  if (oQue === 'feito') {
+    fecharDesistencias(id); registrarRecibo(id, lote ? [lote] : [], [bipe], 'ja');
+    if (!saveDespachoFila()) return { status: 503, corpo: { error: 'não consegui gravar o recibo do despacho — tente de novo', pendente: true } };   // (Codex #44)
+    return { status: 200, corpo: { ok: true, jaDespachado: true } };
+  }
   if (oQue === 'esperar') {
     if (blingPausado()) return { status: 503, corpo: { error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() } };
     return { status: 503, corpo: { error: sit.erro, pendente: true } };

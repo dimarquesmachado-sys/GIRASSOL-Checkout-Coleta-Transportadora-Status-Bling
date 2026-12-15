@@ -232,6 +232,26 @@ const DESPACHADO = D.DESPACHADO;
     r = await B.pedirComo('POST', '/despachar', { blingIds: ['7107'], lote: 'lote_ml_107' });
     assert.strictEqual(r.st, 500, 'sem o .bak, a fila nao confirma');
     fs.rmdirSync(principal + '.bak'); fs.renameSync(principal + '.bak.velho', principal + '.bak');
+    /* (Codex #44) o plano B so confirma com o recibo GRAVADO: o disco recusa, o PATCH sai e o app recebe 503 (pendente); a tentativa
+       seguinte (o disco voltou) grava o recibo antes de confirmar — e depois de reiniciar e reabrir o pedido, o mesmo lote nao repete */
+    B.roteiro({ pedidos: { 7201: 24 } });
+    B.zerar();
+    try { fs.unlinkSync(principal + '.tmp'); } catch (e) { /* (a gravacao que falhou na copia do .bak deixou o temporario) */ }
+    B.travarDisco(true);
+    r = await B.planoB(7201, false, 'lote_ml_201');
+    assert.deepStrictEqual([r.st, r.j.pendente, B.noBling(7201)], [503, true, DESPACHADO], 'o PATCH saiu, mas sem o recibo gravado o app nao recebe a confirmacao');
+    r = await B.planoB(7201, false, 'lote_ml_201');
+    assert.deepStrictEqual([r.st, r.j.pendente], [503, true], 'o disco ainda recusa: segue pendente (sem outro PATCH)');
+    B.roteiro({ pedidos: { 7202: DESPACHADO } });
+    r = await B.planoB(7202, false);
+    assert.deepStrictEqual([r.st, r.j.pendente], [503, true], 'o ja em Despachado tambem so confirma com o recibo gravado');
+    B.travarDisco(false);
+    r = await B.planoB(7201, false, 'lote_ml_201');
+    assert.deepStrictEqual([r.st, r.j.recibo], [200, true], 'o disco voltou: grava o recibo e confirma');
+    await B.reiniciar();
+    B.roteiro({ pedidos: { 7201: 24 } });   /* (reaberto) */
+    r = await B.planoB(7201, false, 'lote_ml_201');
+    assert.deepStrictEqual([r.st, r.j.recibo, B.doPedido(7201).filter((c) => /^PATCH/.test(c)).length], [200, true, 1], 'depois de reiniciar e reabrir: o mesmo lote nao repete o PATCH');
     /* nem o principal nem o .bak leem: guardados a parte, e o alerta */
     await B.sv.parar();
     fs.writeFileSync(principal, 'x'); fs.writeFileSync(principal + '.bak', 'y');
