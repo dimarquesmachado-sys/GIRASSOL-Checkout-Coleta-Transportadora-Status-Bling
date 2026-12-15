@@ -333,11 +333,12 @@ function showConfirm(){
   document.getElementById('fotoAlert').style.display='none';
   
   // SÓ reseta se ainda não tem fotos E não estava visível antes
+  // (15/12, auditoria do Codex A204) os PROBLEMAS não: a retenção é da coleta (selectMkt e o fechamento zeram). Depois de
+  // recarregar a tela não há foto, e abrir o fechamento apagava a retenção restaurada — o retido ia pro despacho
   if(!jaVisivel && fotosVeiculo.length === 0){
     document.getElementById('obsLote').value='';
     document.getElementById('btnFotoVeiculo').className='foto-btn';
     document.getElementById('btnFotoVeiculo').textContent='📷 Tirar foto (0/3)';
-    problemaPkgs=[];
   }
   
   renderFotosVeiculo();

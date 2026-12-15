@@ -183,11 +183,13 @@ function renderProblemaSelect(){
 }
 function addProblema(et){
   if(problemaPkgs.indexOf(et)===-1) problemaPkgs.push(et);
+  if(typeof salvarSessaoColeta==='function') salvarSessaoColeta();   // (15/12, A204) a retenção é guardada na hora de marcar
   document.getElementById('problemaSelect').style.display='none';
   renderProblemaList(); renderProblemaSelect();
 }
 function delProblema(et){
   problemaPkgs=problemaPkgs.filter(function(e){return e!==et;});
+  if(typeof salvarSessaoColeta==='function') salvarSessaoColeta();   // (A204) e a retirada da retenção também
   renderProblemaList(); renderProblemaSelect();
 }
 function renderProblemaList(){
@@ -238,11 +240,10 @@ function confirmarEncerrarParcial(){
   renderFotosVeiculo();
   renderProblemaList();
   renderProblemaSelect();
-  // Só reseta fotos se ainda não começou a tirar
+  // Só reseta fotos se ainda não começou a tirar (15/12, A204: os problemas não — a retenção é da coleta, ver showConfirm)
   if(fotosVeiculo.length === 0){
     document.getElementById('btnFotoVeiculo').className='foto-btn';
     document.getElementById('btnFotoVeiculo').textContent='📷 Tirar foto (0/3)';
-    problemaPkgs=[];
   }
   document.getElementById('confirmArea').scrollIntoView({behavior:'smooth',block:'start'});
 }
