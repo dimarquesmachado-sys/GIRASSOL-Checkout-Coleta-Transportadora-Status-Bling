@@ -888,6 +888,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   const url = BLING_BASE + blingPath + query;
   const idDespacho = ehDespacho ? (blingPath.match(/^\/pedidos\/vendas\/(\d+)\/situacoes\/\d+$/) || [])[1] : null;
 
+  const ctxDespacho = {};   // (15/12) o lote e o bipe da operação, como o veto os resolveu — vão pro recibo
   if (ehDespacho) {
     if (!idDespacho) return res.status(403).json({ error: 'operação não permitida por este caminho' });
     // (Codex #41, 4ª revisão) um caminho por vez em cada pedido: a fila (ou outro plano B) está com ele agora — não
@@ -898,7 +899,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   try {
     // 13/12 — o despacho pelo app obedece à MESMA regra da fila: lê o pedido antes (vetoDoDespachoPeloApp)
     if (ehDespacho) {
-      const veto = await vetoDoDespachoPeloApp(idDespacho, req.query.reconciliacao === '1', loteValido(req.query.lote), req.query.bipe);
+      const veto = await vetoDoDespachoPeloApp(idDespacho, req.query.reconciliacao === '1', loteValido(req.query.lote), req.query.bipe, ctxDespacho);
       if (veto) return res.status(veto.status).json(veto.corpo);
     }
     const writeMethod = ['POST','PUT','PATCH','DELETE'].includes(req.method);
@@ -918,7 +919,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
       console.log('🧾 NF response:', JSON.stringify(data).substring(0,300));
     }
     // o despacho pelo app que deu certo fecha as desistências abertas do pedido (como a fila faz)
-    if (ehDespacho && r.ok && fecharDesistencias(idDespacho)) saveDespachoFila();
+    // (15/12, A202) e deixa o recibo da operação (o lote e o bipe dela)
+    if (ehDespacho && r.ok) { fecharDesistencias(idDespacho); registrarRecibo(idDespacho, ctxDespacho.lote ? [ctxDespacho.lote] : [], [ctxDespacho.bipe], 'app'); saveDespachoFila(); }
     // Bling 401 vira 502 para não confundir com erro de sessão do nosso servidor
     const statusOut = r.status === 401 ? 502 : r.status;
     res.status(statusOut).json(data);
@@ -1048,41 +1050,138 @@ const despachoNoProxy = new Set();    // os pedidos que o plano B está lendo/mu
 const soltaEEspera = () => { despachoNaFila = null; return sleep(700); };
 const DESPACHO_MAX_TENT = 8;
 
+// ── O RECIBO DE CADA DESPACHO FEITO E A CÓPIA DAS DECISÕES (15/12 — item E1 da conferência do Codex: A202, A217) ──────────
+// A202: depois do PATCH a entrada saía da fila e nada ficava dizendo que AQUELA operação (o pedido naquele lote) já tinha sido
+// feita. Se o Mover reabria o pedido no mesmo dia (voltava pra Verificado), a reconciliação do app — que ainda o tinha como
+// "coletado" — mandava o mesmo lote de novo, a leitura achava 24 e o PATCH saía outra vez, sem bipe nem coleta novos. Agora todo
+// despacho que deu certo (o PATCH, ou o pedido que já estava em Despachado) deixa um RECIBO: o pedido, os lotes e os bipes da
+// operação. A operação com recibo não volta pra fila nem passa pelo plano B (operacaoConcluida). Uma coleta NOVA (outro lote,
+// outro bipe) tem o recibo dela.
+// A217: a fila se recuperava do .bak (a versão ANTERIOR) quando o arquivo principal não lia — e a versão anterior podia ser a de
+// antes da invalidação: a entrada voltava sem a recusa e despachava. Agora as DECISÕES (os registros das desistências e
+// invalidações, e os recibos) vão também pra um segundo arquivo, gravado logo DEPOIS do principal a cada gravação, com o número da
+// geração. Na recuperação pelo .bak elas são juntadas, e a entrada que alguma decisão já consumiu (registrada depois de a entrada
+// nascer) sai sem PATCH. Sem conseguir ler as decisões, ou com elas mais velhas que o principal perdido (a geração diz), as
+// entradas recuperadas ficam DUVIDOSAS: não despacham sozinhas
+// (pendentes na rota admin, com o alerta no log) — uma coleta nova do pedido (outro lote) segue normal. E sem ler nem o principal
+// nem o .bak, os dois arquivos são guardados à parte (.ilegivel-<hora>) antes de qualquer gravação, e o alerta fica na rota admin.
+const DECISOES_FILE = '/data/despacho-decisoes.json';
+let despachoRecibos = [];    // [{id, lotes, bipes, em (ms), via}]
+let despachoGeracao = 0;
+let despachoAlerta = null;   // o que a recuperação da fila não conseguiu garantir (rota admin)
+const RECIBO_TTL = 45 * 24 * 60 * 60 * 1000;
+const RECIBOS_MAX = 5000;
+function podarRecibos() {
+  const lim = Date.now() - RECIBO_TTL;
+  despachoRecibos = despachoRecibos.filter(r => r && Number(r.em) >= lim);
+  if (despachoRecibos.length > RECIBOS_MAX) despachoRecibos = despachoRecibos.slice(-RECIBOS_MAX);
+}
+// a operação deste pedido NESTE lote já foi despachada (tem recibo)? Sem o lote não dá pra saber: false.
+function operacaoConcluida(id, lote) {
+  if (!lote) return false;
+  return despachoRecibos.some(r => r && String(r.id) === String(id) && Array.isArray(r.lotes) && r.lotes.indexOf(lote) !== -1);
+}
+function registrarRecibo(id, lotes, bipes, via) {
+  const r = { id: String(id), em: Date.now(), via: via };
+  const ls = juntarLotes(lotes), bs = Array.isArray(bipes) ? bipes.filter(idDeRetiradaValido).slice(-10) : [];
+  if (ls.length) r.lotes = ls;
+  if (bs.length) r.bipes = bs;
+  despachoRecibos.push(r);
+  podarRecibos();
+}
+const emMs = (v) => { const n = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(n) ? n : 0; };
+const chaveDecisao = (f) => String(f && f.id) + '|' + String(f && f.em) + '|' + (f && f.mudou ? 'm' : f && f.cancelado ? 'c' : 'f');
+// junta as decisões de outra cópia (a união: as duas só guardam fatos — a recusa lida, o PATCH feito)
+function juntarDecisoes(d) {
+  if (!d || typeof d !== 'object') return;
+  const vistas = new Map(despachoFalhas.map(f => [chaveDecisao(f), f]));
+  (Array.isArray(d.falhas) ? d.falhas : []).forEach(f => {
+    if (!f || f.id == null) return;
+    const k = chaveDecisao(f), cur = vistas.get(k);
+    if (!cur) { despachoFalhas.push(f); vistas.set(k, f); }
+    else if (f.resolvidoEm && !cur.resolvidoEm) cur.resolvidoEm = f.resolvidoEm;
+  });
+  const rv = new Set(despachoRecibos.map(r => String(r.id) + '|' + r.em));
+  (Array.isArray(d.recibos) ? d.recibos : []).forEach(r => { if (r && r.id != null && !rv.has(String(r.id) + '|' + r.em)) { despachoRecibos.push(r); rv.add(String(r.id) + '|' + r.em); } });
+  despachoRecibos.sort((a, b) => (Number(a.em) || 0) - (Number(b.em) || 0));
+  podarRecibos();
+}
+// a entrada da fila que alguma decisão registrada DEPOIS de ela nascer já consumiu (a invalidação, a recusa, a desistência e o
+// despacho feito tiram a entrada da fila na mesma gravação): na cópia recuada ela sobrou — sai sem PATCH
+function entradaConsumida(x) {
+  const ts = Number(x && x.ts) || 0, id = String(x && x.id);
+  return despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts) || despachoRecibos.some(r => r && String(r.id) === id && Number(r.em) >= ts);
+}
+function lerJsonDoDisco(arquivo) {
+  if (!fs.existsSync(arquivo)) return { falta: true };
+  try { return { d: JSON.parse(fs.readFileSync(arquivo, 'utf8')) || {} }; }
+  catch (e) { return { erro: e.message }; }
+}
+function usarCopia(d) {
+  despachoFila    = Array.isArray(d.fila) ? d.fila : [];
+  despachoFalhas  = Array.isArray(d.falhas) ? d.falhas : [];
+  despachoRecibos = Array.isArray(d.recibos) ? d.recibos : [];
+  despachoGeracao = Number(d.ger) || 0;
+}
 function loadDespachoFila() {
-  try {
-    if (fs.existsSync(DESPACHO_FILE)) {
-      const d = JSON.parse(fs.readFileSync(DESPACHO_FILE, 'utf8')) || {};
-      despachoFila   = Array.isArray(d.fila) ? d.fila : [];
-      despachoFalhas = Array.isArray(d.falhas) ? d.falhas : [];
-    }
-  } catch (e) {
-    console.error('❌ Fila de despacho ilegível (' + e.message + ') — tentando o backup');
-    try {
-      const b = JSON.parse(fs.readFileSync(DESPACHO_FILE + '.bak', 'utf8')) || {};
-      despachoFila   = Array.isArray(b.fila) ? b.fila : [];
-      despachoFalhas = Array.isArray(b.falhas) ? b.falhas : [];
+  const pr = lerJsonDoDisco(DESPACHO_FILE), dec = lerJsonDoDisco(DECISOES_FILE);
+  if (pr.d) {
+    usarCopia(pr.d);   // (as decisões são gravadas depois do principal: nunca têm mais que ele)
+  } else if (pr.falta && !fs.existsSync(DESPACHO_FILE + '.bak')) {
+    if (dec.d) juntarDecisoes(dec.d);   // (primeiro boot: nada; ou só as decisões sobraram)
+  } else {
+    console.error('❌ Fila de despacho ' + (pr.falta ? 'ausente' : 'ilegível (' + pr.erro + ')') + ' — tentando o backup');
+    const bk = lerJsonDoDisco(DESPACHO_FILE + '.bak');
+    if (bk.d) {
+      usarCopia(bk.d);
+      if (dec.d) juntarDecisoes(dec.d);
+      const antes = despachoFila.length;
+      despachoFila = despachoFila.filter(x => !entradaConsumida(x));
+      if (antes !== despachoFila.length) console.warn('♻ ' + (antes - despachoFila.length) + ' entrada(s) da fila recuperada já tinham decisão registrada depois — saíram sem despachar');
+      // o .bak é a versão IMEDIATAMENTE anterior do principal perdido: as decisões cobrem o principal se forem de uma geração depois dele
+      const cobre = !!(dec.d && (Number(dec.d.ger) || 0) >= (Number(bk.d.ger) || 0) + 1);
+      if (!cobre && despachoFila.length) {
+        // sem as decisões do principal perdido não dá pra saber se a cópia recuada perdeu alguma invalidação: nada dela despacha sozinho
+        despachoFila.forEach(x => { x.duvidosa = true; });
+        despachoAlerta = { em: new Date().toISOString(), motivo: 'a fila veio do backup e o registro das decisões ' + (dec.d ? 'é mais velho que ela' : 'não leu (' + (dec.erro || 'ausente') + ')') + ' — ' + despachoFila.length + ' despacho(s) duvidoso(s) parado(s): confira no Bling' };
+        console.error('🚨 ALERTA: ' + despachoAlerta.motivo);
+      }
       console.warn('♻ Fila recuperada do backup: ' + despachoFila.length + ' pendente(s)');
-      // Regrava o arquivo principal AGORA, direto, sem copiar o corrompido por
-      // cima do .bak — senão a primeira gravação normal destruiria o backup bom.
-      try { fs.writeFileSync(DESPACHO_FILE, JSON.stringify({ fila: despachoFila, falhas: despachoFalhas })); }
+      // Regrava o arquivo principal AGORA, sem copiar o corrompido por cima do .bak — senão a primeira gravação normal
+      // destruiria o backup bom.
+      try { fs.writeFileSync(DESPACHO_FILE, JSON.stringify({ ger: despachoGeracao, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos })); }
       catch (e3) { console.error('❌ Não consegui regravar a fila principal:', e3.message); }
-    } catch (e2) { console.error('❌ Backup da fila também ilegível — começando vazia'); }
+    } else {
+      // nem o principal nem o .bak: guarda os dois À PARTE antes de qualquer gravação (a próxima passaria por cima) e alerta
+      const marca = '.ilegivel-' + Date.now();
+      [DESPACHO_FILE, DESPACHO_FILE + '.bak'].forEach(a => { try { if (fs.existsSync(a)) fs.copyFileSync(a, a + marca); } catch (e4) { console.error('❌ Não consegui guardar ' + a + ' à parte:', e4.message); } });
+      if (dec.d) juntarDecisoes(dec.d);
+      despachoAlerta = { em: new Date().toISOString(), motivo: 'a fila de despacho e o backup não leram — guardados como *' + marca + '; os pendentes de antes não foram recuperados: confira no Bling' };
+      console.error('🚨 ALERTA: ' + despachoAlerta.motivo);
+    }
   }
+  podarRecibos();
 }
 // Grava em arquivo temporário e renomeia: se o processo cair no meio, o arquivo
 // final continua íntegro (a versão anterior fica em .bak). Devolve true/false —
 // quem chama PRECISA saber se a fila ficou mesmo no disco.
+// (15/12, A217) Depois do principal, as decisões vão pro arquivo à parte, com a mesma geração. Se só ELAS falharem, a fila ficou
+// gravada (true) — a geração delas fica pra trás, e é isso que a recuperação pelo .bak confere (as entradas viram duvidosas).
 function saveDespachoFila() {
-  const tmp = DESPACHO_FILE + '.tmp';
+  const tmp = DESPACHO_FILE + '.tmp', tmpD = DECISOES_FILE + '.tmp';
+  const ger = despachoGeracao + 1;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ fila: despachoFila, falhas: despachoFalhas }));
+    fs.writeFileSync(tmp, JSON.stringify({ ger, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos }));
     try { if (fs.existsSync(DESPACHO_FILE)) fs.copyFileSync(DESPACHO_FILE, DESPACHO_FILE + '.bak'); } catch (e) {}
     fs.renameSync(tmp, DESPACHO_FILE);
-    return true;
+    despachoGeracao = ger;
   } catch (e) {
     console.error('❌ Erro ao salvar fila de despacho:', e.message);
     return false;
   }
+  try { fs.writeFileSync(tmpD, JSON.stringify({ ger, falhas: despachoFalhas, recibos: despachoRecibos })); fs.renameSync(tmpD, DECISOES_FILE); }
+  catch (e) { console.error('❌ Erro ao salvar o registro das decisões do despacho (a fila gravou):', e.message); }
+  return true;
 }
 // O registro do despacho RECUSADO (cancelado, ou o pedido saiu de Verificado) — o mesmo na fila e no plano B do app.
 function desistenciaPorRecusa(id, oQue, sitId, tent, lotes) {
@@ -1175,16 +1274,25 @@ function recusaPelaRetirada(id) {
 // (Codex #42, 3ª revisão) o erro que a conferência da hora de sair lança quando o bipe foi retirado DURANTE a espera (a leitura
 // do pedido no Bling, a pausa, o ritmo): o PATCH não sai
 function erroBipeRetirado(id) { const e = new Error('o bipe do pedido #' + id + ' foi retirado em outro aparelho durante a espera — o despacho não saiu'); e.bipeRetirado = true; return e; }
-async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
+async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   id = String(id);
   if (despachoDeBipeRetirado(id, bipe)) return recusaPelaRetirada(id);   // (sem ler o Bling)
+  // (15/12 — item E1: A195) a reconciliação do pacote que o servidor conhece só passa com a coleta FECHADA aqui; o lote é o do bipe
+  if (reconciliacao) {
+    const c = coletaDoPedido(id, lote, bipe);
+    if (c.conhecido && !c.lote) return { status: 409, corpo: { error: 'reconciliação sem a coleta fechada no servidor (' + c.falta + ') — não despachei; a reconciliação volta depois', recusado: true, pendente_coleta: true } };
+    if (c.lote) { lote = c.lote; if (!(typeof bipe === 'string' && idDeRetiradaValido(bipe))) bipe = c.bipe; }
+  }
+  if (ctx) { ctx.lote = lote; ctx.bipe = bipe; }
+  // (15/12 — item E1: A202) a operação deste lote já despachada (o recibo): resolvida, sem ler nem repetir o PATCH
+  if (operacaoConcluida(id, lote)) return { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
   let oQue = 'cancelado', sit = null;
   if (!pedidoEstaCancelado(id)) { sit = await situacaoDoPedidoNoBling(id); oQue = oQueFazerComOPedido(sit); }
   if (oQue === 'despachar') return null;
-  if (oQue === 'feito') { if (fecharDesistencias(id)) saveDespachoFila(); return { status: 200, corpo: { ok: true, jaDespachado: true } }; }
+  if (oQue === 'feito') { fecharDesistencias(id); registrarRecibo(id, lote ? [lote] : [], [bipe], 'ja'); saveDespachoFila(); return { status: 200, corpo: { ok: true, jaDespachado: true } }; }
   if (oQue === 'esperar') {
     if (blingPausado()) return { status: 503, corpo: { error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() } };
     return { status: 503, corpo: { error: sit.erro, pendente: true } };
@@ -1217,6 +1325,7 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe) {
 
 async function processarFilaDespacho() {
   if (despachoRodando || despachoFila.length === 0) return;
+  if (despachoFila.every(x => x && x.duvidosa)) return;   // (15/12, A217) só duvidosas: nada a despachar — nem a lista de cancelados é lida
   // Pausa global ativa: pula a rodada inteira sem gastar tentativa. Antes, cada
   // um dos pedidos da fila queimava 3 chamadas recusadas a cada 5 minutos.
   if (blingPausado()) {
@@ -1264,6 +1373,15 @@ async function processarFilaDespacho() {
         continue;
       }
       let sucesso = false, erro = '', transitorio = false;
+      // (15/12, A217) a entrada que veio de uma cópia recuada sem as decisões: não despacha sozinha (fica na rota admin)
+      if (item.duvidosa) { despachoNaFila = null; continue; }
+      // (15/12, A202) a operação que já foi despachada (o recibo de cada lote dela): sai da fila sem ler nem repetir
+      if (Array.isArray(item.lotes) && item.lotes.length && item.lotes.every(l => operacaoConcluida(item.id, l))) {
+        despachoFila = despachoFila.filter(x => x.id !== item.id);
+        console.warn('↩ Despacho do #' + item.id + ' largado da fila: a operação desse lote já tinha sido despachada (recibo)');
+        saveDespachoFila();
+        continue;
+      }
       // (Codex #41) a operação que JÁ foi invalidada não é executada, nem lida: sai da fila (o registro já existe)
       if ((item.lotes || []).some(l => operacaoInvalidada(item.id, l))) {
         despachoFila = despachoFila.filter(x => x.id !== item.id);
@@ -1333,6 +1451,9 @@ async function processarFilaDespacho() {
                                                              // saiu, e a próxima rodada larga a entrada sem ler — acima)
 
       if (sucesso) {
+        // (15/12, A202) o recibo da operação: os lotes e os bipes da entrada como está agora
+        const feita = despachoFila.find(x => x.id === item.id) || item;
+        registrarRecibo(item.id, feita.lotes, feita.bipes, oQue === 'feito' ? 'ja' : 'fila');
         despachoFila = despachoFila.filter(x => x.id !== item.id);
         // Se este pedido já tinha desistido antes, marca a desistência como
         // resolvida — senão continua aparecendo na rota admin como se precisasse
@@ -1407,16 +1528,31 @@ app.post('/despachar', requireAuth, (req, res) => {
     ids = ids.filter(id => !recusados.some(r => r.id === id));
     if (ids.length === 0) return res.json({ ok: true, total: 0, naFila: despachoFila.length, recusados });
   }
-  const comRecusa = (o) => (recusados.length ? Object.assign(o, { recusados }) : o);
+  // (15/12 — item E1: A195, A202) o que não entrou por faltar a coleta fechada aqui (pendente: a reconciliação volta depois) e o
+  // que já tinha sido despachado nessa operação (o recibo) vão ditos na resposta
+  const pendentes = [], jaDespachados = [], lotePorId = {}, bipePorId = {};
+  const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {});
   // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
   // que foi INVALIDADO (o pedido saiu de Verificado e voltou): só uma coleta NOVA vale — o envio sem a marca (o
   // fechamento de um lote), ou a reconciliação de OUTRO lote, que não o invalidado (reconciliacaoBarrada).
   if (reconciliacao === true) {
-    const livres = ids.filter(id => !reconciliacaoBarrada(id, lote));
+    // (15/12, A195) do pacote que o servidor conhece, só a coleta FECHADA aqui (coletaDoPedido) — e o lote é o do bipe fechado
+    ids = ids.filter(id => {
+      const c = coletaDoPedido(id, lote, bipes[id]);
+      if (c.conhecido && !c.lote) { pendentes.push({ id, motivo: c.falta }); return false; }
+      if (c.lote) { lotePorId[id] = c.lote; bipePorId[id] = c.bipe; }
+      if (operacaoConcluida(id, c.lote || lote)) { jaDespachados.push(id); return false; }   // (A202) já despachada: não repete
+      return true;
+    });
+    if (pendentes.length) console.warn('⏳ Reconciliação: ' + pendentes.length + ' pedido(s) sem a coleta fechada no servidor — pendentes, não enfileirados');
+    const livres = ids.filter(id => !reconciliacaoBarrada(id, lotePorId[id] || lote));
     if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
     ids = livres;
     if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
   } else if (lote) {
+    // (15/12, A202) a operação deste lote que já foi despachada (o recibo): não repete
+    ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } return true; });
+    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
     const livres = ids.filter(id => !operacaoInvalidada(id, lote));
     if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
@@ -1429,17 +1565,20 @@ app.post('/despachar', requireAuth, (req, res) => {
   // (o pedido que já estava na fila ganha o lote deste envio — objeto novo: se a gravação falhar, o `antes` volta inteiro)
   // (Codex #42) a entrada guarda a identidade do bipe de cada envio (`bipes`) — é por ela que a fila larga, sem PATCH, a operação
   // cujo bipe foi retirado depois de enfileirada. Um envio SEM a identidade (a tela antiga) deixa a entrada sem a lista: não se sabe.
-  const bipeDe = id => (typeof bipes[id] === 'string' && idDeRetiradaValido(bipes[id]) ? bipes[id] : null);
+  const bipeDe = id => (typeof bipes[id] === 'string' && idDeRetiradaValido(bipes[id]) ? bipes[id] : (bipePorId[id] || null));
+  const loteDe = id => lotePorId[id] || lote;   // (15/12) a reconciliação: o lote do bipe fechado aqui
   despachoFila = despachoFila.map(x => {
     if (ids.indexOf(x.id) === -1) return x;
+    const lote = loteDe(x.id);
     const b = bipeDe(x.id), ls = lote && (x.lotes || []).indexOf(lote) === -1 ? juntarLotes(x.lotes, [lote]) : x.lotes;
     const bs = Array.isArray(x.bipes) && b ? (x.bipes.indexOf(b) === -1 ? x.bipes.concat([b]) : x.bipes) : undefined;
     if (ls === x.lotes && (bs === x.bipes || (bs === undefined && x.bipes === undefined))) return x;
     const n = Object.assign({}, x, ls ? { lotes: ls } : {});
     if (bs) n.bipes = bs; else delete n.bipes;
+    if (n.duvidosa && ls !== x.lotes) delete n.duvidosa;   // (15/12, A217) um lote novo é coleta nova: a duvidosa deixa de ser só ela
     return n;
   });
-  ids.forEach(id => { if (!naFila.has(id)) { const b = bipeDe(id); despachoFila.push(Object.assign({ id, tentativas: 0, ts: Date.now() }, lote ? { lotes: [lote] } : {}, b ? { bipes: [b] } : {})); } });
+  ids.forEach(id => { if (!naFila.has(id)) { const b = bipeDe(id), l = loteDe(id); despachoFila.push(Object.assign({ id, tentativas: 0, ts: Date.now() }, l ? { lotes: [l] } : {}, b ? { bipes: [b] } : {})); } });
   // Se não conseguiu gravar, NÃO confirma: o cliente precisa saber pra cair no
   // fallback dele. Confirmar aqui faria o operador fechar o lote achando que está
   // garantido, e um restart levaria os despachos embora.
@@ -1460,7 +1599,10 @@ app.get('/admin/despacho-fila', (req, res) => {
     fila: despachoFila,
     desistencias_abertas: naoResolvidas.length,
     falhas: naoResolvidas.slice(-100),
-    falhas_resolvidas: despachoFalhas.length - naoResolvidas.length
+    falhas_resolvidas: despachoFalhas.length - naoResolvidas.length,
+    recibos: despachoRecibos.length,
+    duvidosas: despachoFila.filter(x => x && x.duvidosa).length,
+    alerta: despachoAlerta
   });
 });
 
@@ -1859,6 +2001,36 @@ function reaplicarColetaAdiada() {
   });
   if (mudou) savePackagesToDisk();
 }
+// ── A COLETA FECHADA QUE O SERVIDOR TEM DO PEDIDO (15/12 — item E1 da conferência do Codex: A195) ─────────────────────────
+// O caso: o bipe A é retirado, o pacote é bipado de novo (B) e fica ABERTO; o aparelho atrasado fecha o lote com a cópia velha
+// de A — o bipe com lote é recusado, mas o "coletado" do mesmo fechamento pegava (o pacote tinha um bipe vivo, o B), e outro
+// aparelho, vendo "coletado" em Verificado, mandava a reconciliação sem lote: o PATCH saía sem coleta fechada nenhuma.
+// Agora o "coletado" e a reconciliação são da MESMA operação: o "coletado" só pega com o bipe do pacote FECHADO no lote do mesmo
+// fechamento aqui (senão fica guardado em coletaAdiada, como o do bipe retirado, até o bipe fechado chegar); e a reconciliação do
+// pacote que o servidor conhece só passa com ele coletado e esse bipe fechado aqui — o lote dela é o desse bipe (o aparelho que não
+// sabe o lote, ou diz outro, não decide). O pacote que o servidor nunca viu segue como antes.
+// → { conhecido: false } | { conhecido: true, lote, bipe } | { conhecido: true, falta }
+// o bipe do pacote FECHADO num lote aqui, no dia dele: o do MESMO fechamento do "coletado" (o lote nasce no mesmo toque que põe o
+// coletado no pacote — ver doFechamentoDaColeta) se houver; senão o fechado mais novo do dia. Com `lote`/`bipe`, só o que for esse.
+function bipeFechadoDoFechamento(p, lote, bipe) {
+  let achou = null, doMesmo = false;
+  sharedScans.forEach(s => {
+    if (!s || s.tipo === 'lote' || !s.loteId || s.etiqueta !== p.etiqueta || s.date !== p.date) return;
+    if (lote && s.loteId !== lote) return;
+    if (typeof bipe === 'string' && idDeRetiradaValido(bipe) && scanIdOf(s) !== bipe) return;
+    const mesmo = doFechamentoDaColeta(s.loteId, p.colTs);
+    if (!achou || (mesmo && !doMesmo) || (mesmo === doMesmo && (Number(s.ts) || 0) > (Number(achou.ts) || 0))) { achou = s; doMesmo = mesmo; }
+  });
+  return achou;
+}
+function coletaDoPedido(id, lote, bipe) {
+  const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));
+  if (!p) return { conhecido: false };
+  if (p.status !== 'coletado') return { conhecido: true, falta: 'o pacote não está coletado no servidor' };
+  const s = bipeFechadoDoFechamento(p, lote, bipe);
+  if (!s) return { conhecido: true, falta: 'o bipe fechado no lote dessa coleta não está no servidor' };
+  return { conhecido: true, lote: String(s.loteId), bipe: scanIdOf(s) };
+}
 function despachoDeBipeRetirado(id, bipe, indice) {
   if (typeof bipe === 'string' && idDeRetiradaValido(bipe)) return bipeRetiradoSemLote(bipe);
   const p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === String(id));
@@ -2158,19 +2330,24 @@ app.post('/sync/packages', requireAuth, (req, res) => {
     const voltouDeVerdade = (k) => !!confirmado && doBling.has(k);
 
     let novos = 0, atualizados = 0, bloqueados = 0;
-    const coletaRecusada = [];
+    const coletaRecusada = [], coletaEsperando = [];
     let indiceR = null;   /* (o índice das retiradas: montado só se vier algum "coletado", e uma vez — ver indiceDoRetirado) */
     packages.forEach(p => {
       if (!p || p.blingId == null) return;
       const k = String(p.blingId);
       // 14/12 (revisão do Codex de 14/12): o "coletado" do pacote que só tem bipe RETIRADO (o lote fechou sobre a cópia
       // velha em outro aparelho) não pega — o resto do pacote entra como sempre; o estado fica o que o servidor tinha
-      if (p.status === 'coletado' && pacoteSoComBipeRetirado(p.etiqueta || (idx.get(k) || {}).etiqueta, p.date, indiceR || (indiceR = indiceDoRetirado()))) {
+      // (15/12, A195) e o "coletado" sem o bipe do pacote FECHADO no lote do MESMO fechamento aqui também espera (coletaAdiada): o
+      // bipe com lote pode ter sido recusado (a cópia velha de um retirado), com outro bipe do pacote ainda aberto. O bipe fechado
+      // que chega depois (o /sync/scans do mesmo envio) reaplica.
+      const soRetirado = p.status === 'coletado' && pacoteSoComBipeRetirado(p.etiqueta || (idx.get(k) || {}).etiqueta, p.date, indiceR || (indiceR = indiceDoRetirado()));
+      if (soRetirado || (p.status === 'coletado' && !bipeFechadoDoFechamento({ etiqueta: p.etiqueta || (idx.get(k) || {}).etiqueta, date: p.date, colTs: p.colTs }))) {
         // (sem a coleta — status pendente, sem hora: o merge fica com o estado que o servidor já tinha; o pacote novo nasce pendente)
         const sem = Object.assign({}, p, { status: 'pendente' });
         delete sem.colT; delete sem.colTs; delete sem.obs;
         coletaAdiada.set(k, { p, em: Date.now() });
-        p = sem; coletaRecusada.push(k);
+        p = sem;
+        if (soRetirado) coletaRecusada.push(k); else coletaEsperando.push(k);
       }
       if (pacotesRemovidos[k] && (Date.now() - pacotesRemovidos[k]) > REMOVIDO_TTL) delete pacotesRemovidos[k];
       if (pacotesRemovidos[k]) {
@@ -2186,11 +2363,18 @@ app.post('/sync/packages', requireAuth, (req, res) => {
 
     // Remoção SÓ com lista explícita e busca confirmada pelo Bling.
     let removidosOk = 0;
+    const remocaoRecusada = [];
     if (confirmado && Array.isArray(removidos)) {
       removidos.forEach(id => {
         const k = String(id);
         if (doBling.has(k)) return;          // o Bling devolveu o pedido: não remove
         const era = idx.get(k);
+        // (15/12 — item E1 da conferência do Codex: A229) a baixa por AUSÊNCIA confere o registro daqui: o aparelho atrasado, com
+        // a cópia "pendente", vê o pedido sumir de Verificado porque OUTRO aparelho já o coletou e despachou — e apagava a coleta
+        // (o pacote, a hora, a ligação com o bipe e o lote). O que aqui está coletado, com problema, ou tem bipe fechado num lote
+        // não sai (nem ganha lápide): é histórico, e o aparelho atrasado o recebe de volta no próximo /sync/data.
+        // (e o "coletado" que ainda espera o bipe fechado dele, em coletaAdiada: a lápide o barraria quando chegasse)
+        if (era && (era.status !== 'pendente' || coletaAdiada.has(k) || sharedScans.some(s => s && s.tipo !== 'lote' && s.loteId && s.etiqueta === era.etiqueta && s.date === era.date))) { remocaoRecusada.push(k); return; }
         if (idx.delete(k)) {
           removidosOk++;
           // só o que ainda estava por sair: o já coletado/problema não tem o que travar
@@ -2208,8 +2392,10 @@ app.post('/sync/packages', requireAuth, (req, res) => {
       console.log('🔄 sync/packages: +' + novos + ' novos, ' + atualizados + ' atualizados, ' +
                   removidosOk + ' removidos, ' + bloqueados + ' bloqueados (lápide) — total ' + sharedPackages.length);
     }
+    if (remocaoRecusada.length) console.warn('↩ sync/packages: ' + remocaoRecusada.length + ' remoção(ões) por ausência recusada(s): o pacote aqui já está coletado/com problema (histórico)');
     if (coletaRecusada.length) console.warn('↩ sync/packages: ' + coletaRecusada.length + ' "coletado" de pacote com o bipe retirado em outro aparelho não pegou');
-    return res.json(Object.assign({ ok: true, total: sharedPackages.length, removidos: removidosOk }, coletaRecusada.length ? { coleta_recusada: coletaRecusada } : {}));
+    return res.json(Object.assign({ ok: true, total: sharedPackages.length, removidos: removidosOk }, coletaRecusada.length ? { coleta_recusada: coletaRecusada } : {},
+      coletaEsperando.length ? { coleta_esperando_bipe: coletaEsperando } : {}, remocaoRecusada.length ? { remocao_recusada: remocaoRecusada } : {}));
   }
   res.json({ ok: true });
 });

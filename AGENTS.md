@@ -98,6 +98,20 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (`operacaoInvalidada`): nem o plano B do mesmo lote, nem o envio repetido,
   nem uma entrada que tenha ficado na fila — e a recusa do plano B tira da fila
   a entrada do mesmo pedido, na mesma gravação.
+- **Só a coleta de agora despacha** (15/12, item E1 da conferência do Codex):
+  o "coletado" de um pacote só pega no servidor com o bipe dele **fechado
+  num lote** (senão espera o bipe, em `coletaAdiada`); a reconciliação de um
+  pacote que o servidor conhece só passa com ele coletado e esse bipe fechado
+  aqui (`coletaDoPedido`) — e o lote dela é o desse bipe. Todo despacho feito
+  (o PATCH, ou o pedido já em Despachado) deixa um **recibo** da operação
+  (pedido + lote + bipe): a mesma operação não sai de novo por caminho nenhum
+  (`operacaoConcluida`), nem com o pedido reaberto no mesmo dia; coleta nova
+  (outro lote) tem o recibo dela. As decisões (desistências, invalidações e
+  recibos) vão também pra `/data/despacho-decisoes.json`, com a geração: a
+  fila recuperada do `.bak` não traz de volta o que uma decisão já consumiu,
+  e sem as decisões a entrada recuperada fica `duvidosa` (não despacha
+  sozinha). A baixa de um pacote por ausência em Verificado não apaga o que
+  o servidor tem coletado, com problema ou com bipe fechado.
 - **Um caminho por vez em cada pedido**: a fila e o plano B leem o pedido e só
   depois mudam; o pedido que um está lendo/mudando é dele até decidir
   (`despachoNaFila`, `despachoNoProxy`). A fila pula o que está com o plano B
