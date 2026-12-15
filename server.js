@@ -1081,8 +1081,10 @@ function operacaoConcluida(id, lote) {
   if (!lote) return false;
   return despachoRecibos.some(r => r && String(r.id) === String(id) && Array.isArray(r.lotes) && r.lotes.indexOf(lote) !== -1);
 }
-function registrarRecibo(id, lotes, bipes, via) {
+// `daFila`: foi a rodada da FILA que despachou (ela tira a entrada inteira — inclusive quando achou o pedido já em Despachado)
+function registrarRecibo(id, lotes, bipes, via, daFila) {
   const r = { id: String(id), em: Date.now(), via: via };
+  if (daFila) r.fila = true;
   const ls = juntarLotes(lotes), bs = Array.isArray(bipes) ? bipes.filter(idDeRetiradaValido).slice(-10) : [];
   if (ls.length) r.lotes = ls;
   if (bs.length) r.bipes = bs;
@@ -1114,7 +1116,7 @@ function juntarDecisoes(d) {
 function entradaConsumida(x) {
   const ts = Number(x && x.ts) || 0, id = String(x && x.id);
   if (despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts)) return true;
-  if (despachoRecibos.some(r => r && String(r.id) === id && r.via === 'fila' && Number(r.em) >= ts)) return true;
+  if (despachoRecibos.some(r => r && String(r.id) === id && (r.fila === true || r.via === 'fila') && Number(r.em) >= ts)) return true;
   return Array.isArray(x && x.lotes) && x.lotes.length > 0 && x.lotes.every(l => operacaoConcluida(id, l));
 }
 function lerJsonDoDisco(arquivo) {
@@ -1140,11 +1142,15 @@ function loadDespachoFila() {
     if (bk.d) {
       usarCopia(bk.d);
       if (dec.d) juntarDecisoes(dec.d);
+      const gerBak = despachoGeracao;
+      // (Codex #44) o principal regravado abaixo já sai com a MAIOR geração do disco: ele vira o .bak da próxima gravação, e a cadeia
+      // (o .bak é a geração imediatamente anterior) continua valendo
+      despachoGeracao = Math.max(despachoGeracao, Number(dec.d && dec.d.ger) || 0);
       const antes = despachoFila.length;
       despachoFila = despachoFila.filter(x => !entradaConsumida(x));
       if (antes !== despachoFila.length) console.warn('♻ ' + (antes - despachoFila.length) + ' entrada(s) da fila recuperada já tinham decisão registrada depois — saíram sem despachar');
       // o .bak é a versão IMEDIATAMENTE anterior do principal perdido: as decisões cobrem o principal se forem de uma geração depois dele
-      const cobre = !!(dec.d && (Number(dec.d.ger) || 0) >= (Number(bk.d.ger) || 0) + 1);
+      const cobre = !!(dec.d && (Number(dec.d.ger) || 0) >= gerBak + 1);
       if (!cobre && despachoFila.length) {
         // sem as decisões do principal perdido não dá pra saber se a cópia recuada perdeu alguma invalidação: nada dela despacha sozinho
         despachoFila.forEach(x => { x.duvidosa = true; });
@@ -1180,7 +1186,9 @@ function saveDespachoFila() {
   const ger = despachoGeracao + 1;
   try {
     fs.writeFileSync(tmp, JSON.stringify({ ger, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos }));
-    try { if (fs.existsSync(DESPACHO_FILE)) fs.copyFileSync(DESPACHO_FILE, DESPACHO_FILE + '.bak'); } catch (e) {}
+    // (Codex #44) o .bak é SEMPRE a geração imediatamente anterior (é nisso que a recuperação confia pra saber se as decisões cobrem o
+    // principal perdido): sem conseguir guardá-lo, o principal não é trocado — a gravação falha e a memória volta, como as outras
+    if (fs.existsSync(DESPACHO_FILE)) fs.copyFileSync(DESPACHO_FILE, DESPACHO_FILE + '.bak');
     fs.renameSync(tmp, DESPACHO_FILE);
     despachoGeracao = ger;
   } catch (e) {
@@ -1461,7 +1469,7 @@ async function processarFilaDespacho() {
       if (sucesso) {
         // (15/12, A202) o recibo da operação: os lotes e os bipes da entrada como está agora
         const feita = despachoFila.find(x => x.id === item.id) || item;
-        registrarRecibo(item.id, feita.lotes, feita.bipes, oQue === 'feito' ? 'ja' : 'fila');
+        registrarRecibo(item.id, feita.lotes, feita.bipes, oQue === 'feito' ? 'ja' : 'fila', true);
         despachoFila = despachoFila.filter(x => x.id !== item.id);
         // Se este pedido já tinha desistido antes, marca a desistência como
         // resolvida — senão continua aparecendo na rota admin como se precisasse
@@ -1988,8 +1996,26 @@ function entradaDeBipeRetirado(x) {
 // no lote do MESMO fechamento que mandou aquele "coletado": o lote 'lote_<mkt>_<ms>' nasce no mesmo toque que põe o coletado no
 // pacote (finalizeColeta, public/09 — o `colTs` e o ms do lote diferem de milissegundos). O bipe novo ainda aberto (bipado de
 // novo, sem fechar) não reaplica — senão o pacote virava "coletado" sem fechamento nenhum —, nem o fechado num lote de outra hora.
+// (15/12, Codex #44) DURÁVEL: o "coletado" que espera o bipe fechado vai pro disco ANTES de o /sync/packages responder, e volta no
+// boot — o /sync/packages e o /sync/scans do mesmo fechamento saem juntos do aparelho, e um restart entre os dois perdia a coleta
+// (o pacote ficava pendente, sem a hora, e a reconciliação barrada). O prazo é de 24 h: o que espera só pega com o bipe fechado do
+// mesmo fechamento, então o velho não faz mal — e o aparelho que ficou sem rede ainda chega.
+const COLETA_ADIADA_FILE = '/data/coletas-adiadas.json';
 const coletaAdiada = new Map();
-const COLETA_ADIADA_TTL = 10 * 60 * 1000;
+const COLETA_ADIADA_TTL = 24 * 60 * 60 * 1000;
+function saveColetaAdiada() {
+  const tmp = COLETA_ADIADA_FILE + '.tmp', o = {};
+  coletaAdiada.forEach((x, k) => { o[k] = x; });
+  try { fs.writeFileSync(tmp, JSON.stringify(o)); fs.renameSync(tmp, COLETA_ADIADA_FILE); return true; }
+  catch (e) { console.warn('⚠ Erro ao salvar as coletas que esperam o bipe:', e.message); return false; }
+}
+(function loadColetaAdiada() {
+  try {
+    if (!fs.existsSync(COLETA_ADIADA_FILE)) return;
+    const o = JSON.parse(fs.readFileSync(COLETA_ADIADA_FILE, 'utf8')) || {};
+    Object.keys(o).forEach(k => { const x = o[k]; if (x && x.p && Number(x.em) > Date.now() - COLETA_ADIADA_TTL) coletaAdiada.set(k, x); });
+  } catch (e) { console.warn('⚠ Erro ao ler as coletas que esperam o bipe:', e.message); }
+})();
 function doFechamentoDaColeta(loteId, colTs) {
   const l = String(loteId || ''), ms = Number(l.slice(l.lastIndexOf('_') + 1)), t = Number(colTs);
   return ms > 0 && Math.abs(ms - t) <= 60000;   // (o bipe sem lote: '' vira 0 — não é; sem a hora do coletado: NaN — não é)
@@ -1997,8 +2023,9 @@ function doFechamentoDaColeta(loteId, colTs) {
 function reaplicarColetaAdiada() {
   if (!coletaAdiada.size) return;
   let mudou = false, ind = null;   /* (o índice das retiradas, uma vez — ver indiceDoRetirado) */
+  let saiu = false;
   coletaAdiada.forEach((x, k) => {
-    if (Date.now() - x.em > COLETA_ADIADA_TTL) { coletaAdiada.delete(k); return; }
+    if (Date.now() - x.em > COLETA_ADIADA_TTL) { coletaAdiada.delete(k); saiu = true; return; }
     const i = sharedPackages.findIndex(q => q && q.blingId != null && String(q.blingId) === k);
     if (i < 0) return;
     const q = sharedPackages[i];
@@ -2009,6 +2036,7 @@ function reaplicarColetaAdiada() {
     coletaAdiada.delete(k); mudou = true;
   });
   if (mudou) savePackagesToDisk();
+  if (mudou || saiu) saveColetaAdiada();   // (o pacote já gravou coletado: se esta falhar, a reaplicação repetida é inofensiva)
 }
 // ── A COLETA FECHADA QUE O SERVIDOR TEM DO PEDIDO (15/12 — item E1 da conferência do Codex: A195) ─────────────────────────
 // O caso: o bipe A é retirado, o pacote é bipado de novo (B) e fica ABERTO; o aparelho atrasado fecha o lote com a cópia velha
@@ -2339,7 +2367,7 @@ app.post('/sync/packages', requireAuth, (req, res) => {
     const voltouDeVerdade = (k) => !!confirmado && doBling.has(k);
 
     let novos = 0, atualizados = 0, bloqueados = 0;
-    const coletaRecusada = [], coletaEsperando = [];
+    const coletaRecusada = [], coletaEsperando = [], adiadasAntes = new Map();
     let indiceR = null;   /* (o índice das retiradas: montado só se vier algum "coletado", e uma vez — ver indiceDoRetirado) */
     packages.forEach(p => {
       if (!p || p.blingId == null) return;
@@ -2354,6 +2382,7 @@ app.post('/sync/packages', requireAuth, (req, res) => {
         // (sem a coleta — status pendente, sem hora: o merge fica com o estado que o servidor já tinha; o pacote novo nasce pendente)
         const sem = Object.assign({}, p, { status: 'pendente' });
         delete sem.colT; delete sem.colTs; delete sem.obs;
+        if (!adiadasAntes.has(k)) adiadasAntes.set(k, coletaAdiada.get(k));
         coletaAdiada.set(k, { p, em: Date.now() });
         p = sem;
         if (soRetirado) coletaRecusada.push(k); else coletaEsperando.push(k);
@@ -2370,6 +2399,12 @@ app.post('/sync/packages', requireAuth, (req, res) => {
       else { idx.set(k, p); novos++; }
     });
 
+    // (Codex #44) o "coletado" que ficou esperando o bipe vai pro DISCO antes de qualquer coisa deste envio valer: se não gravar, nada
+    // deste envio vale (a memória volta) e o aparelho recebe erro — manda de novo, com a coleta
+    if (adiadasAntes.size && !saveColetaAdiada()) {
+      adiadasAntes.forEach((v, k) => { if (v === undefined) coletaAdiada.delete(k); else coletaAdiada.set(k, v); });
+      return res.status(500).json({ ok: false, erro: 'não consegui guardar a coleta que espera o bipe — tente de novo' });
+    }
     // Remoção SÓ com lista explícita e busca confirmada pelo Bling.
     let removidosOk = 0;
     const remocaoRecusada = [];

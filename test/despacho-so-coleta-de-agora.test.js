@@ -75,6 +75,15 @@ const DESPACHADO = D.DESPACHADO;
     await B.ate((f) => f.pendentes === 0 && B.noBling(7001) === DESPACHADO, 'o 7001 despachar');
     assert.deepStrictEqual([patches(7001), (await B.fila()).recibos >= 1], [1, true], 'um PATCH, com recibo');
 
+    /* (Codex #44) o "coletado" que espera o bipe e DURAVEL: o /sync/packages chega, o servidor reinicia, e o bipe fechado chega depois */
+    await pac([pacote(7009, 'E9')], { confirmado: true, idsBling: [7009] });
+    const col9 = Date.now();
+    r = await pac([pacote(7009, 'E9', coletado(col9))]);
+    assert.deepStrictEqual(r.j.coleta_esperando_bipe, ['7009']);
+    await B.reiniciar();
+    await scans([bipe('E9', '7009', '10:40', 7000, { loteId: loteDe(col9) })]);
+    assert.strictEqual((await info(7009)).coletado, true, 'depois do restart, o bipe fechado reaplica a coleta guardada');
+
     /* ═══ A202 — o pedido reaberto no mesmo dia nao repete o despacho da mesma operacao ═══ */
     await pac([pacote(7002, 'E2')], { confirmado: true, idsBling: [7002] });
     const col3 = Date.now(), L3 = loteDe(col3), Z = bipe('E2', '7002', '11:00', 2000, { loteId: L3 });
@@ -149,7 +158,7 @@ const DESPACHADO = D.DESPACHADO;
     let f = await B.fila();
     assert.deepStrictEqual([f.pendentes, f.alerta, B.doPedido(7101), B.noBling(7101)], [0, null, [], 24], 'o .bak recuperado com as decisoes: a entrada invalidada sai, sem PATCH');
     /* (Codex #44) a geracao segue da maior que existe no disco (o .bak e uma atras das decisoes): a gravacao seguinte nao reusa o numero */
-    assert.ok(f.geracao >= gerDec, 'a geracao depois de recuperar (' + f.geracao + ') nao fica atras da das decisoes (' + gerDec + ')');
+    assert.ok(f.geracao >= gerDec && B.noDisco().ger >= gerDec, 'a geracao depois de recuperar (' + f.geracao + '; regravada ' + B.noDisco().ger + ') nao fica atras da das decisoes (' + gerDec + ') — o principal regravado vira o .bak seguinte');
     await B.despachar(['7102'], 'lote_ml_102');
     await B.ate((x) => x.pendentes === 0 && x.falhas.some((y) => y.id === '7102' && y.mudou), 'o 7102 ser invalidado');
     assert.ok(B.noDisco().ger > gerDec, 'a geracao nova (' + B.noDisco().ger + ') passa da que as decisoes ja tinham (' + gerDec + ')');
@@ -180,6 +189,27 @@ const DESPACHADO = D.DESPACHADO;
     await B.reiniciar();
     await B.ate((x) => x.pendentes === 0 && B.noBling(7103) === DESPACHADO, 'a coleta B (sem recibo) despachar');
     assert.deepStrictEqual([(await B.fila()).alerta, patches(7103), B.doPedido(7104)], [null, 1, []], 'a coleta B saiu, uma vez, sem alerta; a entrada que a fila ja despachou, nao');
+    /* (Codex #44) a entrada SEM lote que a fila achou ja em Despachado: o recibo diz que foi a FILA (ela tirou a entrada inteira) */
+    B.roteiro({ pedidos: { 7105: DESPACHADO, 7106: DESPACHADO } });
+    await B.despachar(['7105']);
+    await B.ate((x) => x.pendentes === 0 && x.recibos > 0, 'a fila achar o 7105 em Despachado');
+    await B.despachar(['7106']);   /* (mais gravacoes depois) */
+    await B.ate((x) => x.pendentes === 0, 'a fila ler o 7106');
+    await B.sv.parar();
+    const bakDe = () => JSON.parse(fs.readFileSync(principal + '.bak', 'utf8'));
+    const bk = bakDe(); bk.fila = bk.fila.concat([{ id: '7105', tentativas: 0, ts: Date.now() - 120000 }]);   /* (a copia recuada, de quando o 7105 ainda estava na fila) */
+    fs.writeFileSync(principal + '.bak', JSON.stringify(bk));
+    fs.writeFileSync(principal, 'x');
+    B.roteiro({ pedidos: { 7105: 24 } });
+    B.zerar();
+    await B.reiniciar();
+    await espera(7000);
+    assert.deepStrictEqual([(await B.fila()).pendentes, B.doPedido(7105)], [0, []], 'o recibo da fila (achou Despachado) consome a entrada recuperada: sem leitura nem PATCH');
+    /* (Codex #44) o .bak e SEMPRE a geracao imediatamente anterior: sem conseguir guarda-lo, a gravacao falha (e o aparelho fica sabendo) */
+    fs.renameSync(principal + '.bak', principal + '.bak.velho'); fs.mkdirSync(principal + '.bak');   /* (o .bak vira uma pasta: a copia falha) */
+    r = await B.pedirComo('POST', '/despachar', { blingIds: ['7107'], lote: 'lote_ml_107' });
+    assert.strictEqual(r.st, 500, 'sem o .bak, a fila nao confirma');
+    fs.rmdirSync(principal + '.bak'); fs.renameSync(principal + '.bak.velho', principal + '.bak');
     /* nem o principal nem o .bak leem: guardados a parte, e o alerta */
     await B.sv.parar();
     fs.writeFileSync(principal, 'x'); fs.writeFileSync(principal + '.bak', 'y');
