@@ -1558,6 +1558,12 @@ app.post('/despachar', requireAuth, (req, res) => {
   // que já tinha sido despachado nessa operação (o recibo) vão ditos na resposta
   const pendentes = [], jaDespachados = [], lotePorId = {}, bipePorId = {};
   const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {});
+  // (Codex #44) "já despachado" só sai com o recibo no DISCO: o da fila pode ter ficado só na memória (a gravação falhou depois do
+  // PATCH) — grava agora; sem gravar, 500 (o aparelho cai no plano B, que também só confirma gravado)
+  const responder = (o) => {
+    if (jaDespachados.length && !saveDespachoFila()) return res.status(500).json({ ok: false, erro: 'não consegui gravar o recibo do despacho — tente de novo' });
+    return res.json(comRecusa(o));
+  };
   // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
   // que foi INVALIDADO (o pedido saiu de Verificado e voltou): só uma coleta NOVA vale — o envio sem a marca (o
   // fechamento de um lote), ou a reconciliação de OUTRO lote, que não o invalidado (reconciliacaoBarrada).
@@ -1574,16 +1580,16 @@ app.post('/despachar', requireAuth, (req, res) => {
     const livres = ids.filter(id => !reconciliacaoBarrada(id, lotePorId[id] || lote));
     if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
     ids = livres;
-    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
+    if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
   } else if (lote) {
     // (15/12, A202) a operação deste lote que já foi despachada (o recibo): não repete
     ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } return true; });
-    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
+    if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
     const livres = ids.filter(id => !operacaoInvalidada(id, lote));
     if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
     ids = livres;
-    if (ids.length === 0) return res.json(comRecusa({ ok: true, total: 0, naFila: despachoFila.length }));
+    if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
   }
   // GRAVA ANTES de responder: se o processo cair agora, a fila continua no disco.
   const naFila = new Set(despachoFila.map(x => x.id));

@@ -252,6 +252,21 @@ const DESPACHADO = D.DESPACHADO;
     B.roteiro({ pedidos: { 7201: 24 } });   /* (reaberto) */
     r = await B.planoB(7201, false, 'lote_ml_201');
     assert.deepStrictEqual([r.st, r.j.recibo, B.doPedido(7201).filter((c) => /^PATCH/.test(c)).length], [200, true, 1], 'depois de reiniciar e reabrir: o mesmo lote nao repete o PATCH');
+    /* (Codex #44) e o /despachar tambem: o "ja despachado" so sai com o recibo no disco — o da fila ficou so na memoria (a gravacao
+       falhou depois do PATCH); o mesmo lote de novo grava o recibo antes de responder, e sem gravar responde 500 */
+    B.roteiro({ pedidos: { 7203: 24 }, demora: { 7203: 1500 } });
+    try { fs.unlinkSync(principal + '.tmp'); } catch (e) { /* (sem temporario velho) */ }
+    await B.despachar(['7203'], 'lote_ml_203');
+    B.travarDisco(true);   /* (durante a leitura da fila: a gravacao depois do PATCH falha) */
+    await B.ate(() => B.noBling(7203) === DESPACHADO, 'a fila despachar o 7203');
+    await espera(500);
+    assert.ok(!(B.noDisco().recibos || []).some((x) => x.id === '7203'), '(o recibo nao chegou ao disco)');
+    r = await B.pedirComo('POST', '/despachar', { blingIds: ['7203'], lote: 'lote_ml_203' });
+    assert.strictEqual(r.st, 500, 'o disco ainda recusa: nao confirma');
+    B.travarDisco(false);
+    B.roteiro({ demora: {} });
+    r = await B.pedirComo('POST', '/despachar', { blingIds: ['7203'], lote: 'lote_ml_203' });
+    assert.deepStrictEqual([r.st, r.j.ja_despachados, (B.noDisco().recibos || []).some((x) => x.id === '7203')], [200, ['7203'], true], 'o disco voltou: grava o recibo e so entao diz ja despachado');
     /* nem o principal nem o .bak leem: guardados a parte, e o alerta */
     await B.sv.parar();
     fs.writeFileSync(principal, 'x'); fs.writeFileSync(principal + '.bak', 'y');
