@@ -1106,11 +1106,16 @@ function juntarDecisoes(d) {
   despachoRecibos.sort((a, b) => (Number(a.em) || 0) - (Number(b.em) || 0));
   podarRecibos();
 }
-// a entrada da fila que alguma decisão registrada DEPOIS de ela nascer já consumiu (a invalidação, a recusa, a desistência e o
-// despacho feito tiram a entrada da fila na mesma gravação): na cópia recuada ela sobrou — sai sem PATCH
+// a entrada da fila que alguma decisão registrada DEPOIS de ela nascer já consumiu: na cópia recuada ela sobrou — sai sem PATCH.
+//   · a desistência/invalidação/recusa tira a entrada INTEIRA da fila na mesma gravação (a fila e o plano B): consome pelo horário;
+//   · o recibo depende de quem despachou (Codex #44): a FILA tira a entrada inteira — consome pelo horário; o plano B (e o "já
+//     estava em Despachado" dele) NÃO tira, e a entrada pode ter ganho outro lote depois (uma coleta nova) — aí ela só é consumida
+//     quando TODOS os lotes dela têm recibo (a mesma conta da rodada da fila).
 function entradaConsumida(x) {
   const ts = Number(x && x.ts) || 0, id = String(x && x.id);
-  return despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts) || despachoRecibos.some(r => r && String(r.id) === id && Number(r.em) >= ts);
+  if (despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts)) return true;
+  if (despachoRecibos.some(r => r && String(r.id) === id && r.via === 'fila' && Number(r.em) >= ts)) return true;
+  return Array.isArray(x && x.lotes) && x.lotes.length > 0 && x.lotes.every(l => operacaoConcluida(id, l));
 }
 function lerJsonDoDisco(arquivo) {
   if (!fs.existsSync(arquivo)) return { falta: true };
@@ -1160,6 +1165,9 @@ function loadDespachoFila() {
       console.error('🚨 ALERTA: ' + despachoAlerta.motivo);
     }
   }
+  // (Codex #44) a geração segue da MAIOR que existe no disco (o .bak é uma atrás das decisões): reusar o número delas deixaria uma
+  // gravação futura das decisões que falhe com o MESMO número, e a conferência da recuperação passaria a aceitar a velha
+  despachoGeracao = Math.max(despachoGeracao, Number(dec.d && dec.d.ger) || 0);
   podarRecibos();
 }
 // Grava em arquivo temporário e renomeia: se o processo cair no meio, o arquivo
@@ -1602,6 +1610,7 @@ app.get('/admin/despacho-fila', (req, res) => {
     falhas_resolvidas: despachoFalhas.length - naoResolvidas.length,
     recibos: despachoRecibos.length,
     duvidosas: despachoFila.filter(x => x && x.duvidosa).length,
+    geracao: despachoGeracao,
     alerta: despachoAlerta
   });
 });

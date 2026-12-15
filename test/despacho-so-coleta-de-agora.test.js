@@ -139,6 +139,7 @@ const DESPACHADO = D.DESPACHADO;
     await B.ate((f) => f.pendentes === 0 && f.falhas.some((x) => x.id === '7101' && x.mudou), 'o 7101 ser invalidado');
     const pasta = B.sv.pasta, principal = path.join(pasta, 'despacho-fila.json');
     assert.ok(JSON.parse(fs.readFileSync(principal + '.bak', 'utf8')).fila.some((x) => x.id === '7101'), '(o .bak ainda tem a entrada)');
+    const gerDec = JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-decisoes.json'), 'utf8')).ger;
     await B.sv.parar();
     fs.writeFileSync(principal, '{"fila":[{"id":');   /* (o principal nao le) */
     B.roteiro({ pedidos: { 7101: 24 } });            /* (e o pedido voltou pra Verificado) */
@@ -147,9 +148,12 @@ const DESPACHADO = D.DESPACHADO;
     await espera(7000);   /* (a retomada da fila roda 5 s depois de subir) */
     let f = await B.fila();
     assert.deepStrictEqual([f.pendentes, f.alerta, B.doPedido(7101), B.noBling(7101)], [0, null, [], 24], 'o .bak recuperado com as decisoes: a entrada invalidada sai, sem PATCH');
-    /* sem as decisoes tambem: a entrada recuperada fica DUVIDOSA — sem PATCH, com o alerta */
+    /* (Codex #44) a geracao segue da maior que existe no disco (o .bak e uma atras das decisoes): a gravacao seguinte nao reusa o numero */
+    assert.ok(f.geracao >= gerDec, 'a geracao depois de recuperar (' + f.geracao + ') nao fica atras da das decisoes (' + gerDec + ')');
     await B.despachar(['7102'], 'lote_ml_102');
     await B.ate((x) => x.pendentes === 0 && x.falhas.some((y) => y.id === '7102' && y.mudou), 'o 7102 ser invalidado');
+    assert.ok(B.noDisco().ger > gerDec, 'a geracao nova (' + B.noDisco().ger + ') passa da que as decisoes ja tinham (' + gerDec + ')');
+    /* sem as decisoes tambem: a entrada recuperada fica DUVIDOSA — sem PATCH, com o alerta */
     await B.sv.parar();
     fs.writeFileSync(principal, 'x');
     fs.unlinkSync(path.join(pasta, 'despacho-decisoes.json'));
@@ -164,6 +168,18 @@ const DESPACHADO = D.DESPACHADO;
     /* a coleta NOVA do pedido (outro lote) despacha */
     await B.despachar(['7102'], 'lote_ml_103');
     await B.ate((x) => x.pendentes === 0 && B.noBling(7102) === DESPACHADO, 'a coleta nova despachar');
+    /* (Codex #44) o recibo do PLANO B nao consome a entrada inteira: ela pode ter ganho outro lote depois (uma coleta nova) — so sai
+       com recibo de TODOS os lotes. A copia recuada: a entrada com os lotes A e B; as decisoes: so o recibo de A, pelo plano B */
+    await B.sv.parar();
+    const t0 = Date.now() - 60000;
+    fs.writeFileSync(principal, 'x');
+    /* (e a entrada SEM lote — a tela antiga — que a FILA despachou: o recibo da fila consome a entrada inteira, pelo horario) */
+    fs.writeFileSync(principal + '.bak', JSON.stringify({ ger: 50, fila: [{ id: '7103', tentativas: 0, ts: t0, lotes: ['lote_ml_A1', 'lote_ml_B1'] }, { id: '7104', tentativas: 0, ts: t0 }], falhas: [], recibos: [] }));
+    fs.writeFileSync(path.join(pasta, 'despacho-decisoes.json'), JSON.stringify({ ger: 51, falhas: [], recibos: [{ id: '7103', em: t0 + 1000, via: 'app', lotes: ['lote_ml_A1'] }, { id: '7104', em: t0 + 2000, via: 'fila' }] }));
+    B.roteiro({ pedidos: { 7103: 24, 7104: 24 } });
+    await B.reiniciar();
+    await B.ate((x) => x.pendentes === 0 && B.noBling(7103) === DESPACHADO, 'a coleta B (sem recibo) despachar');
+    assert.deepStrictEqual([(await B.fila()).alerta, patches(7103), B.doPedido(7104)], [null, 1, []], 'a coleta B saiu, uma vez, sem alerta; a entrada que a fila ja despachou, nao');
     /* nem o principal nem o .bak leem: guardados a parte, e o alerta */
     await B.sv.parar();
     fs.writeFileSync(principal, 'x'); fs.writeFileSync(principal + '.bak', 'y');
