@@ -2024,6 +2024,7 @@ function reaplicarColetaAdiada() {
   if (!coletaAdiada.size) return;
   let mudou = false, ind = null;   /* (o índice das retiradas, uma vez — ver indiceDoRetirado) */
   let saiu = false;
+  const aplicadas = [];
   coletaAdiada.forEach((x, k) => {
     if (Date.now() - x.em > COLETA_ADIADA_TTL) { coletaAdiada.delete(k); saiu = true; return; }
     const i = sharedPackages.findIndex(q => q && q.blingId != null && String(q.blingId) === k);
@@ -2033,10 +2034,12 @@ function reaplicarColetaAdiada() {
     if (!et || !dia || pacoteSoComBipeRetirado(et, dia, ind || (ind = indiceDoRetirado()))) return;
     if (!sharedScans.some(s => s && s.tipo !== 'lote' && s.etiqueta === et && s.date === dia && doFechamentoDaColeta(s.loteId, x.p.colTs))) return;
     sharedPackages[i] = mesclarPacote(q, x.p, false);
-    coletaAdiada.delete(k); mudou = true;
+    aplicadas.push(k); mudou = true;
   });
-  if (mudou) savePackagesToDisk();
-  if (mudou || saiu) saveColetaAdiada();   // (o pacote já gravou coletado: se esta falhar, a reaplicação repetida é inofensiva)
+  // (Codex #44) a coleta guardada só sai do disco DEPOIS de o pacote coletado gravar: se ele não gravar, ela fica (a próxima
+  // reaplicação tenta de novo — e o restart a traz de volta)
+  if (mudou && savePackagesToDisk()) { aplicadas.forEach(k => coletaAdiada.delete(k)); saiu = true; }
+  if (saiu) saveColetaAdiada();
 }
 // ── A COLETA FECHADA QUE O SERVIDOR TEM DO PEDIDO (15/12 — item E1 da conferência do Codex: A195) ─────────────────────────
 // O caso: o bipe A é retirado, o pacote é bipado de novo (B) e fica ABERTO; o aparelho atrasado fecha o lote com a cópia velha
@@ -2117,7 +2120,7 @@ function gravarSeguro(arquivo, dados, rotulo) {
 // Grava SÓ o conjunto que mudou. Antes toda sincronização reserializava os dois
 // arrays inteiros (e writeFileSync trava o processo enquanto escreve), então um
 // POST de pacotes também regravava os 10 mil bipes, e vice-versa.
-function savePackagesToDisk() { gravarSeguro(PACKAGES_FILE, sharedPackages, 'packages'); }
+function savePackagesToDisk() { return gravarSeguro(PACKAGES_FILE, sharedPackages, 'packages'); }
 function saveScansToDisk()    { gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }
 function saveSharedToDisk() { savePackagesToDisk(); saveScansToDisk(); }
 // Lê o arquivo e, se estiver corrompido, cai no .bak antes de desistir.
@@ -2383,7 +2386,10 @@ app.post('/sync/packages', requireAuth, (req, res) => {
         const sem = Object.assign({}, p, { status: 'pendente' });
         delete sem.colT; delete sem.colTs; delete sem.obs;
         if (!adiadasAntes.has(k)) adiadasAntes.set(k, coletaAdiada.get(k));
-        coletaAdiada.set(k, { p, em: Date.now() });
+        // (Codex #44) dois aparelhos com coletas do mesmo pedido: fica a MAIS NOVA (o dia, depois a hora da coleta — como o mesclarPacote);
+        // a cópia velha que chega depois não apaga a que espera o bipe dela
+        const ja = coletaAdiada.get(k), maisNova = (a, b) => (String(a.date || '') !== String(b.date || '') ? String(a.date || '') > String(b.date || '') : (Number(a.colTs) || 0) >= (Number(b.colTs) || 0));
+        if (!ja || !ja.p || maisNova(p, ja.p)) coletaAdiada.set(k, { p, em: Date.now() });
         p = sem;
         if (soRetirado) coletaRecusada.push(k); else coletaEsperando.push(k);
       }

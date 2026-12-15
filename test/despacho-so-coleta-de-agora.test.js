@@ -84,6 +84,28 @@ const DESPACHADO = D.DESPACHADO;
     await scans([bipe('E9', '7009', '10:40', 7000, { loteId: loteDe(col9) })]);
     assert.strictEqual((await info(7009)).coletado, true, 'depois do restart, o bipe fechado reaplica a coleta guardada');
 
+    /* (Codex #44) dois aparelhos com coletas do mesmo pedido esperando o bipe: a copia VELHA que chega depois nao apaga a nova */
+    await pac([pacote(7010, 'E10')], { confirmado: true, idsBling: [7010] });
+    const colB = Date.now(), colA = colB - 3600000;
+    await pac([pacote(7010, 'E10', coletado(colB))]);
+    await pac([pacote(7010, 'E10', coletado(colA))]);
+    await scans([bipe('E10', '7010', '10:50', 7100, { loteId: loteDe(colB) })]);
+    r = await info(7010);
+    assert.deepStrictEqual([r.coletado, r.coletado_em], [true, new Date(colB).toISOString()], 'o bipe da coleta NOVA reaplica a coleta nova');
+    /* (Codex #44) a coleta guardada so sai do disco depois de o pacote coletado gravar */
+    await pac([pacote(7011, 'E11')], { confirmado: true, idsBling: [7011] });
+    const col11 = Date.now();
+    await pac([pacote(7011, 'E11', coletado(col11))]);
+    const pastaA = B.sv.pasta, travaPac = path.join(pastaA, 'shared-packages.json.tmp');
+    fs.mkdirSync(travaPac);   /* (a gravacao dos pacotes passa a falhar) */
+    await scans([bipe('E11', '7011', '10:55', 7200, { loteId: loteDe(col11) })]);
+    const guardadas = JSON.parse(fs.readFileSync(path.join(pastaA, 'coletas-adiadas.json'), 'utf8'));
+    assert.ok(guardadas['7011'], 'o pacote nao gravou: a coleta continua guardada no disco');
+    fs.rmdirSync(travaPac);
+    await B.reiniciar();
+    await scans([]);   /* (o proximo envio de bipes reaplica o que esta guardado) */
+    assert.strictEqual((await info(7011)).coletado, true, 'depois do restart, a coleta guardada volta e pega');
+
     /* ═══ A202 — o pedido reaberto no mesmo dia nao repete o despacho da mesma operacao ═══ */
     await pac([pacote(7002, 'E2')], { confirmado: true, idsBling: [7002] });
     const col3 = Date.now(), L3 = loteDe(col3), Z = bipe('E2', '7002', '11:00', 2000, { loteId: L3 });
