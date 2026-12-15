@@ -54,7 +54,7 @@ const T = require('./_servidor.js');
     const L = 'lote_ml_777', comLote = (b) => Object.assign({}, b, { loteId: L });
     r = await s.pedir('POST', '/sync/scans', { scans: [comLote(X1), comLote(X2), comLote(X3)], removedKeys: [] }, B);
     assert.deepStrictEqual([r.st, r.j], [200, { ok: true, recusados_no_lote: [id(X1)] }], 'a copia COM lote do bipe retirado nao entra — e o aparelho fica sabendo');
-    assert.deepStrictEqual([await info(9801), (await info(9802)).lote_fechado], [{ conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: false, lote_fechado: null }, true], 'o 9801 continua fora; o 9802 fechou');
+    assert.deepStrictEqual([await info(9801), (await info(9802)).lote_fechado], [{ conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: false, lote_fechado: null , retido: false, ciclo: hoje, bipes_de_antes: 0 }, true], 'o 9801 continua fora; o 9802 fechou');
     const ts = Date.now();
     r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9801, 'E1', { status: 'coletado', colT: '10:05', colTs: ts }), pacote(9802, 'E2', { status: 'coletado', colT: '10:05', colTs: ts }), pacote(9803, 'E3', { status: 'coletado', colT: '10:05', colTs: ts, nf: '555' })] }, B);
     assert.deepStrictEqual([r.st, r.j.ok, r.j.coleta_recusada], [200, true, ['9801']], 'o coletado do 9801 (so com bipe retirado) nao pega');

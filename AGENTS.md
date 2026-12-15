@@ -98,6 +98,15 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (`operacaoInvalidada`): nem o plano B do mesmo lote, nem o envio repetido,
   nem uma entrada que tenha ficado na fila — e a recusa do plano B tira da fila
   a entrada do mesmo pedido, na mesma gravação.
+- **Cancelado e retido não viram expedidos** (15/12, item E2): a recusa por
+  **cancelamento** (pela leitura do pedido ou pela lista) também gruda na
+  operação, como a invalidação — guarda os lotes e só vale gravada; o mesmo
+  lote não volta por caminho nenhum. O `/info/expedido` lê só os bipes do
+  **ciclo** do pacote (o dia dele: `ciclo`; os de antes em `bipes_de_antes`;
+  sem o dia e com bipe no histórico, `vinculo_incerto`) e diz `retido: true`
+  pro pacote com problema — lote fechado não é entrega pra ele. Na coleta
+  restaurada, o bipe do pacote que saiu da lista trava o fechamento (pelo
+  código dos cancelados que saíram, ou sem identificação: confira).
 - **Só a coleta de agora despacha** (15/12, item E1 da conferência do Codex):
   o "coletado" de um pacote só pega no servidor com o bipe dele **fechado
   num lote** (senão espera o bipe, em `coletaAdiada` — gravada em

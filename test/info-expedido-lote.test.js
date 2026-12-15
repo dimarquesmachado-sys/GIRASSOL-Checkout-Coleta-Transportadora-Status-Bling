@@ -29,11 +29,11 @@ const T = require('./_servidor.js');
     assert.strictEqual(r.st, 200);
 
     /* sem bipe */
-    assert.deepStrictEqual(await de(5001), { conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: false, lote_fechado: null }, 'sem bipe');
+    assert.deepStrictEqual(await de(5001), { conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: false, lote_fechado: null , retido: false, ciclo: hoje, bipes_de_antes: 0 }, 'sem bipe');
     /* bipado, o lote ainda aberto */
     const X = bipe('ETQ-1', '70001', '10:00', 1000);
     await mandar({ scans: [X], removedKeys: [] });
-    assert.deepStrictEqual(await de(5001), { conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: true, lote_fechado: false }, 'bipado, lote aberto');
+    assert.deepStrictEqual(await de(5001), { conhecido: true, status: 'pendente', coletado: false, coletado_em: null, bipado: true, lote_fechado: false , retido: false, ciclo: hoje, bipes_de_antes: 0 }, 'bipado, lote aberto');
     /* retirado do lote: sem bipe de novo */
     await mandar({ scans: [], removedKeys: [], retiradas: [id(X)] });
     assert.deepStrictEqual([(await de(5001)).bipado, (await de(5001)).lote_fechado], [false, null], 'retirado: sem bipe');
@@ -52,10 +52,12 @@ const T = require('./_servidor.js');
     /* dois bipes do MESMO pedido (o de ontem num lote fechado, o de hoje aberto): algum lote dele fechou */
     const ontem = new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
     await mandar({ scans: [bipe('ETQ-2', '70002', '11:00', 3000), Object.assign(bipe('ETQ-2', '70002', '09:00', 500), { date: ontem, loteId: 'lote_ml_0' })], removedKeys: [] });   /* (o aberto primeiro: nao e "o primeiro bipe" que decide) */
-    assert.deepStrictEqual([(await de(5002)).bipado, (await de(5002)).lote_fechado], [true, true], 'um lote dele fechou (o outro bipe ainda aberto)');
+    /* (15/12 — item E2 da conferencia do Codex: A201 — antes: "algum lote dele fechou") o lote de ONTEM nao decide o pacote de hoje: os
+       bipes sao os do ciclo do pacote (o dia dele); o de ontem fica contado em bipes_de_antes */
+    assert.deepStrictEqual([(await de(5002)).bipado, (await de(5002)).lote_fechado, (await de(5002)).bipes_de_antes], [true, false, 1], 'o lote de ontem nao decide hoje: o bipe de hoje esta aberto');
     /* o pedido que a expedicao nunca viu; varios de uma vez */
     r = (await s.pedir('GET', '/info/expedido?ids=5001,5002,9999&k=' + T.ADMIN_KEY)).j;
-    assert.deepStrictEqual([r.ok, r.pedidos['9999'], r.pedidos['5001'].lote_fechado, r.pedidos['5002'].lote_fechado], [true, { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false, lote_fechado: null }, true, true]);
+    assert.deepStrictEqual([r.ok, r.pedidos['9999'], r.pedidos['5001'].lote_fechado, r.pedidos['5002'].lote_fechado], [true, { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false, lote_fechado: null }, true, false]);
     fim = true;
     console.log('ok — o /info/expedido diz se o lote do bipe fechou: sem bipe (null), bipado com o lote aberto (false), lote fechado (true, mesmo antes do coletado e com outro bipe aberto), retirado do lote (sem bipe de novo), nunca visto (null); os campos de sempre nao mudaram');
   } finally { await s.parar(); try { fs.rmSync(pasta, { recursive: true, force: true }); } catch (e) { /* segue */ } }
