@@ -102,8 +102,12 @@ const T = require('./_servidor.js');
     /* ═══ 5 — o que NAO muda: o pacote sem retirada nenhuma (e o despacho antes de o bipe chegar, a corrida normal) passa ═══ */
     r = await s.pedir('POST', '/despachar', { blingIds: ['9804'], lote: 'lote_ml_779' }, B);
     assert.deepStrictEqual([r.j.total, r.j.recusados], [1, undefined], 'sem retirada: passa (o bipe ainda pode estar chegando)');
-    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9804, 'E4', { status: 'coletado', colT: '10:30', colTs: Date.now() })] }, B);
-    assert.deepStrictEqual([r.j.coleta_recusada, (await info(9804)).coletado], [undefined, true], 'e o coletado dele pega');
+    const col4 = Date.now();
+    r = await s.pedir('POST', '/sync/packages', { packages: [pacote(9804, 'E4', { status: 'coletado', colT: '10:30', colTs: col4 })] }, B);
+    /* (15/12, item E1: A195) o "coletado" sem o bipe fechado do pacote aqui ESPERA o bipe (nao e recusa: o aparelho nao muda nada) */
+    assert.deepStrictEqual([r.j.coleta_recusada, r.j.coleta_esperando_bipe, (await info(9804)).coletado], [undefined, ['9804'], false], 'o coletado dele espera o bipe');
+    await s.pedir('POST', '/sync/scans', { scans: [bipe('E4', '9804', '10:29', 5500, { loteId: 'lote_ml_' + (col4 + 3) })   /* (o lote nasce no mesmo toque do coletado) */], removedKeys: [] }, B);
+    assert.strictEqual((await info(9804)).coletado, true, 'e pega quando o bipe fechado chega');
 
     /* ═══ 6 — o bipe que FECHOU num lote aqui antes da retirada chegar (o B fechou primeiro; a retirada do A, de uma copia velha,
        chegou depois): e registro — a retirada nao o desfaz, e o despacho, o coletado e a conferencia dele seguem valendo ═══ */

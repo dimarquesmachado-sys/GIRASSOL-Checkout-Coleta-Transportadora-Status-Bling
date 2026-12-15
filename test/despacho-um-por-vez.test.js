@@ -54,9 +54,9 @@ const OCUPADO = { error: 'este pedido está sendo despachado agora por outro cam
     f = await B.ate((x) => x.pendentes === 0, 'a rodada do 9801 acabar');
     assert.deepStrictEqual([B.doPedido(9801), B.noBling(9801), doDisco(9801)], [['GET', 'PATCH →' + DESPACHADO], DESPACHADO, []], 'uma leitura, um PATCH, nenhum registro');
     /* a fila DECIDIU: soltou o pedido na hora (sem esperar o intervalo do ritmo, de 700 ms) — a tentativa seguinte do aparelho e
-       atendida (o pedido ja esta despachado: nao repete) */
+       atendida (o pedido ja esta despachado: nao repete) — (15/12, item E1: A202) e a operacao desse lote tem RECIBO: nem le o Bling */
     pb = await B.planoB(9801, false, 'lote_ml_90');
-    assert.deepStrictEqual([pb.st, pb.j, B.doPedido(9801)], [200, { ok: true, jaDespachado: true }, ['GET', 'PATCH →' + DESPACHADO, 'GET']], 'decidido o pedido, o plano B volta a ser atendido');
+    assert.deepStrictEqual([pb.st, pb.j, B.doPedido(9801)], [200, { ok: true, jaDespachado: true, recibo: true }, ['GET', 'PATCH →' + DESPACHADO]], 'decidido o pedido, o plano B volta a ser atendido');
     /* e o pedido que a rodada largou SEM leitura nem intervalo (a lista de cancelados recusou, e a rodada acabou nele): solto no fim da rodada */
     await B.despachar(['9809'], 'lote_ml_89');
     f = await B.ate((x) => x.pendentes === 0 && falhaDe(x, 9809).length === 1, 'o 9809 ser recusado pela lista');
@@ -75,11 +75,12 @@ const OCUPADO = { error: 'este pedido está sendo despachado agora por outro cam
     assert.deepStrictEqual([B.doPedido(9802), B.noBling(9802), naFila(f, 9802).length], [['GET'], 24, 1], 'a fila pulou o 9802 (so a leitura do plano B no Bling) e a entrada dele ficou pra proxima rodada');
     pb = await noAr;
     assert.deepStrictEqual([pb.st, B.noBling(9802), B.doPedido(9802)], [200, DESPACHADO, ['GET', 'PATCH →' + DESPACHADO]], 'o plano B decidiu sozinho, pela leitura dele');
-    /* a entrada que ficou: a rodada seguinte acha o pedido ja despachado e nao repete */
+    /* a entrada que ficou: a rodada seguinte nao repete — (15/12, item E1: A202) o plano B deixou o RECIBO da operacao desse lote, e a
+       fila larga a entrada sem nem ler o Bling */
     B.roteiro({ pedidos: { 9899: 24 } });
     await B.despachar(['9899']);
     f = await B.ate((x) => x.pendentes === 0, 'a rodada seguinte');
-    assert.deepStrictEqual([B.doPedido(9802), doDisco(9802)], [['GET', 'PATCH →' + DESPACHADO, 'GET'], []], 'a fila leu, viu Despachado e deu por resolvido — sem outro PATCH');
+    assert.deepStrictEqual([B.doPedido(9802), doDisco(9802)], [['GET', 'PATCH →' + DESPACHADO], []], 'a fila viu o recibo e deu por resolvido — sem outra leitura nem outro PATCH');
 
     /* ═══ 3 — DOIS PLANOS B do mesmo pedido ao mesmo tempo (dois aparelhos): o segundo recebe 503, sem ler; e a trava solta no fim ═══ */
     B.roteiro({ demora: { 9805: 2500 } });
@@ -92,7 +93,7 @@ const OCUPADO = { error: 'este pedido está sendo despachado agora por outro cam
     pb = await primeiro;
     assert.deepStrictEqual([pb.st, B.noBling(9805), B.doPedido(9805)], [200, DESPACHADO, ['GET', 'PATCH →' + DESPACHADO]]);
     pb = await B.planoB(9805, false, 'lote_ml_93');
-    assert.deepStrictEqual([pb.st, pb.j], [200, { ok: true, jaDespachado: true }], 'o primeiro acabou: a trava soltou');
+    assert.deepStrictEqual([pb.st, pb.j], [200, { ok: true, jaDespachado: true, recibo: true }], 'o primeiro acabou: a trava soltou (e a operacao tem recibo — 15/12, item E1)');
     /* e solta tambem quando o plano B NAO despacha: recusou (409), ou nao conseguiu ler (503 do Bling) — a tentativa seguinte e atendida */
     pb = await B.planoB(9808, false, 'lote_ml_97');
     assert.deepStrictEqual([pb.st, pb.j.mudou], [409, true]);
