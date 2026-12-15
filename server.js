@@ -1110,6 +1110,12 @@ function juntarDecisoes(d) {
 // despacho feito tiram a entrada da fila na mesma gravação): na cópia recuada ela sobrou — sai sem PATCH
 function entradaConsumida(x) {
   const ts = Number(x && x.ts) || 0, id = String(x && x.id);
+  // (Codex #44) a entrada que junta mais de uma coleta (lotes) só sai se CADA lote dela tem decisão (recibo ou registro daquele lote):
+  // o recibo da coleta A não pode levar embora a coleta B, que ainda deve o despacho
+  if (x && Array.isArray(x.lotes) && x.lotes.length) {
+    return x.lotes.every(l => despachoRecibos.some(r => r && String(r.id) === id && Array.isArray(r.lotes) && r.lotes.indexOf(l) !== -1) ||
+      despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts && Array.isArray(f.lotes) && f.lotes.indexOf(l) !== -1));
+  }
   return despachoFalhas.some(f => f && String(f.id) === id && emMs(f.em) >= ts) || despachoRecibos.some(r => r && String(r.id) === id && Number(r.em) >= ts);
 }
 function lerJsonDoDisco(arquivo) {
@@ -1128,13 +1134,15 @@ function loadDespachoFila() {
   if (pr.d) {
     usarCopia(pr.d);   // (as decisões são gravadas depois do principal: nunca têm mais que ele)
   } else if (pr.falta && !fs.existsSync(DESPACHO_FILE + '.bak')) {
-    if (dec.d) juntarDecisoes(dec.d);   // (primeiro boot: nada; ou só as decisões sobraram)
+    if (dec.d) { juntarDecisoes(dec.d); despachoGeracao = Math.max(despachoGeracao, Number(dec.d.ger) || 0); }   // (primeiro boot: nada; ou só as decisões sobraram)
   } else {
     console.error('❌ Fila de despacho ' + (pr.falta ? 'ausente' : 'ilegível (' + pr.erro + ')') + ' — tentando o backup');
     const bk = lerJsonDoDisco(DESPACHO_FILE + '.bak');
     if (bk.d) {
       usarCopia(bk.d);
       if (dec.d) juntarDecisoes(dec.d);
+      // (Codex #44) a geração nunca recua: se as decisões estão numa geração maior que a do .bak, a próxima gravação não reusa o número
+      if (dec.d) despachoGeracao = Math.max(despachoGeracao, Number(dec.d.ger) || 0);
       const antes = despachoFila.length;
       despachoFila = despachoFila.filter(x => !entradaConsumida(x));
       if (antes !== despachoFila.length) console.warn('♻ ' + (antes - despachoFila.length) + ' entrada(s) da fila recuperada já tinham decisão registrada depois — saíram sem despachar');
@@ -1155,7 +1163,7 @@ function loadDespachoFila() {
       // nem o principal nem o .bak: guarda os dois À PARTE antes de qualquer gravação (a próxima passaria por cima) e alerta
       const marca = '.ilegivel-' + Date.now();
       [DESPACHO_FILE, DESPACHO_FILE + '.bak'].forEach(a => { try { if (fs.existsSync(a)) fs.copyFileSync(a, a + marca); } catch (e4) { console.error('❌ Não consegui guardar ' + a + ' à parte:', e4.message); } });
-      if (dec.d) juntarDecisoes(dec.d);
+      if (dec.d) { juntarDecisoes(dec.d); despachoGeracao = Math.max(despachoGeracao, Number(dec.d.ger) || 0); }
       despachoAlerta = { em: new Date().toISOString(), motivo: 'a fila de despacho e o backup não leram — guardados como *' + marca + '; os pendentes de antes não foram recuperados: confira no Bling' };
       console.error('🚨 ALERTA: ' + despachoAlerta.motivo);
     }
