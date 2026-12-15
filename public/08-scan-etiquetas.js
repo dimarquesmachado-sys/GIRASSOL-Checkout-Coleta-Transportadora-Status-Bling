@@ -522,6 +522,7 @@ function salvarSessaoColeta(){
   sv('expv5_sessao_coleta', {
     mkt: activeMkt,
     colSession: colSession,
+    problemas: problemaPkgs.slice(),   // (15/12, auditoria do Codex A204) a retenção vai junto: recarregar não pode mandar o retido pro despacho
     date: todayStr(),
     ts: Date.now()
   });
@@ -598,9 +599,15 @@ function restaurarSessaoColeta(){
     .map(function(s){ return s.etiqueta; });
   if(etiquetas.length===0){ limparSessaoColeta(); return false; }
 
+  // (15/12, auditoria do Codex A204: "Reiniciar a tela perde o problema e manda o pacote retido para despacho") os pacotes
+  // marcados com problema nesta coleta voltam junto — antes só os bipes voltavam, e o fechamento despachava o retido.
+  var salva = ld('expv5_sessao_coleta', null);
+  var problemasSalvos = (salva && salva.mkt===candidatoMkt && salva.date===hoje && Array.isArray(salva.problemas))
+    ? salva.problemas.filter(function(et){ return typeof et==='string' && et; }) : [];   // (o retido pode ser pacote ainda não bipado: vale também)
   if(typeof selectMkt === 'function'){
     selectMkt(candidatoMkt);        // selectMkt zera colSession e roda limpeza de órfãos
     colSession = etiquetas.slice(); // restaura DEPOIS (senão a limpeza apaga)
+    problemaPkgs = problemasSalvos.slice();   // (A204) idem — e ANTES de salvar a sessão, que grava os problemas
     salvarSessaoColeta();
     if(typeof startColetaTimer==='function') startColetaTimer(candidatoDeadline); // retoma com tempo restante
     if(typeof renderPkgList === 'function') renderPkgList();
@@ -614,7 +621,8 @@ function restaurarSessaoColeta(){
     }, 1500);
   } else {
     colSession = etiquetas.slice();
+    problemaPkgs = problemasSalvos.slice();
   }
-  if(typeof toast === 'function') toast('↩ Coleta restaurada: '+etiquetas.length+' pacotes bipados','ok');
+  if(typeof toast === 'function') toast('↩ Coleta restaurada: '+etiquetas.length+' pacotes bipados'+(problemasSalvos.length?' ('+problemasSalvos.length+' com problema, retido'+(problemasSalvos.length>1?'s':'')+')':''),'ok');
   return true;
 }

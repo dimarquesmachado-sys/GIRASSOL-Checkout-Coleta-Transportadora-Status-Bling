@@ -23,10 +23,10 @@ const PUB = path.join(__dirname, '..', 'public');
 const resp = (status, corpo) => ({ ok: status >= 200 && status < 300, status, json: async () => corpo, text: async () => JSON.stringify(corpo) });
 const vazar = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
-function aparelho(extras) {   /* (extras: mais arquivos do app, depois destes — ex.: o 12, pro loadFromServer) */
-  const guardado = {}, chamadas = [], relogio = [], avisos = [];
+function aparelho(extras, jaGuardado) {   /* (extras: mais arquivos do app, depois destes — ex.: o 12, pro loadFromServer; jaGuardado: o armazenamento de um aparelho que recarregou) */
+  const guardado = Object.assign({}, jaGuardado), chamadas = [], relogio = [], avisos = [];
   let responder = () => resp(200, {});
-  const el = () => ({ classList: { remove() {}, add() {} }, style: {}, value: '', innerHTML: '', disabled: false, scrollIntoView() {} });
+  const el = () => ({ classList: { remove() {}, add() {}, contains() { return false; } }, style: {}, value: '', innerHTML: '', disabled: false, scrollIntoView() {} });
   const mundo = {
     console: { log() {}, warn() {}, error() {} },
     localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(guardado, k) ? guardado[k] : null), setItem: (k, v) => { guardado[k] = String(v); }, removeItem: (k) => { delete guardado[k]; } },
@@ -48,7 +48,7 @@ function aparelho(extras) {   /* (extras: mais arquivos do app, depois destes �
   for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js'].concat(extras || [])) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
   /* (o que os outros arquivos do app declaram e estes usam) */
   vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=[]; function getPkgsAtivos(){ return packages.filter(function(p){ return p.date===todayStr(); }); }', mundo);
-  return { mundo, chamadas, relogio, avisos, responde: (f) => { responder = f; },
+  return { mundo, chamadas, relogio, avisos, guardado, responde: (f) => { responder = f; },
     rodar: (codigo) => { const v = vm.runInContext(codigo, mundo); return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); },
     /* roda o que o app agendou ate aqui (na ordem), e devolve de quanto era cada espera */
     passar: async () => { const agora = relogio.splice(0); for (const t of agora) { t.fn(); await vazar(); } return agora.map((t) => t.ms); } };
@@ -181,6 +181,48 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: [81, 82], lote: doLote[0], bipes: { 81: idB('E81', 0), 82: idB('E82', 1) } }]], 'o lote: os dois entregues, sem a marca e com o id DESTE lote (e a identidade do bipe de cada um); o do problema ficou de fora');
   assert.deepStrictEqual(a.rodar('packages.map(function(p){return p.etiqueta+":"+p.status;})'), ['E81:coletado', 'E82:coletado', 'E83:problema']);
   assert.deepStrictEqual(a.rodar('scans.filter(function(s){return s.tipo!=="lote";}).map(function(s){return s.loteId;})'), [doLote[0], doLote[0], doLote[0]], 'e os bipes ganharam o mesmo lote');
+  /* ═══ 6b — (15/12, auditoria do Codex A204: "Reiniciar a tela perde o problema e manda o pacote retido para despacho") A
+     RETENCAO SOBREVIVE A RECARREGAR. Marcou o E92 com problema, a tela recarregou (o aparelho volta so com o que guardou),
+     restaurou a coleta, abriu o fechamento (sem foto: antes, isso zerava os problemas) e fechou: o E92 nao vai pro despacho ═══ */
+  {
+    const COLETA = ['06-render-coleta.js', '08-scan-etiquetas.js'];
+    /* (o que os arquivos de fora destes declaram — camera, cronometro, tela — e aqui nao importa: so o que ainda nao existe) */
+    const FORA = ['setInterval', 'clearInterval', 'stopCamera', 'startCamera', 'clearColetaTimer', 'startColetaTimer', 'pullFromBlingMkt', 'renderProgress', 'renderFotosVeiculo', 'renderHist', 'renderDia'];
+    const aparelhoColeta = (g) => { const z = aparelho(COLETA, g); z.rodar(FORA.map((f) => 'if(typeof ' + f + '!=="function") window.' + f + '=function(){};').join('') + 'true;'); return z; };
+    const agoraTs = Date.now();
+    const P9 = (id, etq) => ({ id, blingId: id, numero: etq, etiqueta: etq, mkt: 'melhorenvio', status: 'pendente', date: hoje, colT: null, obs: '' });
+    const b1 = aparelhoColeta();
+    b1.rodar('currentUser="ana"; packages=' + JSON.stringify([P9(91, 'E91'), P9(92, 'E92')]) + '; activeMkt="melhorenvio"; colSession=["E91","E92"];'
+      + 'scans=' + JSON.stringify(['E91', 'E92'].map((e, i) => ({ etiqueta: e, mkt: 'melhorenvio', date: hoje, time: '11:0' + i, ts: agoraTs - 60000 + i, user: 'ana' }))) + '; svScans(); sv("expv5_pkgs",packages); salvarSessaoColeta();');
+    b1.mundo.addProblema('E92');
+    assert.deepStrictEqual(JSON.parse(b1.guardado.expv5_sessao_coleta).problemas, ['E92'], 'a retencao e guardada na hora de marcar');
+    /* recarregou: o aparelho novo so tem o que o anterior guardou */
+    const b2 = aparelhoColeta(b1.guardado);
+    b2.rodar('currentUser="ana"; packages=ld("expv5_pkgs",[]); scans=ld("expv5_scans",[]);');   /* (o que o init do app faz ao abrir — 12-sync-init) */
+    assert.strictEqual(b2.mundo.restaurarSessaoColeta(), true, 'a coleta foi restaurada');
+    await b2.passar();
+    assert.deepStrictEqual([b2.rodar('colSession.slice().sort()'), b2.rodar('problemaPkgs.slice()')], [['E91', 'E92'], ['E92']], 'recarregou: os bipes E o problema voltaram');
+    b2.mundo.showConfirm();
+    assert.deepStrictEqual(b2.rodar('problemaPkgs.slice()'), ['E92'], 'abrir o fechamento sem foto nao apaga a retencao');
+    b2.rodar('fotosVeiculo=["f1","f2","f3"];');
+    b2.responde(() => resp(200, { ok: true, total: 1 }));
+    b2.mundo.finalizeColeta();
+    await vazar();
+    assert.deepStrictEqual(b2.chamadas.filter((c) => c[1] === '/despachar').map((c) => c[2].blingIds), [[91]], 'fechou depois de recarregar: so o E91 vai pro despacho — o retido fica (o caso do Codex)');
+    /* o que NAO muda: tirar o problema (delProblema) tambem fica guardado, e a coleta nova comeca sem problema */
+    const b3 = aparelhoColeta(b1.guardado);
+    b3.rodar('currentUser="ana"; packages=ld("expv5_pkgs",[]); scans=ld("expv5_scans",[]);'); b3.mundo.restaurarSessaoColeta(); await b3.passar();
+    b3.mundo.delProblema('E92');
+    assert.deepStrictEqual(JSON.parse(b3.guardado.expv5_sessao_coleta).problemas, [], 'tirar o problema tambem fica guardado');
+    /* e a retencao guardada de OUTRA coleta (outro card, ou de outro dia) nao vem pra esta */
+    for (const outra of [{ mkt: 'ml' }, { date: '2020-01-01' }]) {
+      const g = Object.assign({}, b1.guardado, { expv5_sessao_coleta: JSON.stringify(Object.assign(JSON.parse(b1.guardado.expv5_sessao_coleta), outra)) });
+      const b4 = aparelhoColeta(g);
+      b4.rodar('currentUser="ana"; packages=ld("expv5_pkgs",[]); scans=ld("expv5_scans",[]);'); b4.mundo.restaurarSessaoColeta(); await b4.passar();
+      assert.deepStrictEqual(b4.rodar('problemaPkgs.slice()'), [], 'a retencao de outra coleta nao vale aqui: ' + JSON.stringify(outra));
+    }
+  }
+
   /* ═══ 7 — (14/12, revisao do Codex de 14/12) O PACOTE TIRADO DO LOTE EM OUTRO APARELHO. O caso dele: o A tirou o pacote; o B,
      com a copia velha (o download falhou), fechava o lote — contava a entrega e o pedido ia pra Despachado ═══ */
   const montarLote = (b) => {
