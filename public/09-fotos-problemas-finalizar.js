@@ -415,10 +415,14 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
   // Despacho pelo SERVIDOR (robusto: completa mesmo se o app fechar / iPhone descarregar).
   // Antes era setTimeout no cliente — se o funcionário saísse antes dos timers dispararem,
   // os pedidos ficavam presos em VERIFICADO. Fallback local automático se o servidor não responder.
-  if(blingIds.length>0) despacharNoServidor(blingIds,false,loteId,bipesDoLote);   // 13/12: o despacho é DESTE lote (o servidor guarda — a operação invalidada não volta por outro caminho)
+  // (A220) GUARDA o despacho no aparelho ANTES de mandar: sem recibo do servidor ele é reenviado sozinho
+  var guardou = blingIds.length>0 ? guardarDespachoPendente(loteId,blingIds,bipesDoLote,loteDate) : true;
   var mktInfo=MKT[activeMkt]||{n:activeMkt};
-  var msgFinal=mktInfo.n+': '+qtdEntregues+' entregues'+(problemaPkgs.length>0?', '+problemaPkgs.length+' problema(s)':'')+' ✓';
+  // (A220) a entrega física (os pacotes no carro) — o envio ao servidor vem no aviso seguinte, separado
+  var msgFinal='Entrega '+mktInfo.n+': '+qtdEntregues+' no carro'+(problemaPkgs.length>0?', '+problemaPkgs.length+' problema(s)':'')+' ✓'+(blingIds.length>0?' · enviando o despacho…':'');
   toast(msgFinal,'ok');
+  if(!guardou) toast('⚠ Não consegui guardar o despacho neste aparelho — NÃO feche o app até aparecer "o servidor recebeu"','err');
+  if(blingIds.length>0) despacharNoServidor(blingIds,false,loteId,bipesDoLote);   // 13/12: o despacho é DESTE lote (o servidor guarda — a operação invalidada não volta por outro caminho)
   beepSuccess();
   // Sincroniza imediatamente para outros dispositivos verem o histórico
   syncToServer();
@@ -446,22 +450,136 @@ function loteDoBipeDeHoje(p){
 // é por ele que o servidor separa o despacho antigo (barrado) da coleta nova do mesmo pedido (passa).
 // 14/12 (revisão do Codex de 14/12) — `bipes` ({ <blingId>: identidade do bipe }, o fechamento do lote manda): o servidor
 // confere de novo e devolve em `recusados` o pedido cujo bipe foi TIRADO do lote em outro aparelho (aplicarRecusaDoLote).
-function despacharNoServidor(blingIds,reconciliacao,lote,bipes){
+// ═══ O DESPACHO DO LOTE FICA GUARDADO ATÉ O SERVIDOR RECEBER (16/12/2026) ═══
+// Auditoria do Codex A220: "O fechamento sem rede confirma a entrega antes de guardar o despacho". O fechamento sem rede
+// continua valendo (decisão de sempre), mas antes o despacho só existia na memória: o aviso verde saía antes do recibo, o
+// plano B eram temporizadores da página aberta, e com o celular fechado sem rede o pedido ficava em Verificado — no dia
+// seguinte a lista do Bling o devolvia pra "pendente", pra uma coleta nova. Agora o fechamento GRAVA no aparelho o despacho
+// (lote, pedidos e a identidade do bipe de cada um) ANTES de mandar, e ele só sai daqui com o recibo do servidor (2xx).
+// Sem recibo, ele é reenviado a cada sincronização (e ao abrir o app), atravessando a meia-noite; o servidor não repete a
+// operação já concluída (o recibo por lote, A202) — então reenviar é seguro. O pedido de um despacho guardado não volta
+// pra "pendente" pela lista do Bling (05 › despachoAguardando). A tela diz separado: a entrega (no carro), o envio (o
+// servidor recebeu ou ficou guardado) e, no topo, quantos despachos ainda esperam o servidor.
+// (PR #48, Codex) Sem prazo de validade: o aparelho desligado nas férias retoma quando voltar. E o recibo do servidor é o da
+// FILA (o Bling ainda vai ser atualizado): o registro fica como `recebido` e continua protegendo o pedido de voltar pra
+// "pendente" até a lista do Bling (completa) não trazer mais o pedido em Verificado (05 › limparDespachosRecebidos). Enquanto
+// isso, o pedido recebido e ainda em Verificado entra na reconciliação (com o lote e o bipe), como o coletado de hoje.
+var DESP_PEND_KEY='expv5_despachos_pendentes';
+function despachosPendentes(){   // todos: os a enviar e os recebidos que o Bling ainda não confirmou
+  var l=ld(DESP_PEND_KEY,[]);
+  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&typeof x.lote==='string'&&x.lote&&Array.isArray(x.blingIds)&&x.blingIds.length; });
+}
+function despachosAEnviar(l){ return (l||despachosPendentes()).filter(function(x){ return !x.recebido; }); }
+function gravarDespachosPendentes(l){
+  try{ localStorage.setItem(DESP_PEND_KEY,JSON.stringify(l)); mostrarDespachosPendentes(l); return true; }
+  catch(e){ console.error('⚠ não gravou o despacho pendente:',e&&e.message); return false; }
+}
+// → gravou? (sem gravar, o aviso pede pra não fechar o app até o servidor receber)
+function guardarDespachoPendente(lote,blingIds,bipes,dia){
+  var l=despachosPendentes().filter(function(x){ return x.lote!==String(lote); });
+  l.push({ lote:String(lote), blingIds:blingIds.map(String), bipes:bipes||{}, dia:dia, criado:Date.now(), user:currentUser });
+  return gravarDespachosPendentes(l);
+}
+function tirarDespachoPendente(lote){
+  var l=despachosPendentes(), r=l.filter(function(x){ return x.lote!==String(lote); });
+  if(r.length!==l.length) gravarDespachosPendentes(r);
+}
+// o recibo do servidor: o despacho entrou na fila dele — deixa de ser reenviado, mas segue protegendo os pedidos até o Bling
+// confirmar. Os pedidos que o servidor disse já despachados (o recibo da operação) ou recusados saem do registro.
+// `soTirar` (a resposta da RECONCILIAÇÃO): só tira os pedidos já despachados/recusados, sem marcar o resto como recebido — o
+// pedido de operação concluída que voltou pra Verificado (devolução de verdade) deixa de ser protegido e volta pra pendente.
+function receberDespachoPendente(lote,fora,soTirar){
+  var tirar={}; (fora||[]).forEach(function(id){ if(id!=null) tirar[String(id)]=true; });
+  if(soTirar&&!Object.keys(tirar).length) return;
+  var l=despachosPendentes(), mudou=false;
+  l=l.map(function(x){
+    if(x.lote!==String(lote)) return x;
+    var ids=x.blingIds.filter(function(id){ return !tirar[String(id)]; });
+    if(soTirar&&ids.length===x.blingIds.length) return x;
+    mudou=true;
+    return Object.assign({},x,soTirar?{}:{ recebido:x.recebido||Date.now() },{ blingIds:ids });
+  }).filter(function(x){ return x.blingIds.length; });
+  if(mudou) gravarDespachosPendentes(l);
+}
+// (05, a lista COMPLETA do Bling) o pedido recebido que não está mais em Verificado: o Bling confirmou — sai do registro
+function limparDespachosRecebidos(emVerificado){
+  var l=despachosPendentes(), mudou=false;
+  l=l.map(function(x){
+    if(!x.recebido) return x;
+    var ids=x.blingIds.filter(function(id){ return emVerificado[String(id)]; });
+    if(ids.length===x.blingIds.length) return x;
+    mudou=true; return Object.assign({},x,{ blingIds:ids });
+  }).filter(function(x){ return x.blingIds.length; });
+  if(mudou) gravarDespachosPendentes(l);
+}
+function despachoAguardando(blingId){
+  return despachosPendentes().some(function(x){ return x.blingIds.indexOf(String(blingId))!==-1; });
+}
+// (PR #48, Codex) o pacote que veio como "pendente" — do servidor (outro aparelho republicou: o fechamento daqui nunca chegou
+// lá) ou da lista do Bling sem o pacote no cache — e cujo despacho está guardado aqui JÁ SAIU no carro: fica coletado, pra
+// não ir numa coleta nova. → quantos mudou
+function protegerDespachosGuardados(lista){
+  var m={}, n=0;
+  despachosPendentes().forEach(function(x){ x.blingIds.forEach(function(id){ m[String(id)]=x; }); });
+  (lista||packages).forEach(function(p){
+    var x=p&&m[String(p.blingId)];
+    if(!x||p.status!=='pendente') return;
+    p.status='coletado'; p.colT=p.colT||nowTS(); p.colTs=p.colTs||Date.now();
+    p.obs='despacho guardado neste aparelho (lote fechado em '+String(x.dia||'').split('-').reverse().join('/')+')';
+    n++;
+  });
+  return n;
+}
+function mostrarDespachosPendentes(l){
+  var el=document.getElementById('despPend'); if(!el) return;
+  var n=despachosAEnviar(l).length;
+  el.style.display=n?'inline-block':'none';
+  el.textContent=n?'📤 '+n+' a enviar':'';
+  el.title=n?n+' despacho(s) de lote guardado(s) neste aparelho, esperando o servidor receber':'';
+}
+var _enviandoDesp={};   // lote → o envio dele está em andamento (não manda duas vezes ao mesmo tempo)
+function retomarDespachosPendentes(){
+  var l=despachosPendentes();
+  mostrarDespachosPendentes(l);
+  despachosAEnviar(l).forEach(function(x){ if(!_enviandoDesp[x.lote]) despacharNoServidor(x.blingIds,false,x.lote,x.bipes,true); });
+}
+// `retomada` (o reenvio de um despacho guardado): sem resposta, ele só continua guardado — o plano B local (temporizadores
+// desta página) já rodou no fechamento e não é disparado de novo a cada sincronização.
+function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
   var corpo={blingIds:blingIds};
   if(reconciliacao===true) corpo.reconciliacao=true;
   if(lote) corpo.lote=String(lote);
   if(bipes&&typeof bipes==='object'&&Object.keys(bipes).length) corpo.bipes=bipes;
+  var guardado=!!lote&&reconciliacao!==true;   // (A220) o despacho de um fechamento: é ele que fica guardado até o recibo
+  if(guardado) _enviandoDesp[String(lote)]=true;
+  var invalido=false;
   apiFetch('/despachar',{method:'POST',body:JSON.stringify(corpo)})
   .then(function(r){
+    if(guardado) delete _enviandoDesp[String(lote)];
+    if(r.status===400&&guardado){ invalido=true; tirarDespachoPendente(lote); throw new Error('status 400 (pedido inválido — não adianta reenviar)'); }
     if(!r.ok) throw new Error('status '+r.status);
     return r.json();
   })
   .then(function(d){
     console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
+    // (o já despachado, o recusado e — PR #48, Codex — o de operação INVALIDADA no servidor: este não vai mais, e o pedido fica
+    // livre pra uma coleta nova)
+    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[],Array.isArray(d&&d.invalidados)?d.invalidados:[]);
+    if(reconciliacao===true&&lote) receberDespachoPendente(lote,foraD,true);   // (PR #48) a reconciliação também diz o que já foi
+    if(guardado){
+      // o recibo: o servidor gravou (ou já tinha) a operação deste lote — o já despachado e o recusado saem do registro
+      receberDespachoPendente(lote,foraD);
+      toast('📤 Envio: o servidor recebeu o despacho'+(retomada?' guardado':'')+' de '+blingIds.length+' pedido(s) — o Bling é atualizado pela fila','ok');
+    }
     if(d&&Array.isArray(d.recusados)&&d.recusados.length) aplicarRecusaDoLote(d.recusados.map(function(x){ return x&&x.id; }),bipes);
   })
   .catch(function(e){
+    if(guardado) delete _enviandoDesp[String(lote)];
+    if(invalido){ console.error('❌ /despachar recusou o pedido do lote '+lote+': '+e.message); return; }
+    if(retomada===true){ console.warn('⏳ Despacho guardado do lote '+lote+' ainda sem recibo ('+e.message+') — tenta de novo na próxima sincronização'); return; }
     console.warn('⚠ /despachar indisponível ('+e.message+') — usando fallback local');
+    if(guardado&&despachosPendentes().some(function(x){ return x.lote===String(lote); }))
+      toast('⚠ Envio: sem resposta do servidor — o despacho ficou GUARDADO neste aparelho e é reenviado sozinho','warn');
     // plano B local: pedido cancelado no Bling nunca é movido pra Despachado
     blingIds.filter(function(id){ return !canceladosIds[String(id)]; }).forEach(function(id,idx){ setTimeout(function(){updateBlingStatus(id,reconciliacao===true,lote,bipes&&bipes[String(id)]);},idx*1200); });
   });

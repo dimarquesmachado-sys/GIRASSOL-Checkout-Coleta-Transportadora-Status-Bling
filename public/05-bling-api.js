@@ -595,6 +595,8 @@ function pullFromBlingMkt(mkt){
         for(var k=0;k<packages.length;k++){
           if(packages[k].blingId===o.id){existente=packages[k];break;}
         }
+        // (A220, PR #48) o pedido com o despacho guardado que a poda do cache tirou daqui não volta como pendente
+        if(!existente && typeof despachoAguardando==='function' && despachoAguardando(o.id)) return;
         if(!existente){
           // Pedido novo — adiciona
           packages.unshift({
@@ -691,6 +693,7 @@ function pullFromBling(){
       // (pra não mexer em pacotes que o funcionário esteja bipando agora).
       // Fantasma = pedido que já saiu do Verificado (despachado/faturado por fora) mas
       // que o initApp ressuscita pra hoje todo dia. Coletados/problema são preservados.
+      if(buscaOk && typeof limparDespachosRecebidos==='function') limparDespachosRecebidos({});   // (PR #48) nada em Verificado: o Bling confirmou os recebidos
       if(buscaOk && colSession.length===0){
         var antesF=packages.length;
         // Registra os IDs ANTES de filtrar: como a ausência não apaga mais nada no
@@ -790,6 +793,14 @@ function pullFromBling(){
 
     newPkgs.forEach(function(p){
       var ex=existingMap[p.blingId];
+      // 16/12/2026 (auditoria do Codex A220 + PR #48): o pedido com o despacho GUARDADO neste aparelho (fechou sem rede, ou o
+      // servidor recebeu e o Bling ainda não confirmou) não volta pra pendente — o coletado de dia anterior, e também o que a
+      // poda do cache (SYNC_DIAS) já tirou daqui (sem `ex`): o despacho guardado é reenviado / reconciliado (09)
+      // (2ª revisão) e o que veio como pendente (do servidor, republicado por outro aparelho): fica coletado aqui
+      if(typeof despachoAguardando==='function' && despachoAguardando(p.blingId)){
+        if(ex && ex.status==='coletado' && ex.date!==today){ p._aguardaDespacho=true; console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica como está (o envio é refeito)'); return; }
+        if(!ex || ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
+      }
       if(!ex) return; // pacote novo — fica com defaults
       // Preserva campos enriquecidos independente da data
       if(ex.urgente) p.urgente=true; // CRITICAL: preserva flag FLEX/urgente
@@ -830,6 +841,15 @@ function pullFromBling(){
       // Se era de outro dia e não foi devolvido: fica como pendente (novo pull)
     });
 
+    // (PR #48, Codex) o despacho recebido pelo servidor: a lista COMPLETA que não traz mais o pedido em Verificado é a
+    // confirmação do Bling (sai do registro); o que ainda está em Verificado vai pra reconciliação abaixo
+    var emVerificadoD={}, recebidosEm24=[];
+    newPkgs.forEach(function(p){ emVerificadoD[String(p.blingId)]=true; });
+    if(typeof despachosPendentes==='function'){
+      if(buscaOk===true) limparDespachosRecebidos(emVerificadoD);
+      despachosPendentes().forEach(function(x){ if(!x.recebido) return; var ids=x.blingIds.filter(function(id){ return emVerificadoD[String(id)]&&!canceladosIds[String(id)]; }); if(ids.length) recebidosEm24.push({ lote:x.lote, ids:ids, bipes:x.bipes||{} }); });
+    }
+    newPkgs=newPkgs.filter(function(p){ return !p._aguardaDespacho; });   // (A220) a coleta de ontem fica como está
     // ── RECONCILIAÇÃO ──────────────────────────────────────────────────────
     // Pedidos que o app marcou 'coletado' mas que o Bling ainda mostra em VERIFICADO
     // (situação 24) — sinal de que o despacho não pegou. Re-despacha pelo servidor
@@ -841,6 +861,12 @@ function pullFromBling(){
         var ex=existingMap[p.blingId];
         return ex && ex.status==='coletado' && ex.date===today && p.blingStatus===24;
       }).map(function(p){return p.blingId;});
+      // (PR #48, Codex) o despacho guardado que o servidor já recebeu e o Bling ainda mostra em Verificado: reconciliação com o
+      // lote e o bipe dele (o servidor não repete a operação concluída e barra a invalidada)
+      if(recebidosEm24.length&&typeof despacharNoServidor==='function'){
+        window._reconciliouEm=agoraRec;
+        recebidosEm24.forEach(function(x){ var bl={}; x.ids.forEach(function(id){ if(x.bipes[String(id)]) bl[String(id)]=x.bipes[String(id)]; }); despacharNoServidor(x.ids,true,x.lote,bl); });
+      }
       if(presos.length>0){
         window._reconciliouEm=agoraRec;
         console.log('🔧 Reconciliação: '+presos.length+' coletado(s) ainda em Verificado → re-despachando');
