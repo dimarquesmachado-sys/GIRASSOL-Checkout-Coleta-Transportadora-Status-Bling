@@ -36,13 +36,13 @@ function numLimpo(n){ return String(n==null?'':n).replace(/[^0-9A-Za-z\-]/g,'').
 // ele é cruzado com os códigos dos cancelados que saíram (canceladosInfo); sem achar de quem é, também trava (foraDaLista,
 // semIdentificacao): ninguém sabe o que é esse pacote — confira e tire do carro ("Tirei do carro" registra a retirada do bipe).
 function canceladosNoLote(){
-  var out=[], i, today=todayStr();
+  var out=[], i, today=todayStr(), diaColeta=colSessionDate||today;   // (A211) o pacote da coleta de ontem, depois da meia-noite, segue na lista
   for(i=0;i<packages.length;i++){
     if(colSession.indexOf(packages[i].etiqueta)!==-1&&pedidoCancelado(packages[i])) out.push(packages[i]);
   }
   for(var j=0;j<colSession.length;j++){
     var et=colSession[j], naLista=false;
-    for(i=0;i<packages.length;i++){ if(packages[i].etiqueta===et&&packages[i].date===today){ naLista=true; break; } }
+    for(i=0;i<packages.length;i++){ if(packages[i].etiqueta===et&&(packages[i].date===today||packages[i].date===diaColeta)){ naLista=true; break; } }
     if(naLista) continue;
     var c=String(et).toUpperCase().replace(/\s/g,''), info=null;
     for(i=0;i<canceladosInfo.length;i++){ if(codigoDoCancelado(canceladosInfo[i],c)){ info=canceladosInfo[i]; break; } }
@@ -158,8 +158,15 @@ function handleScan(rawCode,photo){
   if(!rawCode||!activeMkt) return;
   /* PR #46 (Codex): a leitura que fica esperando (detalhe/enriquecimento) é DESTA coleta — fechar a coleta (closeColeta) troca a
      geração, e a leitura guardada da coleta abandonada não é reaplicada na próxima */
-  var _ger=geracaoColeta;
-  var _repetir=function(){ if(_ger!==geracaoColeta) return; lastCode=''; handleScan(rawCode, photo); };
+  var _ger=geracaoColeta, _mkt=activeMkt;   // (A208) e do card em que foi lida
+  var _repetir=function(){ if(_ger!==geracaoColeta||_mkt!==activeMkt) return; lastCode=''; handleScan(rawCode, photo); };
+  // 16/12/2026 (auditoria do Codex A211): a coleta tem um dia só. Coleta aberta sem bipe acompanha o relógio; com bipe, depois
+  // da meia-noite não entra bipe de outro dia — fecha esta coleta (com os bipes dela) e abre outra pra bipar.
+  if(colSession.length===0) colSessionDate=todayStr();
+  else if(colSessionDate&&colSessionDate!==todayStr()){
+    showFb('⚠ Virou o dia: esta coleta é de '+colSessionDate.split('-').reverse().slice(0,2).join('/')+'. Finalize ou feche a coleta antes de bipar de novo','err');
+    beepError(); return;
+  }
   var code=rawCode.trim().replace(/\s/g,'');
   var isMagaluQR=false;
 
@@ -372,6 +379,7 @@ function handleScan(rawCode,photo){
     if(semDetalhe.length>0 && !jaTentou && !pullEnriquecendo && typeof detectFlexML==='function'){
       scanRecuperando = true;
       scanRecupPor[code] = Date.now();
+      if(scanPendentes.indexOf(code)===-1) scanPendentes.push(code);   // (A208) a leitura em espera: se a coleta mudar, o aviso de bipar de novo
       // poda simples pra o mapa não crescer sem fim ao longo do dia
       var _ks=Object.keys(scanRecupPor);
       if(_ks.length>300){ _ks.slice(0,100).forEach(function(k){ delete scanRecupPor[k]; }); }
@@ -381,6 +389,7 @@ function handleScan(rawCode,photo){
       detectFlexML(semDetalhe, function(){
         clearTimeout(_destrava);
         scanRecuperando = false;
+        var ixR=scanPendentes.indexOf(code); if(ixR!==-1) scanPendentes.splice(ixR,1);
         _repetir();                  // ignora o debounce: é a MESMA leitura, de propósito (e só na mesma coleta)
       });
       return;
@@ -584,7 +593,7 @@ function salvarSessaoColeta(){
     mkt: activeMkt,
     colSession: colSession,
     problemas: problemaPkgs.slice(),   // (15/12, auditoria do Codex A204) a retenção vai junto: recarregar não pode mandar o retido pro despacho
-    date: todayStr(),
+    date: colSessionDate||todayStr(),   // (A211) o dia da coleta
     ts: Date.now()
   });
 }
@@ -668,15 +677,22 @@ function restaurarSessaoColeta(){
   if(typeof selectMkt === 'function'){
     selectMkt(candidatoMkt);        // selectMkt zera colSession e roda limpeza de órfãos
     colSession = etiquetas.slice(); // restaura DEPOIS (senão a limpeza apaga)
+    colSessionDate = hoje;          // (A211) os bipes restaurados são de hoje
     problemaPkgs = problemasSalvos.slice();   // (A204) idem — e ANTES de salvar a sessão, que grava os problemas
     salvarSessaoColeta();
     if(typeof startColetaTimer==='function') startColetaTimer(candidatoDeadline); // retoma com tempo restante
     if(typeof renderPkgList === 'function') renderPkgList();
     if(typeof renderProgress === 'function') renderProgress();
     // Reaplica após o pullFromBlingMkt do selectMkt terminar (recarrega pacotes)
+    // 16/12/2026 (auditoria do Codex A209: "A restauração substitui a lista de bipes feita logo após reabrir"): antes o
+    // temporizador TROCAVA a lista pela foto da restauração — o bipe feito nesse 1,5 s sumia da lista que fecha o lote (e
+    // ficava no histórico). Agora ele só tira da lista ATUAL as restauradas que perderam o bipe, e só se a coleta ainda for a
+    // mesma (fechou ou trocou de card nesse meio: não reabre nada).
+    var _gerR=geracaoColeta;
     setTimeout(function(){
+      if(_gerR!==geracaoColeta||activeMkt!==candidatoMkt) return;
       // (13/12) só as que AINDA têm o bipe: a retirada que chegou do servidor nesse meio não volta pro lote
-      colSession = etiquetas.filter(temBipeAbertoHoje);
+      colSession = colSession.filter(function(et){ return etiquetas.indexOf(et)===-1 || temBipeAbertoHoje(et); });
       if(typeof renderPkgList === 'function') renderPkgList();
       if(typeof renderProgress === 'function') renderProgress();
     }, 1500);

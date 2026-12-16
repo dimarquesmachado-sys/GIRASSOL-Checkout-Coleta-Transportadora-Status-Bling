@@ -190,12 +190,23 @@ function syncToServer(confirmadoPeloBling){
   }
 }
 
+// 16/12/2026 (auditoria do Codex A218: "O aparelho dá por confiável uma resposta HTTP de erro"): só é download a resposta 200
+// com as listas do servidor. Antes um 503 (ou um objeto de erro) virava "baixou": as listas que faltavam viravam vazias,
+// `baseConfiavel` ligava (a base antiga do aparelho ia pro servidor), a busca no Bling seguia e o histórico ficava marcado como
+// completo. Agora status fora de 2xx, corpo que não é objeto, lista que falta ou sem dizer o escopo = falhou (cb(false)) — e
+// nada é mexido. O escopo vai junto: só é histórico INTEIRO a resposta que diz `completo: true`.
+function respostaSyncValida(d){
+  return !!d && typeof d==='object' && !Array.isArray(d)
+    && Array.isArray(d.packages) && Array.isArray(d.scans) && Array.isArray(d.removidos) && Array.isArray(d.retirados)
+    && typeof d.completo==='boolean';
+}
 function loadFromServer(cb, completo){
   // Por padrão baixa só a janela recente. O histórico inteiro só vem quando a tela
   // de Histórico pede (completo=true) — antes vinha em TODO ciclo de 30s.
   apiFetch('/sync/data' + (completo ? '?full=1' : ''))
-  .then(function(r){return r.json();})
+  .then(function(r){ if(!r||!r.ok) throw new Error('sync/data HTTP '+(r&&r.status)); return r.json(); })
   .then(function(d){
+    if(!respostaSyncValida(d)) throw new Error('sync/data: resposta sem as listas do servidor');
     var serverPkgs=d.packages||[];
     var serverScans=d.scans||[];
     var today=todayStr();
@@ -368,9 +379,9 @@ function loadFromServer(cb, completo){
       try{ acertarLoteDepoisDaRetirada(retiradosFora); }catch(eR2){ console.warn('⚠ retiradas (lote):',eR2&&eR2.message); }
     }
     baseConfiavel = true;  // a partir daqui é seguro publicar
-    if(cb) cb(true);   // baixou com sucesso
+    if(cb) cb(true, d.completo===true);   // baixou com sucesso (e se veio o histórico inteiro — A218)
   })
-  .catch(function(){if(cb) cb(false);});   // falhou: quem chamou decide
+  .catch(function(e){ console.warn('⚠ loadFromServer: '+((e&&e.message)||e)+' — base local fica pendente (não publica)'); if(cb) cb(false, false); });   // falhou: quem chamou decide
 }
 
 function renderActiveUsers(activeUsers){

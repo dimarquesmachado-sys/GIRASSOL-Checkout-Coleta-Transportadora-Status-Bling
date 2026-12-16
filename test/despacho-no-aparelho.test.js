@@ -366,7 +366,7 @@ const patch = (id, rec, lote) => ['PATCH', DESP.replace('%', id) + (rec ? '?reco
   /* o loadFromServer de verdade (o 12): o lote daqui ganha a recusa de lá, e fica gravado */
   a = aparelho(['12-sync-init.js']);
   a.rodar('scans=' + JSON.stringify([L7({ _sv: 1 })]) + ';packages=[];');
-  a.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: [], scans: [L7({ qtd: 2, recusados: ['85'], descontados: ['85'] })] }) : resp(200, { ok: true })));
+  a.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: [], scans: [L7({ qtd: 2, recusados: ['85'], descontados: ['85'] })], removidos: [], retirados: [], completo: false }) : resp(200, { ok: true })));
   let baixou = null; a.mundo.loadFromServer((ok) => { baixou = ok; }); await vazar();
   assert.deepStrictEqual([baixou, a.rodar('scans.filter(function(s){return s.tipo==="lote";}).map(function(s){return [s.qtd,s.recusados];})'), JSON.parse(a.rodar('localStorage.getItem("expv5_scans")') || '[]').filter((x) => x.tipo === 'lote').map((x) => x.qtd)],
     [true, [[2, ['85']]], [2]], 'o lote que este aparelho já tinha: o total corrigido chega aqui (e fica gravado)');

@@ -92,31 +92,45 @@ function renderMktGrid(){
   document.getElementById('mktGrid').innerHTML=cards.join('');
 }
 
+// 16/12/2026 (auditoria do Codex A210: "O X do cartão descarta a coleta sem o aviso usado na troca de cartão"): TODA saída
+// manual de uma coleta com bipes passa pela MESMA confirmação — o toque no card aberto, a troca de card e o X. Desistir mantém
+// tudo como estava (bipes, fotos, problemas e o prazo). A finalização (09 › finalizeColeta) e a expiração por 25 min parada
+// (startColetaTimer) fecham direto, sem perguntar: não são toque acidental.
+function confirmarDescarteColeta(trocando){
+  if(colSession.length===0) return true;
+  if(trocando) return confirm('⚠ ATENÇÃO\n\nVocê tem '+colSession.length+' pacote(s) bipado(s) em '+((MKT[activeMkt]||{}).n||activeMkt||'')+' que ainda NÃO foram despachados.\n\nTrocar de card agora vai DESCARTAR esses bipes.\n\n👉 Para despachar, finalize a coleta (botão verde) antes de trocar.\n\nTrocar e descartar mesmo assim?');
+  return confirm('⚠ ATENÇÃO\n\nVocê tem '+colSession.length+' pacote(s) JÁ bipado(s) aqui que ainda NÃO foram despachados.\n\nSe fechar agora, esses bipes serão DESCARTADOS e os pacotes NÃO serão despachados.\n\n👉 Para despachar, finalize a coleta (botão verde) em vez de fechar.\n\nFechar e descartar mesmo assim?');
+}
+// o X do card (index.html) e o toque no card aberto
+function fecharColetaManual(){
+  if(!activeMkt) return;
+  if(!confirmarDescarteColeta(false)) return;   // desistiu: o card fica aberto, com os bipes intactos
+  closeColeta();
+}
+// 16/12/2026 (auditoria do Codex A208: "A leitura adiada entra em outra coleta"): a coleta mudou (fechou, trocou de card,
+// expirou) — a leitura que esperava dados do Bling era da coleta anterior e não entra nesta. Avisa que é pra bipar de novo.
+function novaGeracaoColeta(){
+  geracaoColeta++;
+  if(scanPendentes.length){
+    var n=scanPendentes.length;
+    scanPendentes=[];
+    toast('⚠ '+n+' leitura(s) que esperavam os dados do Bling ficaram de fora — bipe de novo','warn');
+  }
+}
+
 function selectMkt(mkt){
   // ── Clique no card que JÁ está ativo (toggle para fechar) ──
-  if(activeMkt===mkt){
-    // PROTEÇÃO: se há pacotes bipados nesta sessão, confirma antes de descartar.
-    // Evita perda acidental — ex: o funcionário reabre o app, o sistema restaura a
-    // tela de bipagem onde ele parou, e ele clica no card por reflexo, zerando tudo.
-    if(colSession.length>0){
-      if(!confirm('⚠ ATENÇÃO\n\nVocê tem '+colSession.length+' pacote(s) JÁ bipado(s) aqui que ainda NÃO foram despachados.\n\nSe fechar agora, esses bipes serão DESCARTADOS e os pacotes NÃO serão despachados.\n\n👉 Para despachar, finalize a coleta (botão verde) em vez de fechar.\n\nFechar e descartar mesmo assim?')){
-        return; // funcionário cancelou — mantém o card aberto com os bipes intactos
-      }
-    }
-    closeColeta();
-    return;
-  }
+  // PROTEÇÃO: se há pacotes bipados nesta sessão, confirma antes de descartar.
+  // Evita perda acidental — ex: o funcionário reabre o app, o sistema restaura a
+  // tela de bipagem onde ele parou, e ele clica no card por reflexo, zerando tudo.
+  if(activeMkt===mkt){ fecharColetaManual(); return; }
   if(_tirando_fotos) return; // Não muda de card durante captura de fotos
   // PROTEÇÃO: trocar para OUTRO card com bipes não finalizados também os descarta.
   // Confirma antes (mesmo risco de perda acidental ao clicar em outro card sem querer).
-  if(colSession.length>0){
-    if(!confirm('⚠ ATENÇÃO\n\nVocê tem '+colSession.length+' pacote(s) bipado(s) em '+((MKT[activeMkt]||{}).n||activeMkt||'')+' que ainda NÃO foram despachados.\n\nTrocar de card agora vai DESCARTAR esses bipes.\n\n👉 Para despachar, finalize a coleta (botão verde) antes de trocar.\n\nTrocar e descartar mesmo assim?')){
-      return; // funcionário cancelou — fica no card atual, bipes intactos
-    }
-  }
+  if(!confirmarDescarteColeta(true)) return; // funcionário cancelou — fica no card atual, bipes intactos
   // Limpa scans da sessão atual ANTES de trocar de card (evita órfãos duplicados)
   if(colSession.length>0){
-    var todayK=todayStr();
+    var todayK=colSessionDate||todayStr();   // (A211) os bipes abertos são do dia da coleta
     var removeu=false;
     for(var iK=scans.length-1;iK>=0;iK--){
       if(scans[iK].tipo==='lote') continue;
@@ -134,7 +148,8 @@ function selectMkt(mkt){
     }
   }
   stopCamera();
-  activeMkt=mkt; colSession=[]; scanPaused=false; encerrandoParcial=false; fotosVeiculo=[]; problemaPkgs=[];
+  novaGeracaoColeta();   // (A208) a leitura em espera da coleta anterior não entra nesta
+  activeMkt=mkt; colSession=[]; colSessionDate=todayStr(); scanPaused=false; encerrandoParcial=false; fotosVeiculo=[]; problemaPkgs=[];
   clearColetaTimer(); // Limpa timer anterior se houver
   ['wrongAlert','confirmArea','missingArea','motivoArea','desfazerBar'].forEach(function(id){document.getElementById(id).classList.remove('show');});
   document.getElementById('encerrarBtn').classList.remove('show');
@@ -159,7 +174,7 @@ function closeColeta(){
   // Remove os scans da sessão atual que NÃO foram finalizados em lote
   // (evita duplicatas ao re-bipar a mesma etiqueta depois)
   if(colSession.length>0){
-    var today=todayStr();
+    var today=colSessionDate||todayStr();   // (A211) os bipes abertos são do dia da coleta
     var removeu2=false;
     for(var i=scans.length-1;i>=0;i--){
       if(scans[i].tipo==='lote') continue;
@@ -176,9 +191,8 @@ function closeColeta(){
       syncToServer(); // propaga limpeza para o servidor (evita scan órfão voltar)
     }
   }
-  activeMkt=''; colSession=[]; scanPaused=false; encerrandoParcial=false;
-  geracaoColeta++;   // PR #46 (Codex): as leituras guardadas desta coleta não voltam na próxima
-  scanPendentes=[];
+  activeMkt=''; colSession=[]; colSessionDate=''; scanPaused=false; encerrandoParcial=false;
+  novaGeracaoColeta();   // PR #46 + A208 (Codex): as leituras guardadas desta coleta não voltam na próxima (e o aviso de bipar de novo)
   if(typeof limparSessaoColeta==='function') limparSessaoColeta(); // limpa sessão restaurável
   if(typeof limparVolumesLidos==='function') limparVolumesLidos();   // PR #46 (Codex, A207): volume lido numa coleta abandonada não vale na próxima
   clearColetaTimer();
