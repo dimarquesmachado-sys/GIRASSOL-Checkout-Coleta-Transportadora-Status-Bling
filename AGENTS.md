@@ -65,7 +65,8 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    sem repetir o plano B). O recibo é o da FILA: o registro fica `recebido` e o pedido não volta pra "pendente" pela lista
    do Bling (05 › `despachoAguardando`) até a lista COMPLETA não trazê-lo em Verificado; enquanto isso, ele entra na
    reconciliação com o lote e o bipe dele, e o "já despachado"/recusado/`invalidados` da resposta sai do registro. A
-   proteção vale também sem o pacote no cache (podado pelo SYNC_DIAS), no pull geral e no do card.
+   proteção vale também sem o pacote no cache (podado pelo SYNC_DIAS), no pull geral e no do card, e o pendente que o
+   download traz pro pedido guardado fica coletado (09 › `protegerDespachosGuardados`).
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

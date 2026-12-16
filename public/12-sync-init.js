@@ -378,6 +378,8 @@ function loadFromServer(cb, completo){
     if(retiradosFora.length){
       try{ acertarLoteDepoisDaRetirada(retiradosFora); }catch(eR2){ console.warn('⚠ retiradas (lote):',eR2&&eR2.message); }
     }
+    // (A220, PR #48 — Codex) o pedido do despacho guardado aqui que o servidor trouxe como pendente: fica coletado
+    if(typeof protegerDespachosGuardados==='function' && protegerDespachosGuardados()) sv('expv5_pkgs',packages);
     baseConfiavel = true;  // a partir daqui é seguro publicar
     if(cb) cb(true, d.completo===true);   // baixou com sucesso (e se veio o histórico inteiro — A218)
   })

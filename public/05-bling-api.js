@@ -796,10 +796,10 @@ function pullFromBling(){
       // 16/12/2026 (auditoria do Codex A220 + PR #48): o pedido com o despacho GUARDADO neste aparelho (fechou sem rede, ou o
       // servidor recebeu e o Bling ainda não confirmou) não volta pra pendente — o coletado de dia anterior, e também o que a
       // poda do cache (SYNC_DIAS) já tirou daqui (sem `ex`): o despacho guardado é reenviado / reconciliado (09)
-      if((!ex || (ex.status==='coletado' && ex.date!==today)) && typeof despachoAguardando==='function' && despachoAguardando(p.blingId)){
-        p._aguardaDespacho=true;
-        console.log('📤 #'+p.numero+' com o despacho guardado — não volta pra pendente (o envio é refeito)');
-        return;
+      // (2ª revisão) e o que veio como pendente (do servidor, republicado por outro aparelho): fica coletado aqui
+      if(typeof despachoAguardando==='function' && despachoAguardando(p.blingId)){
+        if(ex && ex.status==='coletado' && ex.date!==today){ p._aguardaDespacho=true; console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica como está (o envio é refeito)'); return; }
+        if(!ex || ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
       }
       if(!ex) return; // pacote novo — fica com defaults
       // Preserva campos enriquecidos independente da data

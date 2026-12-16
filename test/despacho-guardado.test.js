@@ -12,7 +12,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const resp = (status, corpo) => ({ ok: status >= 200 && status < 300, status, json: async () => corpo, text: async () => JSON.stringify(corpo) });
 const vazar = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
-function aparelho(jaGuardado) {
+function aparelho(jaGuardado, extras) {
   const guardado = Object.assign({}, jaGuardado), chamadas = [], relogio = [], avisos = [], els = {};
   let responder = () => resp(200, {});
   const el = () => ({ classList: { remove() {}, add() {}, contains() { return false; } }, style: {}, value: '', innerHTML: '', textContent: '', disabled: false, scrollIntoView() {} });
@@ -33,7 +33,7 @@ function aparelho(jaGuardado) {
   };
   mundo.window = mundo;
   vm.createContext(mundo);
-  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
+  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js'].concat(extras || [])) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
   vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=[]; function getPkgsAtivos(){ return packages.filter(function(p){ return p.date===todayStr(); }); }', mundo);
   return { mundo, chamadas, relogio, avisos, guardado, els, responde: (f) => { responder = f; },
     rodar: (codigo) => { const v = vm.runInContext(codigo, mundo); return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); },
@@ -77,11 +77,32 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
   { const b = aparelho(ontemGuardado);
     b.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=[];scans=[];');
     b.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
-    b.mundo.pullFromBling(); await vazar();
-    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).length'), 0, '(PR #48) sem o pacote no cache: o pedido do despacho guardado não volta como pendente (pull geral)');
     const mkt = b.rodar('Object.keys(MKT_TO_LOJA)[0]');
     b.mundo.pullFromBlingMkt(mkt); await vazar();
-    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).length'), 0, '(PR #48) nem pelo pull do card'); }
+    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).length'), 0, '(PR #48) sem o pacote no cache: o pull do card não traz o pedido do despacho guardado como pendente');
+    b.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'],
+      '(PR #48) nem o pull geral: o pedido do despacho guardado entra como coletado, não pendente'); }
+  /* (PR #48, Codex — 2ª revisão) OUTRO aparelho republicou o pedido como pendente de hoje (o fechamento daqui nunca chegou ao
+     servidor): o download traz pendente e o pull também — aqui ele fica coletado */
+  { const b = aparelho(ontemGuardado, ['12-sync-init.js']);
+    b.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=[];scans=[];baseConfiavel=false;');
+    const doServidorF = () => [81, 82].map((id) => ({ id, blingId: id, numero: 'E' + id, etiqueta: 'E' + id, mkt: 'melhorenvio', status: 'pendente', date: D1, obs: '' }));
+    b.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: doServidorF(), scans: [], removidos: [], retirados: [], completo: false })
+      : c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+    let ok = null; b.mundo.loadFromServer((x) => { ok = x; }); await vazar();
+    assert.deepStrictEqual([ok, b.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()')], [true, ['81:coletado', '82:coletado']],
+      '(PR #48) o pendente restaurado do servidor fica coletado aqui (o despacho dele está guardado)');
+    b.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) e o pull não o devolve pra pendente');
+    /* o pull com o pacote AINDA pendente no cache (antes de qualquer download): também fica coletado */
+    const c2 = aparelho(ontemGuardado);
+    c2.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];packages=' + JSON.stringify(doServidorF()) + ';');
+    c2.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+    c2.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(c2.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) o pendente do cache, no pull: fica coletado');
+    const livre = b.rodar('protegerDespachosGuardados([{blingId:99,status:"pendente"}])');
+    assert.strictEqual(livre, 0, 'o pedido sem despacho guardado não é mexido'); }
   /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */
   a.chamadas.length = 0; a.relogio.length = 0;
   a.responde(() => resp(503, {}));

@@ -515,6 +515,21 @@ function limparDespachosRecebidos(emVerificado){
 function despachoAguardando(blingId){
   return despachosPendentes().some(function(x){ return x.blingIds.indexOf(String(blingId))!==-1; });
 }
+// (PR #48, Codex) o pacote que veio como "pendente" — do servidor (outro aparelho republicou: o fechamento daqui nunca chegou
+// lá) ou da lista do Bling sem o pacote no cache — e cujo despacho está guardado aqui JÁ SAIU no carro: fica coletado, pra
+// não ir numa coleta nova. → quantos mudou
+function protegerDespachosGuardados(lista){
+  var m={}, n=0;
+  despachosPendentes().forEach(function(x){ x.blingIds.forEach(function(id){ m[String(id)]=x; }); });
+  (lista||packages).forEach(function(p){
+    var x=p&&m[String(p.blingId)];
+    if(!x||p.status!=='pendente') return;
+    p.status='coletado'; p.colT=p.colT||nowTS(); p.colTs=p.colTs||Date.now();
+    p.obs='despacho guardado neste aparelho (lote fechado em '+String(x.dia||'').split('-').reverse().join('/')+')';
+    n++;
+  });
+  return n;
+}
 function mostrarDespachosPendentes(l){
   var el=document.getElementById('despPend'); if(!el) return;
   var n=despachosAEnviar(l).length;
