@@ -95,12 +95,43 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
       '(PR #48) o pendente restaurado do servidor fica coletado aqui (o despacho dele está guardado)');
     b.mundo.pullFromBling(); await vazar();
     assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) e o pull não o devolve pra pendente');
+    /* (PR #49, Codex) o pendente protegido no pull guarda os campos enriquecidos (volumes, códigos de bipe): se voltar pendente, a
+       conferência dos volumes continua exigida; e o JÁ DESPACHADO da reconciliação também solta o pacote só-protegido */
+    { const c3 = aparelho(ontemGuardado);
+      c3.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];packages=' + JSON.stringify(doServidorF().map((p) => Object.assign(p, { qtdVolumes: 3, volumes: ['V1', 'V2', 'V3'], codigosBip: ['CB' + p.blingId] }))) + ';');
+      c3.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+      c3.mundo.pullFromBling(); await vazar();
+      assert.deepStrictEqual(c3.rodar('packages.map(function(p){return [p.blingId,p.status,p.qtdVolumes,p.volumes.length,p.codigosBip[0]].join(":");}).sort()'), ['81:coletado:3:3:CB81', '82:coletado:3:3:CB82'],
+        '(PR #49) protegido no pull, sem perder volumes nem códigos de bipe');
+      c3.responde(() => resp(200, { ok: true, total: 0, invalidados: ['81'], ja_despachados: ['82'] }));
+      c3.mundo.despacharNoServidor(['81', '82'], true, lote, {}); await vazar();
+      assert.deepStrictEqual(c3.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.qtdVolumes;}).sort()'), ['81:pendente:3', '82:pendente:3'],
+        '(PR #49) invalidado e já despachado: o só-protegido volta pendente, com os volumes'); }
     /* o pull com o pacote AINDA pendente no cache (antes de qualquer download): também fica coletado */
     const c2 = aparelho(ontemGuardado);
     c2.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];packages=' + JSON.stringify(doServidorF()) + ';');
     c2.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
     c2.mundo.pullFromBling(); await vazar();
     assert.deepStrictEqual(c2.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) o pendente do cache, no pull: fica coletado');
+    /* (PR #49, Codex) outro aparelho fez uma coleta NOVA de verdade (mais recente): adotada no download, a marca da proteção antiga
+       sai — a invalidação do lote antigo não desfaz a coleta nova */
+    { const c4 = aparelho(ontemGuardado, ['12-sync-init.js']);
+      c4.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];baseConfiavel=true;packages=' + JSON.stringify(doServidorF()) + ';protegerDespachosGuardados();');
+      const novaColeta = doServidorF().map((p) => Object.assign(p, { status: 'coletado', colT: '15:00', colTs: Date.now() + 60000, obs: 'coleta nova' }));
+      c4.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: novaColeta, scans: [], removidos: [], retirados: [], completo: false }) : resp(503, {})));
+      c4.mundo.loadFromServer(() => {}); await vazar();
+      assert.deepStrictEqual([c4.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',["81","82"])'), c4.rodar('packages.map(function(p){return p.status+":"+p.obs;})')], [0, ['coletado:coleta nova', 'coletado:coleta nova']],
+        '(PR #49) a coleta nova adotada do servidor não volta pendente com a invalidação do lote antigo'); }
+    /* (PR #49, Codex) a cópia protegida já foi pro servidor: liberada aqui, o download seguinte (o servidor ainda com o coletado da
+       proteção) não a traz de volta — a liberação é a transição mais recente */
+    { const c5 = aparelho(ontemGuardado, ['12-sync-init.js']);
+      c5.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];baseConfiavel=true;packages=' + JSON.stringify(doServidorF()) + ';protegerDespachosGuardados();packages.forEach(function(p){p.colTs-=60000;});');   /* (a proteção foi há 1 min) */
+      const copiaNoServidor = c5.rodar('packages');
+      c5.rodar('receberDespachoPendente(' + JSON.stringify(lote) + ',["81","82"],true);0');   /* (o servidor invalidou: o registro sai) */
+      assert.strictEqual(c5.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',["81","82"])'), 2);
+      c5.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: copiaNoServidor, scans: [], removidos: [], retirados: [], completo: false }) : resp(503, {})));
+      c5.mundo.loadFromServer(() => {}); await vazar();
+      assert.deepStrictEqual(c5.rodar('packages.map(function(p){return p.status;})'), ['pendente', 'pendente'], '(PR #49) o download não desfaz a liberação (a cópia protegida do servidor é mais velha)'); }
     const livre = b.rodar('protegerDespachosGuardados([{blingId:99,status:"pendente"}])');
     assert.strictEqual(livre, 0, 'o pedido sem despacho guardado não é mexido'); }
   /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */
@@ -172,6 +203,29 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
   a.responde(() => resp(200, { ok: true, total: 1, invalidados: ['82'] }));
   a.mundo.retomarDespachosPendentes(); await vazar();
   assert.deepStrictEqual(a.pendentes().map((x) => x.blingIds), [['81']], '(PR #48) no reenvio do guardado também');
+  /* (PR #48, 5ª revisão) o pacote que só estava coletado por causa da proteção (reconstruído sem cache) volta pendente quando o
+     servidor invalida a operação — ou diz que ela é velha demais pra saber (`expirados`, com o aviso); o de coleta de verdade não */
+  { const b = aparelho(ontemGuardado);
+    b.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=[];scans=[];');
+    b.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+    b.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.protegidoDespacho;}).sort()'), ['81:coletado:' + lote, '82:coletado:' + lote], 'reconstruído: coletado pela proteção (com a marca)');
+    b.mundo.pullFromBling(); await vazar();   /* (PR #49, Codex) um 2º pull no mesmo dia: a marca atravessa o merge */
+    assert.deepStrictEqual(b.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.protegidoDespacho;}).sort()'), ['81:coletado:' + lote, '82:coletado:' + lote], '(PR #49) o 2º pull do dia mantém a marca da proteção');
+    b.responde(() => resp(200, { ok: true, total: 0, invalidados: ['81'], expirados: ['82'] }));
+    b.mundo.despacharNoServidor(['81', '82'], true, lote, {}); await vazar();
+    assert.deepStrictEqual([b.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), b.pendentes().length], [['81:pendente', '82:pendente'], 0],
+      '(PR #48, 5ª revisão) invalidado / expirado: o registro sai e o pacote reconstruído volta pendente — livre pra coleta nova');
+    assert.ok(b.avisos.some((x) => /Despacho antigo .*NÃO reenviado \(1 pedido/.test(x[0]) && x[1] === 'err'), '(PR #48) o expirado avisa pra conferir no Bling');
+    b.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+    b.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:pendente', '82:pendente'], 'e o pull seguinte não o prende de novo');
+    /* a coleta de verdade (o fechamento) tira a marca: a invalidação velha não a desfaz */
+    b.rodar('packages[0].protegidoDespacho=' + JSON.stringify(lote) + ';activeMkt="melhorenvio";colSession=[packages[0].etiqueta];colSessionDate=todayStr();problemaPkgs=[];encerrandoParcial=true;fotosVeiculo=["a","b","c"];packages[0].mkt="melhorenvio";'
+      + 'scans=[{etiqueta:packages[0].etiqueta,mkt:"melhorenvio",date:todayStr(),time:"12:00",ts:5000,user:"ana"}];');
+    b.responde(() => resp(200, { ok: true, total: 1 }));
+    b.mundo.finalizeColeta(true); await vazar();
+    assert.strictEqual(b.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',[String(packages[0].blingId)])'), 0, '(PR #48) a coleta de verdade não volta pendente por uma invalidação da proteção antiga'); }
   /* nada em Verificado (lista completa vazia): os recebidos saem */
   a = aparelho(ontemGuardado);
   a.responde(() => resp(200, { ok: true, total: 2 }));

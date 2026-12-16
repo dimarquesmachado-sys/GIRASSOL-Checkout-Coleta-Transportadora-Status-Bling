@@ -1076,10 +1076,23 @@ let despachoGeracao = 0;
 let despachoAlerta = null;   // o que a recuperação da fila não conseguiu garantir (rota admin)
 const RECIBO_TTL = 45 * 24 * 60 * 60 * 1000;
 const RECIBOS_MAX = 5000;
+// (PR #48) `recibosPodadosAte`: o recibo mais novo que a poda já tirou — operação de lote fechado até essa hora não dá mais pra
+// saber se foi despachada (loteSemRecibo). Gravado junto dos recibos.
+let recibosPodadosAte = 0;
 function podarRecibos() {
   const lim = Date.now() - RECIBO_TTL;
-  despachoRecibos = despachoRecibos.filter(r => r && Number(r.em) >= lim);
-  if (despachoRecibos.length > RECIBOS_MAX) despachoRecibos = despachoRecibos.slice(-RECIBOS_MAX);
+  const marcar = (r) => { const e = Number(r && r.em) || 0; if (e > recibosPodadosAte) recibosPodadosAte = e; };
+  despachoRecibos = despachoRecibos.filter(r => { if (r && Number(r.em) >= lim) return true; marcar(r); return false; });
+  if (despachoRecibos.length > RECIBOS_MAX) { despachoRecibos.slice(0, despachoRecibos.length - RECIBOS_MAX).forEach(marcar); despachoRecibos = despachoRecibos.slice(-RECIBOS_MAX); }
+}
+// 16/12/2026 (PR #48 — Codex): o aparelho guarda o despacho do lote sem prazo e o reenvia quando volta a ter rede. Os recibos
+// aqui são podados (RECIBO_TTL, RECIBOS_MAX): um lote fechado antes do recibo mais novo já podado não dá pra saber se já foi
+// despachado — reenviá-lo despacharia de novo o pedido reaberto em Verificado. O id do lote traz a hora do fechamento
+// (`lote_<mkt>_<ms>`, 09 › finalizeColeta): esse lote vai em `expirados` (não entra na fila; o aparelho larga e avisa).
+function loteSemRecibo(lote) {
+  const m = /_(\d{13})$/.exec(String(lote || ''));
+  if (!m) return false;   // (lote sem a hora: não dá pra dizer — segue como sempre)
+  return Number(m[1]) <= Math.max(Date.now() - RECIBO_TTL, recibosPodadosAte);
 }
 // a operação deste pedido NESTE lote já foi despachada (tem recibo)? Sem o lote não dá pra saber: false.
 function operacaoConcluida(id, lote) {
@@ -1108,6 +1121,7 @@ function juntarDecisoes(d) {
     if (!cur) { despachoFalhas.push(f); vistas.set(k, f); }
     else if (f.resolvidoEm && !cur.resolvidoEm) cur.resolvidoEm = f.resolvidoEm;
   });
+  recibosPodadosAte = Math.max(recibosPodadosAte, Number(d.recibosPodadosAte) || 0);
   const rv = new Set(despachoRecibos.map(r => String(r.id) + '|' + r.em));
   (Array.isArray(d.recibos) ? d.recibos : []).forEach(r => { if (r && r.id != null && !rv.has(String(r.id) + '|' + r.em)) { despachoRecibos.push(r); rv.add(String(r.id) + '|' + r.em); } });
   despachoRecibos.sort((a, b) => (Number(a.em) || 0) - (Number(b.em) || 0));
@@ -1133,6 +1147,7 @@ function usarCopia(d) {
   despachoFila    = Array.isArray(d.fila) ? d.fila : [];
   despachoFalhas  = Array.isArray(d.falhas) ? d.falhas : [];
   despachoRecibos = Array.isArray(d.recibos) ? d.recibos : [];
+  recibosPodadosAte = Math.max(recibosPodadosAte, Number(d.recibosPodadosAte) || 0);   // (PR #48: só cresce)
   despachoGeracao = Number(d.ger) || 0;
 }
 function loadDespachoFila() {
@@ -1165,7 +1180,7 @@ function loadDespachoFila() {
       console.warn('♻ Fila recuperada do backup: ' + despachoFila.length + ' pendente(s)');
       // Regrava o arquivo principal AGORA, sem copiar o corrompido por cima do .bak — senão a primeira gravação normal
       // destruiria o backup bom.
-      try { fs.writeFileSync(DESPACHO_FILE, JSON.stringify({ ger: despachoGeracao, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos })); }
+      try { fs.writeFileSync(DESPACHO_FILE, JSON.stringify({ ger: despachoGeracao, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos, recibosPodadosAte })); }
       catch (e3) { console.error('❌ Não consegui regravar a fila principal:', e3.message); }
     } else {
       // nem o principal nem o .bak: guarda os dois À PARTE antes de qualquer gravação (a próxima passaria por cima) e alerta
@@ -1190,7 +1205,7 @@ function saveDespachoFila() {
   const tmp = DESPACHO_FILE + '.tmp', tmpD = DECISOES_FILE + '.tmp';
   const ger = despachoGeracao + 1;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ ger, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos }));
+    fs.writeFileSync(tmp, JSON.stringify({ ger, fila: despachoFila, falhas: despachoFalhas, recibos: despachoRecibos, recibosPodadosAte }));
     // (Codex #44) o .bak é SEMPRE a geração imediatamente anterior (é nisso que a recuperação confia pra saber se as decisões cobrem o
     // principal perdido): sem conseguir guardá-lo, o principal não é trocado — a gravação falha e a memória volta, como as outras
     if (fs.existsSync(DESPACHO_FILE)) fs.copyFileSync(DESPACHO_FILE, DESPACHO_FILE + '.bak');
@@ -1200,7 +1215,7 @@ function saveDespachoFila() {
     console.error('❌ Erro ao salvar fila de despacho:', e.message);
     return false;
   }
-  try { fs.writeFileSync(tmpD, JSON.stringify({ ger, falhas: despachoFalhas, recibos: despachoRecibos })); fs.renameSync(tmpD, DECISOES_FILE); }
+  try { fs.writeFileSync(tmpD, JSON.stringify({ ger, falhas: despachoFalhas, recibos: despachoRecibos, recibosPodadosAte })); fs.renameSync(tmpD, DECISOES_FILE); }
   catch (e) { console.error('❌ Erro ao salvar o registro das decisões do despacho (a fila gravou):', e.message); }
   return true;
 }
@@ -1302,8 +1317,12 @@ function erroBipeRetirado(id) { const e = new Error('o bipe do pedido #' + id + 
 async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   id = String(id);
   if (despachoDeBipeRetirado(id, bipe)) return recusaPelaRetirada(id);   // (sem ler o Bling)
+  // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada (a mesma ordem do /despachar)
+  if (reconciliacao && lote && !operacaoConcluida(id, lote) && (operacaoInvalidada(id, lote) || loteSemRecibo(lote)))
+    return operacaoInvalidada(id, lote) ? { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } }
+      : { status: 409, corpo: { error: 'lote mais velho que os recibos guardados — não dá pra saber se já foi despachado; confira no Bling', recusado: true, expirado: true } };
   // (15/12 — item E1: A195) a reconciliação do pacote que o servidor conhece só passa com a coleta FECHADA aqui; o lote é o do bipe
-  if (reconciliacao) {
+  if (reconciliacao && !(lote && operacaoConcluida(id, lote))) {
     const c = coletaDoPedido(id, lote, bipe);
     if (c.conhecido && !c.lote) return { status: 409, corpo: { error: 'reconciliação sem a coleta fechada no servidor (' + c.falta + ') — não despachei; a reconciliação volta depois', recusado: true, pendente_coleta: true } };
     if (c.lote) { lote = c.lote; if (!(typeof bipe === 'string' && idDeRetiradaValido(bipe))) bipe = c.bipe; }
@@ -1312,6 +1331,8 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   // (15/12 — item E1: A202) a operação deste lote já despachada (o recibo): resolvida, sem ler nem repetir o PATCH
   // (Codex #44) e só confirma com o recibo no disco (o que ficou só na memória — a gravação falhou — é gravado agora)
   if (operacaoConcluida(id, lote)) return saveDespachoFila() ? { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } } : { status: 503, corpo: { error: 'não consegui gravar o recibo do despacho — tente de novo', pendente: true } };
+  // (PR #49 — Codex) o plano B obedece a mesma regra do /despachar: lote mais velho que a poda dos recibos não despacha às cegas
+  if (loteSemRecibo(lote)) return { status: 409, corpo: { error: 'lote mais velho que os recibos guardados — não dá pra saber se já foi despachado; confira no Bling', recusado: true, expirado: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     /* (15/12, A198) diz qual recusa barrou: a do cancelamento também gruda na operação */
     const daOp = lote ? despachoFalhas.filter(f => invalidaOperacao(f) && String(f.id) === id && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1).pop() : ultimaDesistenciaAberta(id);
@@ -1572,8 +1593,8 @@ app.post('/despachar', requireAuth, (req, res) => {
   // que já tinha sido despachado nessa operação (o recibo) vão ditos na resposta
   // (16/12, PR #48 — Codex) e o que ficou de fora por ter a operação INVALIDADA (o pedido saiu de Verificado depois do despacho):
   // o aparelho larga o despacho guardado desse pedido — sem isso ele o protegia pra sempre de voltar pra uma coleta nova
-  const pendentes = [], jaDespachados = [], invalidados = [], lotePorId = {}, bipePorId = {};
-  const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {}, invalidados.length ? { invalidados } : {});
+  const pendentes = [], jaDespachados = [], invalidados = [], expirados = [], lotePorId = {}, bipePorId = {};
+  const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {}, invalidados.length ? { invalidados } : {}, expirados.length ? { expirados } : {});
   // (Codex #44) "já despachado" só sai com o recibo no DISCO: o da fila pode ter ficado só na memória (a gravação falhou depois do
   // PATCH) — grava agora; sem gravar, 500 (o aparelho cai no plano B, que também só confirma gravado)
   const responder = (o) => {
@@ -1586,10 +1607,17 @@ app.post('/despachar', requireAuth, (req, res) => {
   if (reconciliacao === true) {
     // (15/12, A195) do pacote que o servidor conhece, só a coleta FECHADA aqui (coletaDoPedido) — e o lote é o do bipe fechado
     ids = ids.filter(id => {
+      // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada aqui: a operação desse lote já
+      // concluída, invalidada ou velha demais pra saber — o aparelho larga o despacho guardado dela mesmo que a sincronização do
+      // pacote/bipes não tenha chegado (sem isso só voltava `pendentes`, e a proteção ficava pra sempre)
+      if (lote && operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; }
+      if (lote && operacaoInvalidada(id, lote)) { invalidados.push(id); return false; }
+      if (lote && loteSemRecibo(lote)) { expirados.push(id); return false; }
       const c = coletaDoPedido(id, lote, bipes[id]);
       if (c.conhecido && !c.lote) { pendentes.push({ id, motivo: c.falta }); return false; }
       if (c.lote) { lotePorId[id] = c.lote; bipePorId[id] = c.bipe; }
       if (operacaoConcluida(id, c.lote || lote)) { jaDespachados.push(id); return false; }   // (A202) já despachada: não repete
+      if (loteSemRecibo(c.lote || lote)) { expirados.push(id); return false; }   // (PR #48) mais velho que os recibos: não dá pra saber
       return true;
     });
     if (pendentes.length) console.warn('⏳ Reconciliação: ' + pendentes.length + ' pedido(s) sem a coleta fechada no servidor — pendentes, não enfileirados');
@@ -1599,7 +1627,7 @@ app.post('/despachar', requireAuth, (req, res) => {
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
   } else if (lote) {
     // (15/12, A202) a operação deste lote que já foi despachada (o recibo): não repete
-    ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } return true; });
+    ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } if (loteSemRecibo(lote)) { expirados.push(id); return false; } return true; });
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
     const livres = ids.filter(id => { if (operacaoInvalidada(id, lote)) { invalidados.push(id); return false; } return true; });

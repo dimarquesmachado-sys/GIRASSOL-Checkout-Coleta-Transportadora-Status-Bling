@@ -372,7 +372,7 @@ var obs=document.getElementById('obsLote').value.trim();
   colSession.forEach(function(chave){
     if(problemaPkgs.indexOf(chave)!==-1) return;
     var pk=pacoteDe[chave];   // (A211) o pacote conferido acima
-    if(pk){ pk.status='coletado'; pk.colT=now; pk.colTs=nowMs; if(obs) pk.obs=obs; }
+    if(pk){ pk.status='coletado'; pk.colT=now; pk.colTs=nowMs; if(obs) pk.obs=obs; delete pk.protegidoDespacho; }
   });
   problemaPkgs.forEach(function(chave){
     var pk=pacoteDe[chave];
@@ -501,6 +501,20 @@ function receberDespachoPendente(lote,fora,soTirar){
   }).filter(function(x){ return x.blingIds.length; });
   if(mudou) gravarDespachosPendentes(l);
 }
+// (PR #48, 5ª revisão) o despacho guardado que o servidor INVALIDOU (ou que ficou velho demais pra saber — `expirados`): o
+// pacote que só estava coletado por causa da proteção (protegerDespachosGuardados) volta pra pendente, livre pra coleta nova.
+// A coleta de verdade (o fechamento do lote) não tem a marca — não muda. → quantos voltaram
+function liberarProtegidos(lote,ids){
+  var m={}, n=0; (ids||[]).forEach(function(id){ if(id!=null) m[String(id)]=true; });
+  packages.forEach(function(p){
+    if(!p||p.protegidoDespacho!==String(lote)||!m[String(p.blingId)]) return;
+    delete p.protegidoDespacho;
+    // (PR #49, Codex) a liberação é uma transição NOVA (colTs da hora): o download não traz de volta o coletado da proteção
+    if(p.status==='coletado'){ p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs=''; n++; }
+  });
+  if(n){ sv('expv5_pkgs',packages); if(typeof syncToServer==='function') syncToServer(); }
+  return n;
+}
 // (05, a lista COMPLETA do Bling) o pedido recebido que não está mais em Verificado: o Bling confirmou — sai do registro
 function limparDespachosRecebidos(emVerificado){
   var l=despachosPendentes(), mudou=false;
@@ -525,6 +539,7 @@ function protegerDespachosGuardados(lista){
     var x=p&&m[String(p.blingId)];
     if(!x||p.status!=='pendente') return;
     p.status='coletado'; p.colT=p.colT||nowTS(); p.colTs=p.colTs||Date.now();
+    p.protegidoDespacho=x.lote;   // (PR #48, 5ª revisão) o coletado é DESTA proteção: se o despacho for invalidado, volta pendente
     p.obs='despacho guardado neste aparelho (lote fechado em '+String(x.dia||'').split('-').reverse().join('/')+')';
     n++;
   });
@@ -562,9 +577,14 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
   })
   .then(function(d){
     console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
-    // (o já despachado, o recusado e — PR #48, Codex — o de operação INVALIDADA no servidor: este não vai mais, e o pedido fica
-    // livre pra uma coleta nova)
-    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[],Array.isArray(d&&d.invalidados)?d.invalidados:[]);
+    // (o já despachado, o recusado e — PR #48, Codex — o de operação INVALIDADA no servidor e o velho demais pra saber
+    // (`expirados`): estes não vão mais, e o pedido fica livre pra uma coleta nova)
+    var soltar=[].concat(Array.isArray(d&&d.invalidados)?d.invalidados:[],Array.isArray(d&&d.expirados)?d.expirados:[]);
+    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[],soltar);
+    // (PR #49, Codex) e o JÁ DESPACHADO: a operação acabou — o pacote que só estava coletado pela proteção (sem coleta de verdade)
+    // não fica preso; se o Bling ainda o mostra em Verificado, é ele que decide na próxima lista
+    if(lote) liberarProtegidos(lote,soltar.concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[]));
+    if(Array.isArray(d&&d.expirados)&&d.expirados.length) toast('⚠ Despacho antigo'+(function(){ var ms=Number((/_(\d{13})$/.exec(String(lote))||[])[1]); return ms?' (lote fechado em '+new Date(ms).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})+')':''; })()+' NÃO reenviado ('+d.expirados.length+' pedido(s)): passou do tempo em que o servidor sabe se já foi — confira no Bling','err');
     if(reconciliacao===true&&lote) receberDespachoPendente(lote,foraD,true);   // (PR #48) a reconciliação também diz o que já foi
     if(guardado){
       // o recibo: o servidor gravou (ou já tinha) a operação deste lote — o já despachado e o recusado saem do registro
