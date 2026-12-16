@@ -42,7 +42,17 @@ function fotosDb(cb){
   }catch(e){ fim(null); }
 }
 function fotosLS(){ var o=ld(FOTOS_PEND_LS,{}); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }
-function fotoGuardarLS(item){ try{ var o=fotosLS(); o[item.id]=item; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); return true; }catch(e){ return false; } }
+// o localStorage é o MESMO dos bipes e pacotes: as fotos ali têm teto (PR #50, Codex) — o que passar dele vai pra memória (com aviso)
+// e deixa a margem pros registros operacionais.
+var FOTOS_LS_MAX=1500000;   // caracteres (≈1,5 MB de ~5 MB)
+function fotoGuardarLS(item){
+  try{
+    var o=fotosLS(), tot=0;
+    Object.keys(o).forEach(function(k){ if(k!==item.id&&o[k]&&o[k].photo) tot+=String(o[k].photo).length; });
+    if(tot+String(item.photo||'').length>FOTOS_LS_MAX) return false;
+    o[item.id]=item; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); return true;
+  }catch(e){ return false; }
+}
 // → cb(gravou?) — no IndexedDB; se ele falhar, no localStorage
 function fotoGuardar(item,cb){
   fotosDb(function(db){
@@ -127,16 +137,20 @@ function enviarUmaFoto(it,cb){
   var url, corpo;
   if(it.tipo==='lote'){ var ft=[]; ft[it.idx]=it.photo; url='/photos/lote'; corpo={ loteId:it.loteId, fotos:ft }; }
   else { url='/photos/scan'; corpo={ key:it.key, photo:it.photo }; }
+  // (PR #50, Codex) limite de duração: o envio pendurado não trava a fila — solta a trava e a foto fica guardada pro próximo retry
+  var acabou=false, relogio=setTimeout(function(){ if(acabou) return; acabou=true; console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' demorou demais — fica guardada no aparelho'); cb(false); },60000);
   apiFetch(url,{method:'POST',body:JSON.stringify(corpo)})
   .then(function(r){ if(!r||!r.ok) throw new Error('HTTP '+(r&&r.status)); return r.json(); })
   .then(function(d){
     if(!(d&&d.ok)) throw new Error('o servidor não confirmou');
+    if(acabou) return;   // (estourou o limite: a foto segue na fila e sai de novo — a chave é a mesma, não duplica)
+    acabou=true; clearTimeout(relogio);
     if(it.tipo==='scan'&&d.url){
       for(var i=0;i<scans.length;i++){ if(scans[i]&&scans[i].photoKey===it.key){ scans[i].photoUrl=d.url; svScans(); break; } }   // (A222) o bipe DESTA foto
     }
     cb(true);
   })
-  .catch(function(e){ console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' ainda não enviada ('+e.message+') — fica guardada no aparelho'); cb(false); });
+  .catch(function(e){ if(acabou) return; acabou=true; clearTimeout(relogio); console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' ainda não enviada ('+e.message+') — fica guardada no aparelho'); cb(false); });
 }
 
 function getPhotoFromServer(key, cb){
