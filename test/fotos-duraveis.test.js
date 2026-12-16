@@ -13,7 +13,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const noop = () => {};
 const vazar = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
 
-function tela(jaGuardado) {
+function tela(jaGuardado, extras) {
   const els = {}, store = Object.assign({}, jaGuardado), avisos = [], chamadas = [];
   let responder = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
   const elemento = () => ({ value: '', textContent: '', innerHTML: '', title: '', dataset: {}, style: {}, classList: { remove: noop, add: noop, contains: () => false, toggle: noop },
@@ -22,6 +22,7 @@ function tela(jaGuardado) {
   const x = { console: { log: noop, warn: noop, error: noop }, document: doc, navigator: {}, confirm: () => true, alert: noop, history: { pushState: noop, back: noop, state: null },
     localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
     setInterval: noop, clearInterval: noop, clearTimeout: noop, addEventListener: noop, setTimeout: noop };
+  Object.assign(x, extras || {});
   x.window = x; vm.createContext(x);
   for (const f of fs.readdirSync(PUB).sort().filter((f) => /^(01|02|03|05|06|07|08|09|10|11|12)-.*\.js$/.test(f))) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), x, { filename: f });
   Object.assign(x, { toast: (m, t) => avisos.push([m, t]), showFb: noop, beepError: noop, beepSuccess: noop, renderPkgList: noop, renderMktGrid: noop, updateBadge: noop, syncToServer: noop,
@@ -95,6 +96,42 @@ const bipe = (etq, ts) => ({ etiqueta: etq, mkt: 'ml', date: '2026-12-16', time:
   assert.ok(restam.indexOf(1) !== -1 && restam.indexOf(0) === -1, 'Codex A221: a foto do veículo que falhou fica guardada; a enviada sai (' + JSON.stringify(restam) + ')');
   assert.deepStrictEqual(t.chamadas.filter((c) => c[0] === '/photos/lote').map((c) => [c[1].loteId, c[1].fotos.length]).slice(0, 1), [['lote_ml_1734', 1]], 'cada foto vai sozinha, no índice dela');
   assert.ok(/📷 [12]/.test(t.els.fotoPend.textContent), t.els.fotoPend.textContent);
+
+  /* ═══ 3b — (PR #50, Codex) o bipe já nasce com a chave da foto: o 1º envio dele leva a chave ═══ */
+  { const t5 = tela();
+    let chaveNoEnvio = 'nao-enviou';
+    Object.assign(t5.x, { syncToServer: () => { chaveNoEnvio = t5.x.scans[0] && t5.x.scans[0].photoKey; }, startColetaTimer: noop, scanPaused: false, lastCode: '' });
+    t5.x.packages = [{ blingId: '5', numero: '205', etiqueta: 'ETQ5', date: t5.x.todayStr(), mkt: 'ml', status: 'pendente', destinatario: 'X' }];
+    t5.x.activeMkt = 'ml'; t5.x.colSession = []; t5.x.scans = []; t5.x.problemaPkgs = [];
+    t5.responde(() => resp(503, {}));
+    t5.x.handleScan('ETQ5', 'data:F5'); await vazar();
+    assert.ok(/^scan_girassol_S_ETQ5_/.test(chaveNoEnvio || ''), '(PR #50, Codex) o 1º envio do bipe já leva a chave da foto: ' + chaveNoEnvio); }
+
+  /* ═══ 3c — (PR #50, Codex) o IndexedDB ainda abrindo: quem chega espera — nada vai pro localStorage sem ser lido depois ═══ */
+  { const dados = new Map();
+    const loja = { put(v) { dados.set(v.id, v); }, delete(id) { dados.delete(id); },
+      openCursor() { const req = {}, vals = [...dados.values()]; let i = 0; const passo = () => { req.result = i < vals.length ? { value: vals[i], continue() { i++; setImmediate(passo); } } : null; if (req.onsuccess) req.onsuccess(); }; setImmediate(passo); return req; } };
+    const db = { transaction() { const tx = { objectStore: () => loja }; setImmediate(() => tx.oncomplete && tx.oncomplete()); return tx; } };
+    const idb = { open() { const r = {}; setTimeout(() => { r.result = db; if (r.onupgradeneeded) r.onupgradeneeded(); r.onsuccess(); }, 30); return r; } };
+    const t6 = tela({ expv5_fotos_pendentes: JSON.stringify({ 'scan:velha': { id: 'scan:velha', tipo: 'scan', key: 'scan_velha', photo: 'data:V', criado: 1 } }) }, { indexedDB: idb });
+    let gravou = [];
+    t6.x.fotoGuardar({ id: 'scan:a', tipo: 'scan', key: 'scan_a', photo: 'data:A', criado: 2 }, (ok) => gravou.push(ok));
+    t6.x.fotoGuardar({ id: 'scan:b', tipo: 'scan', key: 'scan_b', photo: 'data:B', criado: 3 }, (ok) => gravou.push(ok));
+    await new Promise((ok) => setTimeout(ok, 80)); await vazar();
+    assert.deepStrictEqual([gravou, [...dados.keys()].sort()], [[true, true], ['scan:a', 'scan:b']], '(PR #50) gravadas no IndexedDB, mesmo chegando durante a abertura');
+    let lista = null; t6.x.fotosListar((l) => { lista = Array.from(l, (i) => i.id).sort(); }); await new Promise((ok) => setTimeout(ok, 50));
+    assert.deepStrictEqual(lista, ['scan:a', 'scan:b', 'scan:velha'], '(PR #50) a listagem junta o IndexedDB e o que já estava no localStorage'); }
+
+  /* ═══ 3d — (PR #50, Codex) nem o aparelho guardou (cota cheia): a foto fica na memória e segue sendo tentada ═══ */
+  { const t7 = tela();
+    t7.x.localStorage.setItem = () => { throw new Error('cota'); };
+    t7.responde(() => resp(503, {}));
+    const s7 = bipe('ETQ7', 7000); t7.x.scans = [s7];
+    t7.x.uploadScanPhoto(t7.x.scans[0], 'data:F7'); await vazar();
+    assert.ok(t7.avisos.some((x) => /Não consegui guardar a foto/.test(x[0])), 'o aviso de não fechar o app');
+    t7.responde(() => resp(200, { ok: true, url: 'https://supa/7' }));
+    t7.x.enviarFotosPendentes(); await vazar();
+    assert.deepStrictEqual([t7.chamadas.filter((c) => c[0] === '/photos/scan').length, t7.x.scans[0].photoUrl], [2, 'https://supa/7'], '(PR #50, Codex) a foto só na memória é tentada de novo na próxima vez — e vai'); }
 
   /* ═══ 4 — O SERVIDOR: o disco (não a memória) quando o Supabase não guarda ═══ */
   const pastas = [];

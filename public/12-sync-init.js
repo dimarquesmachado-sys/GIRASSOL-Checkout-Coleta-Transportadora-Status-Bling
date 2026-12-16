@@ -17,44 +17,66 @@ function chaveFotoDoBipe(s){
 }
 function chaveFotoAntiga(s){ return 'scan_'+(s&&s.etiqueta)+'_'+(s&&s.date); }
 function chaveFotoScan(s){ return (s&&s.photoKey)||chaveFotoAntiga(s); }
-// o armazenamento da fila: IndexedDB (cabe muita foto) — sem ele (navegador antigo, aba privada), o localStorage
-var _fotosDb=null, _fotosDbTentou=false;
+// o armazenamento da fila: IndexedDB (cabe muita foto) — sem ele (navegador antigo, aba privada), o localStorage; e a foto que nem
+// assim gravou fica numa lista em MEMÓRIA, que entra nos envios e tenta gravar de novo a cada vez (PR #50, Codex: antes ela tinha
+// uma tentativa só). Quem pede o banco enquanto ele ainda está abrindo ESPERA a abertura (antes recebia "sem banco" e a foto ia
+// pro localStorage, que a listagem depois não lia). A listagem junta os três lugares.
+var _fotosDb=null, _fotosDbEstado=0, _fotosDbEspera=[], _fotosMem={};
 function fotosDb(cb){
-  if(_fotosDb||_fotosDbTentou) return cb(_fotosDb);
-  _fotosDbTentou=true;
+  if(_fotosDbEstado===2) return cb(_fotosDb);
+  _fotosDbEspera.push(cb);
+  if(_fotosDbEstado===1) return;
+  _fotosDbEstado=1;
+  var fim=function(db){
+    if(_fotosDbEstado===2) return;
+    _fotosDb=db; _fotosDbEstado=2;
+    _fotosDbEspera.splice(0).forEach(function(f){ try{ f(db); }catch(e){} });
+  };
   try{
-    if(typeof indexedDB==='undefined'||!indexedDB) return cb(null);
+    if(typeof indexedDB==='undefined'||!indexedDB) return fim(null);
     var r=indexedDB.open('expv5_fotos',1);
     r.onupgradeneeded=function(){ try{ r.result.createObjectStore('pendentes',{keyPath:'id'}); }catch(e){} };
-    r.onsuccess=function(){ _fotosDb=r.result; cb(_fotosDb); };
-    r.onerror=function(){ cb(null); };
-  }catch(e){ cb(null); }
+    r.onsuccess=function(){ fim(r.result); };
+    r.onerror=function(){ fim(null); };
+    setTimeout(function(){ fim(null); },5000);   // (a abertura travou: segue com o localStorage)
+  }catch(e){ fim(null); }
 }
 function fotosLS(){ var o=ld(FOTOS_PEND_LS,{}); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }
-// → cb(gravou?)
+function fotoGuardarLS(item){ try{ var o=fotosLS(); o[item.id]=item; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); return true; }catch(e){ return false; } }
+// → cb(gravou?) — no IndexedDB; se ele falhar, no localStorage
 function fotoGuardar(item,cb){
   fotosDb(function(db){
     if(db){
-      try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').put(item); tx.oncomplete=function(){ cb(true); }; tx.onerror=tx.onabort=function(){ cb(false); }; return; }catch(e){ return cb(false); }
+      try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').put(item); tx.oncomplete=function(){ cb(true); }; tx.onerror=tx.onabort=function(){ cb(fotoGuardarLS(item)); }; return; }
+      catch(e){ return cb(fotoGuardarLS(item)); }
     }
-    try{ var o=fotosLS(); o[item.id]=item; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); cb(true); }catch(e2){ cb(false); }
+    cb(fotoGuardarLS(item));
   });
 }
 function fotoTirar(id,cb){
+  delete _fotosMem[id];
+  try{ var o=fotosLS(); if(o[id]){ delete o[id]; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); } }catch(e2){}
   fotosDb(function(db){
-    if(db){ try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').delete(id); tx.oncomplete=function(){ cb&&cb(); }; tx.onerror=function(){ cb&&cb(); }; return; }catch(e){ return cb&&cb(); } }
-    try{ var o=fotosLS(); delete o[id]; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); }catch(e2){}
+    if(db){ try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').delete(id); tx.oncomplete=function(){ cb&&cb(); }; tx.onerror=function(){ cb&&cb(); }; return; }catch(e){} }
     if(cb) cb();
   });
 }
 function fotosListar(cb){
+  var junta=function(daDb){
+    var vistos={}, out=[];
+    var por=function(it){ if(it&&it.id&&!vistos[it.id]){ vistos[it.id]=1; out.push(it); } };
+    daDb.forEach(por);
+    var o=fotosLS(); Object.keys(o).forEach(function(k){ por(o[k]); });
+    Object.keys(_fotosMem).forEach(function(k){ por(_fotosMem[k]); });
+    cb(out);
+  };
   fotosDb(function(db){
     if(db){
       try{ var out=[], req=db.transaction('pendentes','readonly').objectStore('pendentes').openCursor();
-        req.onsuccess=function(){ var c=req.result; if(c){ out.push(c.value); c.continue(); } else cb(out); };
-        req.onerror=function(){ cb([]); }; return; }catch(e){ return cb([]); }
+        req.onsuccess=function(){ var c=req.result; if(c){ out.push(c.value); c.continue(); } else junta(out); };
+        req.onerror=function(){ junta([]); }; return; }catch(e){ return junta([]); }
     }
-    var o=fotosLS(); cb(Object.keys(o).map(function(k){ return o[k]; }));
+    junta([]);
   });
 }
 function mostrarFotosPendentes(n){
@@ -65,28 +87,26 @@ function mostrarFotosPendentes(n){
 }
 function guardarEEnviarFoto(item){
   fotoGuardar(item,function(ok){
-    if(!ok) toast('⚠ Não consegui guardar a foto neste aparelho — não feche o app até ela ser enviada','err');
-    enviarFotosPendentes(ok?null:item);
+    if(!ok){ _fotosMem[item.id]=item; toast('⚠ Não consegui guardar a foto neste aparelho — não feche o app até ela ser enviada','err'); }
+    enviarFotosPendentes();
   });
 }
 // a foto da etiqueta DESTE bipe (o registro do bipe, com a identidade) — a chave fica nele
 function uploadScanPhoto(scan, photo){
   if(!photo||!scan||!scan.etiqueta) return;
-  scan.photoKey=chaveFotoDoBipe(scan);
-  svScans();
+  if(!scan.photoKey){ scan.photoKey=chaveFotoDoBipe(scan); svScans(); }   // (PR #50) o bipe já nasce com a chave (08 › handleScan)
   guardarEEnviarFoto({ id:'scan:'+scan.photoKey, tipo:'scan', key:scan.photoKey, photo:photo, criado:Date.now() });
 }
 function uploadLotePhotos(loteId, fotos){
   if(!loteId||!fotos||!fotos.length){ console.warn('uploadLotePhotos: sem fotos para enviar', loteId, fotos&&fotos.length); return; }
   fotos.forEach(function(f,idx){ if(f) guardarEEnviarFoto({ id:'lote:'+loteId+':'+idx, tipo:'lote', loteId:loteId, idx:idx, photo:f, criado:Date.now() }); });
 }
-// manda a fila, uma por vez; pára na 1ª que falhar (sem rede, o resto espera a próxima vez). `semFila`: a foto que nem a fila
-// conseguiu guardar vai direto (uma tentativa)
+// manda a fila, uma por vez; pára na 1ª que falhar (sem rede, o resto espera a próxima vez). A da memória tenta gravar de novo.
 var _enviandoFotos=false, _fotosDeNovo=false;
-function enviarFotosPendentes(semFila){
-  if(_enviandoFotos){ _fotosDeNovo=true; if(semFila) enviarUmaFoto(semFila,function(){}); return; }
+function enviarFotosPendentes(){
+  if(_enviandoFotos){ _fotosDeNovo=true; return; }
   _enviandoFotos=true; _fotosDeNovo=false;
-  if(semFila) enviarUmaFoto(semFila,function(){});
+  Object.keys(_fotosMem).forEach(function(k){ var it=_fotosMem[k]; fotoGuardar(it,function(ok){ if(ok&&_fotosMem[k]===it) delete _fotosMem[k]; }); });
   fotosListar(function(lista){
     lista.sort(function(a,b){ return (a.criado||0)-(b.criado||0); });
     mostrarFotosPendentes(lista.length);

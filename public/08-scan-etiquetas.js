@@ -433,7 +433,9 @@ function handleScan(rawCode,photo){
   }
   if(colSession.indexOf(chave)===-1) colSession.push(chave);
   startColetaTimer(); // Inicia timer de 20 min no primeiro bip
-  scans.unshift({etiqueta:chave,mkt:activeMkt,date:today,time:nowTS(),ts:Date.now(),user:currentUser,photo:photo,destinatario:pkg.destinatario,numero:pkg.numero});
+  var novoBipe={etiqueta:chave,mkt:activeMkt,date:today,time:nowTS(),ts:Date.now(),user:currentUser,photo:photo,destinatario:pkg.destinatario,numero:pkg.numero};
+  if(photo&&typeof chaveFotoDoBipe==='function') novoBipe.photoKey=chaveFotoDoBipe(novoBipe);   // (PR #50, Codex) a chave da foto vai já no 1º envio do bipe
+  scans.unshift(novoBipe);
   svScans();
   salvarSessaoColeta(); // Salva sessão (colSession+mkt) p/ restaurar se o app recarregar
   syncToServer();
