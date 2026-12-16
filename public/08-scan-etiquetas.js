@@ -70,6 +70,7 @@ function codigoDoCancelado(info,c){
   }
   if(igual(info.etiqueta)||igual(info.numero)||igual(info.blingId)) return true;
   if(igual(info.numeracao)||igual(info.numLoja)||igual(info.nf)||igual(info.nfChave)) return true;
+  if(info.volumes&&info.volumes.length){ for(var iv=0;iv<info.volumes.length;iv++){ if(igual(info.volumes[iv])) return true; } }   /* 16/12 (A207) */
   if(info.codigosBip&&info.codigosBip.length){
     for(var i=0;i<info.codigosBip.length;i++){ if(igual(info.codigosBip[i])) return true; }
   }
@@ -119,6 +120,35 @@ function tirarCanceladosDoLote(){
   if(colSession.length===0) document.getElementById('confirmArea').classList.remove('show');
   toast(lista.length+' cancelado(s) fora do lote','warn');
   renderPkgList();
+}
+
+// ═══ VOLUMES (16/12/2026, auditoria do Codex A207) ═══
+// A venda com dois volumes saía pro despacho com UM bipe (o rastreio guardado era só o do 1º volume). Agora:
+//  · com o rastreio de cada volume (p.volumes cobre p.qtdVolumes) — cada um tem que ser bipado (o mesmo duas vezes não conta,
+//    e o código que não é de volume — número do pedido, NF — pede a etiqueta de cada volume);
+//  · sem dar pra distinguir os volumes — conferência assistida: a pessoa confirma que os N estão ali.
+// Os volumes já lidos ficam guardados por pedido e dia (sobrevivem a recarregar a tela) até o pedido entrar na coleta.
+var VOL_LIDOS_KEY='expv5_volumes_lidos';
+function volumesLidos(){ var v=ld(VOL_LIDOS_KEY,{}); return (v&&typeof v==='object')?v:{}; }
+function conferirVolumes(pkg,code){
+  var n=pkg.qtdVolumes, c=String(code||'').toUpperCase().replace(/\s/g,''), hoje=todayStr();
+  var cods=(pkg.volumes||[]).map(function(v){return String(v).toUpperCase().replace(/\s/g,'');});
+  if(cods.length>=n){
+    var vol=null;
+    for(var i=0;i<cods.length;i++){ if(cods[i]===c||mesmoNumero(cods[i],c)){ vol=cods[i]; break; } }
+    if(!vol){ showFb('📦 O pedido '+pkg.numero+' tem '+n+' volumes — bipe a etiqueta de CADA volume','warn'); beepError(); return false; }
+    var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
+    if(!reg||reg.date!==hoje) reg={date:hoje,lidos:[]};
+    if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
+    reg.lidos.push(vol); mapa[k]=reg;
+    if(reg.lidos.length<n){ sv(VOL_LIDOS_KEY,mapa); showFb('📦 Volume '+reg.lidos.length+' de '+n+' do pedido '+pkg.numero+' — falta bipar '+(n-reg.lidos.length),'warn'); beepSuccess(); return false; }
+    delete mapa[k]; sv(VOL_LIDOS_KEY,mapa);
+    return true;
+  }
+  if(!confirm('📦 O pedido '+pkg.numero+' tem '+n+' volumes e as etiquetas não dizem qual é qual.\n\nConfira: os '+n+' volumes deste pedido estão aqui?')){
+    showFb('Pedido '+pkg.numero+' NÃO entrou: confira os '+n+' volumes','warn'); beepError(); return false;
+  }
+  return true;
 }
 
 function handleScan(rawCode,photo){
@@ -173,26 +203,25 @@ function handleScan(rawCode,photo){
     if(String(p.blingId)===c) return true;
     // Número do pedido como string com e sem zeros
     if(String(p.numero)===c||mesmoNumero(p.numero,c)) return true;
+    /* 16/12/2026 (auditoria do Codex A205 — a regra nº 5 do AGENTS.md): o identificador INTEIRO, nunca um pedaço. Antes um
+       sufixo, um trecho ou os 13 últimos dígitos da chave da DANFE confirmavam — com um único pendente carregado, "123456789"
+       confirmava "ABC123456789", e uma chave com só os 13 finais iguais confirmava outra nota. Zeros à esquerda de um código
+       só de dígitos seguem iguais (mesmoNumero). */
     if(p.numeracao){
       var pnum=String(p.numeracao).toUpperCase().replace(/\s/g,'');
       if(pnum===c) return true;                                   // exato
-      if(c.length>=8&&pnum.endsWith(c)) return true;             // sufixo (ex: 46625715803 bate em 15803)
-      if(c.length>=8&&pnum.indexOf(c)!==-1) return true;         // contém
-      if(c.length>=8&&c.indexOf(pnum)!==-1) return true;         // código contém numeracao
-      // Ignora zeros à esquerda
-      if(mesmoNumero(pnum,c)) return true;
+      if(mesmoNumero(pnum,c)) return true;                        // zeros à esquerda
+    }
+    if(p.volumes&&p.volumes.length){                              // (A207) o rastreio de cada volume
+      for(var vi=0;vi<p.volumes.length;vi++){ var vv=String(p.volumes[vi]).toUpperCase().replace(/\s/g,''); if(vv===c||mesmoNumero(vv,c)) return true; }
     }
     if(p.numLoja){
       var ploja=String(p.numLoja).replace(/\s/g,'').toUpperCase();
       if(ploja===c) return true;
-      if(c.length>=8&&ploja.endsWith(c)) return true;
-      if(c.length>=8&&ploja.indexOf(c)!==-1) return true;
       if(mesmoNumero(ploja,c)) return true;
     }
     // Chave DANFE completa (44 dígitos) — câmera TikTok lê o código de barras da NF
     if(p.nfChave&&p.nfChave===c) return true;
-    // Últimos 13 dígitos da chave DANFE (código que algumas câmeras lêem)
-    if(p.nfChave&&p.nfChave.length===44&&p.nfChave.slice(-13)===c.slice(-13)&&c.length>=13) return true;
     // Número da NF (ex: "12345")
     if(p.nf&&String(p.nf).trim()===c) return true;
     // Números de envio capturados do Bling (shipment/pack) — reconhece o QR do ML
@@ -354,6 +383,8 @@ function handleScan(rawCode,photo){
     showFb('Código não encontrado: '+code.substring(0,50),'warn');
     beepError(); return;
   }
+  // 16/12/2026 (auditoria do Codex A207): venda com MAIS DE UM VOLUME só entra na coleta com todos eles conferidos
+  if(pkg.qtdVolumes>1&&!conferirVolumes(pkg,code)) return;
   // SUCESSO
   scanPaused=true;
   document.getElementById('camStatus').textContent='✓ Bipado! Aguarde...';

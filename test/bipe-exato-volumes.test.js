@@ -1,0 +1,118 @@
+'use strict';
+/* test/bipe-exato-volumes.test.js — 16/12/2026, auditoria do Codex A205–A207 (o item E3 da conferência):
+   · A205: um trecho de rastreio, de número da loja ou os 13 últimos dígitos da chave da DANFE confirmavam o pedido errado
+     (com um único pendente carregado, "123456789" confirmava "ABC123456789");
+   · A206: qualquer número longo do transporte virava código de bipe (um identificador interno; os 16 primeiros dígitos de um
+     número maior);
+   · A207: a venda com dois volumes seguia pro despacho com UM bipe.
+   Roda os arquivos DE VERDADE do front (public/01..12, na ordem do index.html) numa tela de mentira (vm), sem rede. */
+const vm = require('vm'), fs = require('fs'), path = require('path'), assert = require('assert');
+const PUB = path.join(__dirname, '..', 'public');
+const noop = () => {};
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
+
+function tela() {
+  const els = {}, store = {}, fb = [], timers = [];
+  const elemento = () => ({ value: '', textContent: '', innerHTML: '', style: {}, classList: { remove: noop, add: noop, contains: () => false, toggle: noop },
+    getContext: () => ({ drawImage: noop }), toDataURL: () => 'foto', scrollIntoView: noop, focus: noop, addEventListener: noop,
+    querySelectorAll: () => [], querySelector: () => null, removeAttribute: noop, setAttribute: noop });
+  const doc = { getElementById: (id) => (els[id] = els[id] || elemento()), createElement: elemento, addEventListener: noop, querySelectorAll: () => [], body: { appendChild: noop }, querySelector: () => null };
+  const x = { console: { log: noop, warn: noop, error: noop }, document: doc, navigator: {}, confirm: () => true, alert: noop,
+    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
+    setInterval: noop, clearInterval: noop, clearTimeout: noop, addEventListener: noop, setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; } };
+  x.window = x; vm.createContext(x);
+  for (const f of fs.readdirSync(PUB).sort().filter((f) => /^(01|02|03|05|06|07|08|09|10|12)-.*\.js$/.test(f))) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), x, { filename: f });
+  Object.assign(x, { showModal: noop, closeTopModal: noop, toast: noop, flash: noop, showFb: (m, t) => fb.push([m, t]), beepSuccess: noop, beepError: noop,
+    renderPkgList: noop, renderProgress: noop, renderMktGrid: noop, updateBadge: noop, startColetaTimer: noop, closeColeta: noop, stopCamera: noop,
+    renderActiveUsers: noop, renderDia: noop, showMagaluPicker: noop, syncToServer: noop, startCamera: noop, renderFotosVeiculo: noop,
+    renderProblemaList: noop, renderProblemaSelect: noop, checkAuth: noop, currentUser: 'turno', activeMkt: 'ml', baseConfiavel: true,
+    detectFlexML: undefined, apiFetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{}' }) });
+  x.colSession = []; x.scans = []; x.problemaPkgs = [];
+  const dia = x.todayStr();
+  const p = (i, o) => Object.assign({ destinatario: 'TESTE', blingId: String(i), numero: String(200 + i), etiqueta: 'ETQ' + i, date: dia, mkt: 'ml', status: 'pendente' }, o || {});
+  const bipa = (cod) => { x.lastCode = ''; x.scanPaused = false; x.handleScan(cod); };
+  return { x, p, bipa, fb, store, dia };
+}
+
+let falhas = 0;
+const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m); };
+
+(async () => {
+  /* ═══ A205 — o identificador inteiro, nunca um pedaço ═══ */
+  { const t = tela();
+    t.x.packages = [t.p(1, { numeracao: 'ABC123456789' }), t.p(2, { nfChave: '4'.repeat(31) + '6'.repeat(13) }), t.p(3, { numLoja: '2000012345678901' })];
+    t.bipa('123456789');                                   // trecho do rastreio do 1 (o único candidato)
+    t.bipa('7'.repeat(31) + '6'.repeat(13));              // chave de OUTRA nota, com os mesmos 13 finais
+    t.bipa('6'.repeat(13));                                // só os 13 finais
+    t.bipa('12345678901');                                 // trecho do número da loja do 3
+    ok(t.x.colSession.length === 0, 'Codex A205: trecho de rastreio / de número da loja / 13 finais da DANFE não confirmam pedido (' + JSON.stringify(t.x.colSession) + ')');
+    t.bipa('ABC123456789'); t.bipa('4'.repeat(31) + '6'.repeat(13)); t.bipa('2000012345678901');
+    ok(JSON.stringify(t.x.colSession) === JSON.stringify(['ETQ1', 'ETQ2', 'ETQ3']), 'o código COMPLETO segue valendo (rastreio, chave da DANFE, número da loja): ' + JSON.stringify(t.x.colSession));
+    const t2 = tela(); t2.x.packages = [t2.p(1, { numeracao: '0046625715803' })]; t2.bipa('46625715803');
+    ok(t2.x.colSession[0] === 'ETQ1', 'zeros à esquerda de um código só de dígitos continuam iguais');
+    /* o pedido verdadeiro ainda não carregado: o trecho não confirma outro */
+    const t3 = tela(); t3.x.packages = [t3.p(9, { numeracao: 'BR9999123456789X' })]; t3.bipa('123456789X');
+    ok(t3.x.colSession.length === 0, 'Codex A205: com o pedido certo ainda fora da lista, o trecho não confirma o único que está nela');
+    /* a proteção contra ambiguidade continua: o mesmo código completo em dois pedidos não decide pela ordem */
+    const t4 = tela(); t4.x.packages = [t4.p(1, { numeracao: 'XYZ1' }), t4.p(2, { numeracao: 'XYZ1' })]; t4.bipa('XYZ1');
+    ok(t4.x.colSession.length === 0 && t4.fb.some((f) => /ambíguo/.test(f[0])), 'o código de dois pedidos continua barrado como ambíguo'); }
+
+  /* ═══ A206 — só campos de referência, e o valor inteiro ═══ */
+  { const t = tela();
+    const interno = t.x.capturarCodigosBip({ transporte: { interno: '8'.repeat(18), id: 12345678901, contato: { telefone: '11987654321' } } });
+    ok(interno.length === 0, 'Codex A206: identificador interno / id do Bling / telefone não viram código de bipe (' + JSON.stringify(interno) + ')');
+    const longo = t.x.capturarCodigosBip({ transporte: { volumes: [{ numeracao: '9'.repeat(18) }] } });
+    ok(longo.length === 0, 'Codex A206: os 16 primeiros dígitos de um número de 18 não viram código');
+    const ml = t.x.capturarCodigosBip({ numeroLoja: '2000012345678901', transporte: { volumes: [{ id: 555555555555, numeracao: '47384104092' }] } });
+    ok(JSON.stringify(ml.sort()) === JSON.stringify(['2000012345678901', '47384104092']), 'o número de envio do QR do ML e o número da loja seguem valendo: ' + JSON.stringify(ml));
+    t.x.packages = [t.p(1, { codigosBip: t.x.capturarCodigosBip({ transporte: { interno: '8'.repeat(18) } }), numeracao: 'TESTE' })];
+    t.bipa('8'.repeat(16));
+    ok(t.x.colSession.length === 0, 'Codex A206: o prefixo do identificador interno não confirma o único candidato');
+    t.x.packages = [t.p(2, { codigosBip: ml })]; t.bipa('{"id":"47384104092","t":"lm"}');
+    ok(t.x.colSession[0] === 'ETQ2', 'o QR de envio legítimo do ML confirma'); }
+
+  /* ═══ A207 — cada volume conferido ═══ */
+  { const t = tela();
+    const venda = { transporte: { volumes: [{ numeracao: 'TRK-ATUAL' }, { numeracao: 'TRK-OUTRO' }] } };
+    ok(JSON.stringify(t.x.volumesDoPedido(venda)) === JSON.stringify({ qtd: 2, codigos: ['TRK-ATUAL', 'TRK-OUTRO'] }), 'os volumes da venda (quantidade e rastreio de cada)');
+    const pk = t.p(1, { numeracao: 'TRK-ATUAL' }); t.x.aplicarVolumes(pk, venda); t.x.packages = [pk];
+    t.bipa('TRK-ATUAL');
+    ok(t.x.colSession.length === 0 && t.fb.some((f) => /Volume 1 de 2/.test(f[0])), 'Codex A207: um de dois volumes não põe o pedido na coleta');
+    t.bipa('TRK-ATUAL');
+    ok(t.x.colSession.length === 0 && t.fb.some((f) => /já foi bipado/.test(f[0])), 'Codex A207: o mesmo volume duas vezes não conta como os dois');
+    t.bipa('201');
+    ok(t.x.colSession.length === 0 && t.fb.some((f) => /bipe a etiqueta de CADA volume/.test(f[0])), 'o número do pedido (não é de volume) pede a etiqueta de cada volume');
+    /* recarregar a tela no meio: o volume lido fica */
+    const t2 = tela(); Object.assign(t2.store, t.store); t2.x.packages = [pk]; t2.bipa('TRK-OUTRO');
+    ok(t2.x.colSession[0] === 'ETQ1', 'Codex A207: os dois volumes distintos (mesmo com a tela recarregada no meio) põem o pedido na coleta');
+    /* sem dar pra distinguir: conferência assistida */
+    const t3 = tela(); const pk3 = t3.p(3); t3.x.aplicarVolumes(pk3, { transporte: { quantidadeVolumes: 2, volumes: [{ numeracao: 'UNICO' }] } }); pk3.numeracao = 'UNICO'; t3.x.packages = [pk3];
+    t3.x.confirm = () => false; t3.bipa('UNICO');
+    ok(t3.x.colSession.length === 0, 'Codex A207: volumes que não se distinguem — sem a conferência confirmada, não entra');
+    t3.x.confirm = () => true; t3.bipa('UNICO');
+    ok(t3.x.colSession[0] === 'ETQ3', 'com a conferência confirmada, entra');
+    /* um volume só: como sempre */
+    const t4 = tela(); const pk4 = t4.p(4, { numeracao: 'SO1' }); t4.x.aplicarVolumes(pk4, { transporte: { volumes: [{ numeracao: 'SO1' }] } }); t4.x.packages = [pk4]; t4.bipa('SO1');
+    ok(t4.x.colSession[0] === 'ETQ4' && pk4.qtdVolumes === undefined, 'venda de um volume segue com um bipe'); }
+
+  /* A207 pelo caminho de verdade: a lista do Bling (pullFromBling) traz a venda de 2 volumes */
+  { const t = tela();
+    const loja = Object.keys(t.x.LOJA_MAP).find((k) => t.x.LOJA_MAP[k] === 'ml');
+    const venda = { id: 1, numero: 201, loja: { id: loja }, situacao: { id: 24 }, data: t.dia, numeroLoja: 'NOVA', transporte: { volumes: [{ numeracao: 'TRK-ATUAL' }, { numeracao: 'TRK-OUTRO' }] } };
+    t.x.apiFetch = async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/vendas?') ? { data: [venda] } : { ok: true, data: {} }), text: async () => '{}' });
+    t.x.detectNF = noop; t.x.detectTrackingPkgs = noop; t.x.packages = [];
+    t.x.pullFromBling(); await flush();
+    const pk = t.x.packages.find((q) => String(q.blingId) === '1');
+    ok(pk && pk.qtdVolumes === 2 && JSON.stringify(pk.volumes) === JSON.stringify(['TRK-ATUAL', 'TRK-OUTRO']), 'Codex A207: a venda da lista do Bling chega com os 2 volumes: ' + JSON.stringify(pk && { q: pk.qtdVolumes, v: pk.volumes }));
+    t.bipa('TRK-ATUAL');
+    ok(t.x.colSession.length === 0, 'Codex A207: a venda de 2 volumes da lista não entra com um bipe'); }
+
+  /* a regra de casamento não voltou a ter "contém" / sufixo / 13 finais */
+  const fonte = fs.readFileSync(path.join(PUB, '08-scan-etiquetas.js'), 'utf8');
+  const m = fonte.slice(fonte.indexOf('  function match(p){'), fonte.indexOf('  var pkg=null, wrongPkg=null, already=null;'));
+  ok(m.length > 100 && !/endsWith\(|indexOf\(c\)|c\.indexOf\(|slice\(-13\)/.test(m), 'a regra de casamento não tem comparação por pedaço');
+  ok(/v16\/08-a/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'a versão do index.html subiu (o galpão não fica com o front velho do cache)');
+
+  if (falhas) { console.error('\n✗ ' + falhas + ' falha(s)'); process.exit(1); }
+  console.log('\n✓ bipe exato e volumes (Codex A205–A207)');
+})().catch((e) => { console.error('FALHOU:', e && e.stack || e); process.exit(1); });

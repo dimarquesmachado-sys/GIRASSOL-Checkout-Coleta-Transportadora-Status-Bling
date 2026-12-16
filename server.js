@@ -1855,6 +1855,7 @@ function codigosDoPacote(p) {
   if (typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) o.date = p.date;   // (15/12, A201) o ciclo do pacote — o /info/expedido lê os bipes dele
   ['numeracao', 'numLoja', 'nf', 'nfChave'].forEach(c => { if (p[c] != null && typeof p[c] !== 'object' && String(p[c]).length <= 80) o[c] = p[c]; });
   if (Array.isArray(p.codigosBip)) o.codigosBip = p.codigosBip.filter(c => c != null && typeof c !== 'object' && String(c).length <= 80).slice(0, 10);
+  if (Array.isArray(p.volumes)) o.volumes = p.volumes.filter(c => c != null && typeof c !== 'object' && String(c).length <= 80).slice(0, 20);   // (16/12, A207) o rastreio de cada volume
   return o;
 }
 function loadSaidos() {

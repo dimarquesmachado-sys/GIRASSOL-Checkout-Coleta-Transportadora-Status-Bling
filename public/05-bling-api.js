@@ -3,18 +3,49 @@
 // pra o matching reconhecer o QR e o código de barras da etiqueta ML.
 // Ex: QR do ML = {"id":"47384104092","t":"lm"} — o "47384104092" precisa estar guardado.
 // Pega só de campos de envio/loja (transporte, numeroPedidoLoja) — evita CPF/telefone do contato.
+// 16/12/2026 (auditoria do Codex A206): antes a extração varria o JSON INTEIRO do transporte atrás de qualquer grupo de 10 a 16
+// dígitos — um identificador interno virava código de bipe, e os 16 primeiros dígitos de um número maior também. Agora só
+// valem os campos de REFERÊNCIA (rastreio/numeração do volume, número de envio, o número do pedido na loja) e só o VALOR
+// INTEIRO, quando ele é um número de 10 a 16 dígitos — nunca um pedaço de outro.
+var CAMPOS_REF_BIP=/^(numeracao|codigoRastreamento|rastreio|rastreamento|codigoRastreio|numeroEnvio|shipment|shipmentId|shipment_id|packId|pack_id|numeroPedidoLoja|numeroLoja|numeroloja)$/i;
 function capturarCodigosBip(order){
   if(!order) return [];
+  var out=[];
+  function ver(v,k){
+    if(v==null||typeof v==='object'||!CAMPOS_REF_BIP.test(k)) return;
+    var s=String(v).replace(/\s/g,'');
+    if(/^\d{10,16}$/.test(s)&&out.indexOf(s)===-1) out.push(s);
+  }
+  function andar(o,prof){
+    if(!o||typeof o!=='object'||prof>4) return;
+    for(var k in o){ if(!Object.prototype.hasOwnProperty.call(o,k)) continue;
+      if(o[k]&&typeof o[k]==='object') andar(o[k],prof+1); else ver(o[k],k); }
+  }
   try{
-    var fonte=JSON.stringify({
-      t: order.transporte||null,
-      npl: order.numeroPedidoLoja||null,
-      nl: order.numeroLoja||null,
-      nl2: order.numeroloja||null
-    });
-    var nums=fonte.match(/\d{10,16}/g)||[];
-    return nums.filter(function(v,i,a){return a.indexOf(v)===i;}); // remove duplicatas
-  }catch(e){ return []; }
+    andar(order.transporte||null,0);
+    ver(order.numeroPedidoLoja,'numeroPedidoLoja'); ver(order.numeroLoja,'numeroLoja'); ver(order.numeroloja,'numeroloja');
+  }catch(e){}
+  return out;
+}
+// 16/12/2026 (auditoria do Codex A207): a venda com MAIS DE UM VOLUME saía com um bipe só (o rastreio guardado era só o do 1º).
+// Devolve { qtd, codigos }: quantos volumes o pedido tem e o rastreio de cada um (os distintos e válidos). Com um código por
+// volume, a bipagem exige cada um; sem dar pra distinguir, pede conferência assistida.
+function volumesDoPedido(order){
+  var t=(order&&order.transporte)||{}, vs=Array.isArray(t.volumes)?t.volumes:[];
+  var cods=[];
+  for(var i=0;i<vs.length;i++){
+    var v=vs[i]&&(vs[i].numeracao||vs[i].codigoRastreamento);
+    if(v==null||typeof v==='object') continue;
+    var s=String(v).replace(/\s/g,'').toUpperCase();
+    if(typeof rastreioValido==='function'?rastreioValido(s):!!s){ if(cods.indexOf(s)===-1) cods.push(s); }
+  }
+  var qtd=Math.max(vs.length, Number(t.quantidadeVolumes)||0);
+  return { qtd: qtd>0?qtd:1, codigos: cods };
+}
+function aplicarVolumes(p,order){
+  var v=volumesDoPedido(order);
+  if(v.qtd>1){ p.qtdVolumes=v.qtd; p.volumes=v.codigos; }
+  else { delete p.qtdVolumes; delete p.volumes; }
 }
 // FONTE ÚNICA da verdade sobre o que é um rastreio utilizável. Antes essa regra
 // vivia só aqui dentro, e a bipagem checava apenas "campo vazio" — então um GUID,
@@ -101,6 +132,7 @@ function detectTrackingPkgs(pkgs){
           if(numLojaD&&!p.numLoja){p.numLoja=String(numLojaD).trim();}
           if(track){p.numeracao=String(track).replace(/\s/g,'').toUpperCase(); console.log('✅ Tracking '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.numeracao);}
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
+          aplicarVolumes(p,order);   /* Codex A207: os volumes do pedido (detalhe do Bling) */
           var cbTrk=capturarCodigosBip(order); if(cbTrk.length) p.codigosBip=cbTrk;
           else{console.warn('⚠ SEM tracking para '+p.mkt.toUpperCase()+' #'+p.numero);}
           // Detecta urgente pelo serviço (Shopee Xpress, VAPT, etc)
@@ -232,6 +264,7 @@ function detectFlexML(mlPkgs, onDone){
           }
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
           var cbFlex=capturarCodigosBip(order); if(cbFlex.length) p.codigosBip=cbFlex;
+          aplicarVolumes(p,order);   /* Codex A207 */
           // NF e chave DANFE
           var nfFlex=(order.notaFiscal&&order.notaFiscal.numero)||(order.nfe&&order.nfe.numero)||'';
           var nfChaveFlex=(order.notaFiscal&&order.notaFiscal.chave)||(order.nfe&&order.nfe.chave)||'';
@@ -560,6 +593,7 @@ function pullFromBlingMkt(mkt){
             dataPedido:o.data||'',date:today,pulledAt:nowTS(),
             status:'pendente',colT:null,obs:'',blingId:o.id
           });
+          aplicarVolumes(packages[0],o);   /* Codex A207 */
   if(typeof invalidarIndicePkgs==='function') invalidarIndicePkgs();
           novos++;
         } else {
@@ -568,6 +602,7 @@ function pullFromBlingMkt(mkt){
           if(nfChave&&!existente.nfChave) existente.nfChave=String(nfChave).replace(/\s/g,'');
           if(numLoja&&!existente.numLoja) existente.numLoja=String(numLoja);
           if(numeracaoLista&&!existente.numeracao) existente.numeracao=numeracaoLista;
+          if(volumesDoPedido(o).qtd>1) aplicarVolumes(existente,o);   /* Codex A207 */
         }
       });
       sv('expv5_pkgs',packages);
@@ -711,7 +746,10 @@ function pullFromBling(){
         blingStatus:Number((o.situacao&&o.situacao.id)||0),
         dataPedido:o.data||'',date:today,pulledAt:nowTS(),
         status:'pendente',colT:null,obs:'',blingId:o.id};
-    }).filter(function(p){
+    });
+    /* Codex A207: os volumes de cada venda (da listagem) */
+    for(var _iv=0;_iv<all.length&&_iv<newPkgs.length;_iv++) aplicarVolumes(newPkgs[_iv],all[_iv]);
+    newPkgs=newPkgs.filter(function(p){
       if(!p.etiqueta || p.blingStatus!==24) return false;
       // Rejeita pedidos com mais de 30 dias (ex: 2024)
       // Pedidos com data futura (entrega agendada) são aceitos normalmente
@@ -744,6 +782,7 @@ function pullFromBling(){
       if(ex.servico) p.servico=ex.servico;
       if(ex.numeracao) p.numeracao=ex.numeracao;
       if(ex.codigosBip&&ex.codigosBip.length) p.codigosBip=ex.codigosBip; // preserva números de envio (QR/código ML)
+      if(ex.qtdVolumes>1&&!(p.qtdVolumes>1)){ p.qtdVolumes=ex.qtdVolumes; p.volumes=ex.volumes||[]; }   /* Codex A207: o detalhe trouxe os volumes */
       if(ex.nfChave) p.nfChave=ex.nfChave;
       // Propaga NF só se for do mesmo dia (evita NF errada de dia anterior)
       if(ex.nf&&ex.date===today) p.nf=ex.nf;
