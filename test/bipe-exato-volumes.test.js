@@ -32,7 +32,7 @@ function tela() {
   const dia = x.todayStr();
   const p = (i, o) => Object.assign({ destinatario: 'TESTE', blingId: String(i), numero: String(200 + i), etiqueta: 'ETQ' + i, date: dia, mkt: 'ml', status: 'pendente' }, o || {});
   const bipa = (cod) => { x.lastCode = ''; x.scanPaused = false; x.handleScan(cod); };
-  return { x, p, bipa, fb, store, dia, orig };
+  return { x, p, bipa, fb, store, dia, orig, timers };
 }
 
 let falhas = 0;
@@ -115,6 +115,25 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     ok(t3.x.colSession.length === 0 && t3.fb.some((f) => /Volume 1 de 2/.test(f[0])), 'PR #46: o volume lido numa coleta abandonada não vale na próxima (o VA tem que ser bipado de novo)');
     t3.bipa('VA');
     ok(t3.x.colSession[0] === 'ETQ6', 'e com os dois bipados na coleta nova, entra'); }
+  /* PR #46 (Codex): o pedido que ESTÁ na fila do detalhe espera o detalhe (a quantidade de volumes pode não vir na listagem) */
+  { const t = tela(); const pk = t.p(7, { numeracao: 'VX' }); t.x.packages = [pk];
+    t.x.naFilaDetalhe['7'] = 1; t.x.aoFimEnriquecimento = [];
+    t.bipa('VX');
+    ok(t.x.colSession.length === 0 && t.x.aoFimEnriquecimento.length === 1, 'PR #46: a leitura do pedido na fila do detalhe espera');
+    t.x.aplicarVolumes(pk, { transporte: { volumes: [{ numeracao: 'VX' }, { numeracao: 'VY' }] } }, true);   /* o detalhe chegou: 2 volumes */
+    delete t.x.naFilaDetalhe['7']; t.x.aoFimEnriquecimento.shift()();
+    ok(t.x.colSession.length === 0 && t.fb.some((f) => /Volume 1 de 2/.test(f[0])), 'PR #46: repetida depois do detalhe, a leitura conta como 1 de 2 volumes');
+    const t2 = tela(); const pk2 = t2.p(8, { numeracao: 'VZ' }); t2.x.packages = [pk2]; t2.x.naFilaDetalhe['99'] = 1; t2.x.enriquecendoDetalhe = true; t2.x.aoFimEnriquecimento = [];
+    t2.bipa('VZ');
+    ok(t2.x.colSession[0] === 'ETQ8', 'o pedido que não está na fila do detalhe não espera (mesmo com a fila andando)');
+    /* a fila marca e desmarca os pedidos dela */
+    const t3 = tela(); const a1 = t3.p(1), a2 = t3.p(2, { numeracao: 'JA-TEM' }); t3.x.packages = [a1, a2];
+    t3.x.apiFetch = async () => ({ ok: true, status: 200, json: async () => ({ data: { transporte: { volumes: [{ numeracao: 'R1' }, { numeracao: 'R2' }] } } }), text: async () => '{}' });
+    t3.x.detectTrackingPkgs([a1, a2]);
+    ok(t3.x.naFilaDetalhe['1'] === 1 && !t3.x.naFilaDetalhe['2'], 'PR #46: a fila marca só quem vai buscar o detalhe');
+    for (let k = 0; k < 6; k++) { const tm = t3.timers.shift(); if (tm) { tm.fn(); await flush(); } }
+    ok(!t3.x.naFilaDetalhe['1'] && a1.qtdVolumes === 2, 'PR #46: com o detalhe, o pedido sai da fila e ganha os volumes'); }
+
   /* A207 pelo caminho de verdade: a lista do Bling (pullFromBling) traz a venda de 2 volumes */
   { const t = tela();
     const loja = Object.keys(t.x.LOJA_MAP).find((k) => t.x.LOJA_MAP[k] === 'ml');

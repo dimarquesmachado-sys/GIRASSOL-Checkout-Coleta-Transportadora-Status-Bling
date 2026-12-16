@@ -386,6 +386,20 @@ function handleScan(rawCode,photo){
     showFb('Código não encontrado: '+code.substring(0,50),'warn');
     beepError(); return;
   }
+  // PR #46 (Codex): o detalhe dos pedidos ainda está chegando e o DESTE ainda não veio — a quantidade de volumes pode não estar
+  // na listagem: espera o fim do enriquecimento e repete a leitura (antes, "sem quantidade" valia como um volume só)
+  if(!(pkg.qtdVolumes>1)&&typeof naFilaDetalhe!=='undefined'&&naFilaDetalhe[String(pkg.blingId)]&&typeof aoFimEnriquecimento!=='undefined'){
+    if(scanPendentes.indexOf(code)===-1){
+      scanPendentes.push(code);
+      aoFimEnriquecimento.push(function(){
+        var ix=scanPendentes.indexOf(code); if(ix!==-1) scanPendentes.splice(ix,1);
+        lastCode='';
+        handleScan(rawCode, photo);
+      });
+    }
+    showFb('Carregando os dados do pedido '+pkg.numero+'... '+scanPendentes.length+' leitura(s) na fila','warn');
+    return;
+  }
   // 16/12/2026 (auditoria do Codex A207): venda com MAIS DE UM VOLUME só entra na coleta com todos eles conferidos
   if(pkg.qtdVolumes>1&&!conferirVolumes(pkg,code)) return;
   // SUCESSO

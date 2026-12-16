@@ -45,8 +45,9 @@ function volumesDoPedido(order){
   var qtd=Math.max(vs.length, Number(t.quantidadeVolumes)||0);
   return { qtd: qtd>0?qtd:1, codigos: cods };
 }
-function aplicarVolumes(p,order){
+function aplicarVolumes(p,order,doDetalhe){
   var v=volumesDoPedido(order);
+  if(doDetalhe) p.volumesDoDetalhe=true;   /* PR #46 (Codex): a quantidade de volumes veio do DETALHE do pedido (a listagem pode não trazer) */
   if(v.qtd>1){ p.qtdVolumes=v.qtd; p.volumes=v.codigos; }
   else { delete p.qtdVolumes; delete p.volumes; }
 }
@@ -63,12 +64,20 @@ function rastreioValido(v){
   return true;
 }
 // Busca tracking individual para marketplaces que não trazem rastreio na listagem
+// PR #46 (Codex): QUAIS pedidos estão na fila do detalhe agora (pelo blingId, com contagem: duas filas podem ter o mesmo) — a
+// bipagem de um deles espera o detalhe chegar (é ele que diz quantos volumes a venda tem); os outros não esperam nada.
+var naFilaDetalhe={};
+function entrarNaFila(p){ if(p&&p.blingId!=null){ var k=String(p.blingId); naFilaDetalhe[k]=(naFilaDetalhe[k]||0)+1; } }
+function sairDaFila(p){ if(p&&p.blingId!=null){ var k=String(p.blingId); if(naFilaDetalhe[k]>1) naFilaDetalhe[k]--; else delete naFilaDetalhe[k]; } }
 function detectTrackingPkgs(pkgs){
-  var i=0;
+  var i=0, ant=null, meus=[];
   inicioFilaDetalhe();
+  pkgs.forEach(function(p){ if(!rastreioValido(p.numeracao)){ entrarNaFila(p); meus.push(p); } });
   function next(){
+    if(ant){ sairDaFila(ant); ant=null; }
     if(i>=pkgs.length){ fimFilaDetalhe(); return; }
     var pkg=pkgs[i++];
+    if(meus.indexOf(pkg)!==-1) ant=pkg;   // sai da fila (desta rodada) quando o detalhe dele terminar
     // Se já tem tracking VÁLIDO (não é "object" e não é GUID) → pula
     if(rastreioValido(pkg.numeracao)){next();return;}
     setTimeout(function(){
@@ -135,7 +144,7 @@ function detectTrackingPkgs(pkgs){
           if(numLojaD&&!p.numLoja){p.numLoja=String(numLojaD).trim();}
           if(track){p.numeracao=String(track).replace(/\s/g,'').toUpperCase(); console.log('✅ Tracking '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.numeracao);}
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
-          aplicarVolumes(p,order);   /* Codex A207: os volumes do pedido (detalhe do Bling) */
+          aplicarVolumes(p,order,true);   /* Codex A207: os volumes do pedido (detalhe do Bling) */
           var cbTrk=capturarCodigosBip(order); if(cbTrk.length) p.codigosBip=cbTrk;
           else{console.warn('⚠ SEM tracking para '+p.mkt.toUpperCase()+' #'+p.numero);}
           // Detecta urgente pelo serviço (Shopee Xpress, VAPT, etc)
@@ -192,9 +201,11 @@ function fimFilaDetalhe(){
   }
 }
 function detectFlexML(mlPkgs, onDone){
-  var i=0;
+  var i=0, ant=null;
   inicioFilaDetalhe();
+  mlPkgs.forEach(entrarNaFila);
   function next(){
+    if(ant){ sairDaFila(ant); ant=null; }
     if(i>=mlPkgs.length){
       // onDone PRIMEIRO (pode encadear a 2ª fila, que já incrementa o contador),
       // e só então encerro a minha — assim a trava não pisca entre as duas.
@@ -202,7 +213,7 @@ function detectFlexML(mlPkgs, onDone){
       fimFilaDetalhe();
       return;
     }
-    var pkg=mlPkgs[i++];
+    var pkg=mlPkgs[i++]; ant=pkg;
     setTimeout(function(){
       apiFetch('/bling/pedidos/vendas/'+pkg.blingId)
       .then(function(r){
@@ -267,7 +278,7 @@ function detectFlexML(mlPkgs, onDone){
           }
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
           var cbFlex=capturarCodigosBip(order); if(cbFlex.length) p.codigosBip=cbFlex;
-          aplicarVolumes(p,order);   /* Codex A207 */
+          aplicarVolumes(p,order,true);   /* Codex A207 (detalhe) */
           // NF e chave DANFE
           var nfFlex=(order.notaFiscal&&order.notaFiscal.numero)||(order.nfe&&order.nfe.numero)||'';
           var nfChaveFlex=(order.notaFiscal&&order.notaFiscal.chave)||(order.nfe&&order.nfe.chave)||'';
@@ -785,7 +796,8 @@ function pullFromBling(){
       if(ex.servico) p.servico=ex.servico;
       if(ex.numeracao) p.numeracao=ex.numeracao;
       if(ex.codigosBip&&ex.codigosBip.length) p.codigosBip=ex.codigosBip; // preserva números de envio (QR/código ML)
-      if(ex.qtdVolumes>1&&!(p.qtdVolumes>1)){ p.qtdVolumes=ex.qtdVolumes; p.volumes=ex.volumes||[]; }   /* Codex A207: o detalhe trouxe os volumes */
+      if(ex.qtdVolumes>1&&!(p.qtdVolumes>1)){ p.qtdVolumes=ex.qtdVolumes; p.volumes=ex.volumes||[]; }
+      if(ex.volumesDoDetalhe) p.volumesDoDetalhe=true;   /* Codex A207: o detalhe trouxe os volumes */
       if(ex.nfChave) p.nfChave=ex.nfChave;
       // Propaga NF só se for do mesmo dia (evita NF errada de dia anterior)
       if(ex.nf&&ex.date===today) p.nf=ex.nf;
