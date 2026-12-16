@@ -133,6 +133,27 @@ const bipe = (etq, ts) => ({ etiqueta: etq, mkt: 'ml', date: '2026-12-16', time:
     t7.x.enviarFotosPendentes(); await vazar();
     assert.deepStrictEqual([t7.chamadas.filter((c) => c[0] === '/photos/scan').length, t7.x.scans[0].photoUrl], [2, 'https://supa/7'], '(PR #50, Codex) a foto só na memória é tentada de novo na próxima vez — e vai'); }
 
+  /* ═══ 3e — (PR #50, Codex) o envio que não responde não trava a fila: em 60 s conta como falha e a próxima vez manda de novo ═══ */
+  { const timers = [];
+    const t8 = tela(undefined, { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; } });
+    t8.responde(() => new Promise(() => {}));   /* (pendurado) */
+    t8.x.scans = [bipe('ETQ8', 8000)];
+    t8.x.uploadScanPhoto(t8.x.scans[0], 'data:F8'); await vazar();
+    t8.x.enviarFotosPendentes(); await vazar();
+    assert.strictEqual(t8.chamadas.filter((c) => c[0] === '/photos/scan').length, 1, 'pendurado: só um envio em andamento');
+    timers.filter((x) => x.ms === 60000).forEach((x) => x.fn()); await vazar();
+    t8.x.enviarFotosPendentes(); await vazar();
+    assert.ok(t8.chamadas.filter((c) => c[0] === '/photos/scan').length >= 2 && Object.keys(t8.fila()).length === 1, '(PR #50, Codex) passado o prazo, a foto continua guardada e é enviada de novo'); }
+
+  /* ═══ 3f — (PR #50, Codex) no localStorage, as fotos não tomam o espaço dos bipes: a grande demais fica na memória ═══ */
+  { const t9 = tela();
+    t9.responde(() => resp(503, {}));
+    t9.x.scans = [bipe('ETQ10', 9000)];
+    t9.x.uploadScanPhoto(t9.x.scans[0], 'data:' + 'X'.repeat(1600000)); await vazar();
+    assert.ok(!t9.store.expv5_fotos_pendentes && t9.avisos.some((x) => /Não consegui guardar a foto/.test(x[0])), '(PR #50, Codex) acima do teto, não vai pro localStorage (fica na memória, com o aviso)');
+    let l9 = null; t9.x.fotosListar((l) => { l9 = l.length; }); await vazar();
+    assert.strictEqual(l9, 1, 'e continua na fila de envio'); }
+
   /* ═══ 4 — O SERVIDOR: o disco (não a memória) quando o Supabase não guarda ═══ */
   const pastas = [];
   const nova = () => { const p = T.pastaNova(); pastas.push(p); return p; };

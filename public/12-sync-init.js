@@ -42,7 +42,17 @@ function fotosDb(cb){
   }catch(e){ fim(null); }
 }
 function fotosLS(){ var o=ld(FOTOS_PEND_LS,{}); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }
-function fotoGuardarLS(item){ try{ var o=fotosLS(); o[item.id]=item; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); return true; }catch(e){ return false; } }
+// (PR #50, Codex) no localStorage as fotos dividem a cota (~5 MB) com os bipes e pacotes: elas não passam de FOTOS_LS_MAX, pra
+// sobrar espaço pros registros da operação — o que não cabe fica na memória (com o aviso de não fechar o app)
+var FOTOS_LS_MAX=1500000;
+function fotoGuardarLS(item){
+  try{
+    var o=fotosLS(); o[item.id]=item;
+    var txt=JSON.stringify(o);
+    if(txt.length>FOTOS_LS_MAX) return false;
+    localStorage.setItem(FOTOS_PEND_LS,txt); return true;
+  }catch(e){ return false; }
+}
 // → cb(gravou?) — no IndexedDB; se ele falhar, no localStorage
 function fotoGuardar(item,cb){
   fotosDb(function(db){
@@ -123,7 +133,10 @@ function enviarFotosPendentes(){
   });
 }
 // → cb(o servidor guardou num lugar durável?)
-function enviarUmaFoto(it,cb){
+// (PR #50, Codex) o envio que não responde em 60 s conta como falha: a foto continua guardada e a fila não fica travada
+function enviarUmaFoto(it,cbFim){
+  var acabou=false, cb=function(ok){ if(acabou) return; acabou=true; clearTimeout(prazo); cbFim(ok); };
+  var prazo=setTimeout(function(){ console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' sem resposta em 60 s — tenta de novo depois'); cb(false); },60000);
   var url, corpo;
   if(it.tipo==='lote'){ var ft=[]; ft[it.idx]=it.photo; url='/photos/lote'; corpo={ loteId:it.loteId, fotos:ft }; }
   else { url='/photos/scan'; corpo={ key:it.key, photo:it.photo }; }
