@@ -130,6 +130,9 @@ function tirarCanceladosDoLote(){
 // Os volumes já lidos ficam guardados por pedido e dia (sobrevivem a recarregar a tela) até o pedido entrar na coleta.
 var VOL_LIDOS_KEY='expv5_volumes_lidos';
 function volumesLidos(){ var v=ld(VOL_LIDOS_KEY,{}); return (v&&typeof v==='object')?v:{}; }
+/* PR #46 (Codex): o progresso dos volumes é DESTA coleta — fechar/abandonar a coleta (closeColeta, também no fim do lote e na
+   limpeza automática) o descarta; recarregar a tela no meio não (closeColeta não roda) */
+function limparVolumesLidos(){ sv(VOL_LIDOS_KEY,{}); }
 function conferirVolumes(pkg,code){
   var n=pkg.qtdVolumes, c=String(code||'').toUpperCase().replace(/\s/g,''), hoje=todayStr();
   var cods=(pkg.volumes||[]).map(function(v){return String(v).toUpperCase().replace(/\s/g,'');});
@@ -138,7 +141,7 @@ function conferirVolumes(pkg,code){
     for(var i=0;i<cods.length;i++){ if(cods[i]===c||mesmoNumero(cods[i],c)){ vol=cods[i]; break; } }
     if(!vol){ showFb('📦 O pedido '+pkg.numero+' tem '+n+' volumes — bipe a etiqueta de CADA volume','warn'); beepError(); return false; }
     var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
-    if(!reg||reg.date!==hoje) reg={date:hoje,lidos:[]};
+    if(!reg||reg.date!==hoje||reg.mkt!==activeMkt) reg={date:hoje,mkt:activeMkt,lidos:[]};
     if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
     reg.lidos.push(vol); mapa[k]=reg;
     if(reg.lidos.length<n){ sv(VOL_LIDOS_KEY,mapa); showFb('📦 Volume '+reg.lidos.length+' de '+n+' do pedido '+pkg.numero+' — falta bipar '+(n-reg.lidos.length),'warn'); beepSuccess(); return false; }

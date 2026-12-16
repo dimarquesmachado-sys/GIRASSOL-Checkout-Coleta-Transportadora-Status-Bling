@@ -32,12 +32,15 @@ function capturarCodigosBip(order){
 // volume, a bipagem exige cada um; sem dar pra distinguir, pede conferência assistida.
 function volumesDoPedido(order){
   var t=(order&&order.transporte)||{}, vs=Array.isArray(t.volumes)?t.volumes:[];
-  var cods=[];
+  var cods=[], chaves=[];
+  /* PR #46 (Codex): a mesma equivalência do bipe — código só de dígitos vale sem os zeros à esquerda (senão "00012…" e "12…"
+     contavam como dois volumes distintos e o segundo bipe nunca fechava a conferência) */
+  var chaveDe=function(s){ return /^\d+$/.test(s) ? s.replace(/^0+/,'') : s; };
   for(var i=0;i<vs.length;i++){
     var v=vs[i]&&(vs[i].numeracao||vs[i].codigoRastreamento);
     if(v==null||typeof v==='object') continue;
     var s=String(v).replace(/\s/g,'').toUpperCase();
-    if(typeof rastreioValido==='function'?rastreioValido(s):!!s){ if(cods.indexOf(s)===-1) cods.push(s); }
+    if(typeof rastreioValido==='function'?rastreioValido(s):!!s){ var ch=chaveDe(s); if(chaves.indexOf(ch)===-1){ chaves.push(ch); cods.push(s); } }
   }
   var qtd=Math.max(vs.length, Number(t.quantidadeVolumes)||0);
   return { qtd: qtd>0?qtd:1, codigos: cods };

@@ -22,6 +22,7 @@ function tela() {
     setInterval: noop, clearInterval: noop, clearTimeout: noop, addEventListener: noop, setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; } };
   x.window = x; vm.createContext(x);
   for (const f of fs.readdirSync(PUB).sort().filter((f) => /^(01|02|03|05|06|07|08|09|10|12)-.*\.js$/.test(f))) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), x, { filename: f });
+  const orig = Object.assign({}, x);
   Object.assign(x, { showModal: noop, closeTopModal: noop, toast: noop, flash: noop, showFb: (m, t) => fb.push([m, t]), beepSuccess: noop, beepError: noop,
     renderPkgList: noop, renderProgress: noop, renderMktGrid: noop, updateBadge: noop, startColetaTimer: noop, closeColeta: noop, stopCamera: noop,
     renderActiveUsers: noop, renderDia: noop, showMagaluPicker: noop, syncToServer: noop, startCamera: noop, renderFotosVeiculo: noop,
@@ -31,7 +32,7 @@ function tela() {
   const dia = x.todayStr();
   const p = (i, o) => Object.assign({ destinatario: 'TESTE', blingId: String(i), numero: String(200 + i), etiqueta: 'ETQ' + i, date: dia, mkt: 'ml', status: 'pendente' }, o || {});
   const bipa = (cod) => { x.lastCode = ''; x.scanPaused = false; x.handleScan(cod); };
-  return { x, p, bipa, fb, store, dia };
+  return { x, p, bipa, fb, store, dia, orig };
 }
 
 let falhas = 0;
@@ -95,6 +96,25 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     const t4 = tela(); const pk4 = t4.p(4, { numeracao: 'SO1' }); t4.x.aplicarVolumes(pk4, { transporte: { volumes: [{ numeracao: 'SO1' }] } }); t4.x.packages = [pk4]; t4.bipa('SO1');
     ok(t4.x.colSession[0] === 'ETQ4' && pk4.qtdVolumes === undefined, 'venda de um volume segue com um bipe'); }
 
+  /* PR #46 (Codex) — os volumes que vieram de outro aparelho; a mesma equivalência no dedup; e o progresso é desta coleta */
+  { const t = tela(); const loc = t.p(1, { numeracao: 'VOL1' }); t.x.packages = [loc];
+    t.x.apiFetch = async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/sync/data') ? { packages: [Object.assign({}, loc, { qtdVolumes: 2, volumes: ['VOL1', 'VOL2'] })], scans: [] } : { ok: true }), text: async () => '{}' });
+    t.x.loadFromServer(noop); await flush();
+    ok(loc.qtdVolumes === 2 && loc.volumes.length === 2, 'PR #46: os volumes descobertos em outro aparelho chegam aqui pelo sync');
+    t.bipa('VOL1');
+    ok(t.x.colSession.length === 0, 'PR #46: com os volumes do outro aparelho, um bipe só não fecha o pedido');
+    const v = t.x.volumesDoPedido({ transporte: { volumes: [{ numeracao: '00012345678901' }, { numeracao: '12345678901' }] } });
+    ok(v.qtd === 2 && v.codigos.length === 1, 'PR #46: códigos que só diferem nos zeros à esquerda são um volume só (vai pra conferência assistida)');
+    const t2 = tela(); const pk = t2.p(5); t2.x.aplicarVolumes(pk, { transporte: { volumes: [{ numeracao: '00012345678901' }, { numeracao: '12345678901' }] } }); t2.x.packages = [pk];
+    let perguntou = 0; t2.x.confirm = () => { perguntou++; return true; }; t2.bipa('12345678901');
+    ok(perguntou === 1 && t2.x.colSession[0] === 'ETQ5', 'PR #46: e a conferência assistida fecha o pedido (não trava em "já bipado")');
+    const t3 = tela(); const pk3 = t3.p(6); t3.x.aplicarVolumes(pk3, { transporte: { volumes: [{ numeracao: 'VA' }, { numeracao: 'VB' }] } }); t3.x.packages = [pk3];
+    t3.bipa('VA');
+    t3.orig.closeColeta();                                  /* a coleta é abandonada (fecha sem lote) */
+    t3.x.activeMkt = 'ml'; t3.bipa('VB');
+    ok(t3.x.colSession.length === 0 && t3.fb.some((f) => /Volume 1 de 2/.test(f[0])), 'PR #46: o volume lido numa coleta abandonada não vale na próxima (o VA tem que ser bipado de novo)');
+    t3.bipa('VA');
+    ok(t3.x.colSession[0] === 'ETQ6', 'e com os dois bipados na coleta nova, entra'); }
   /* A207 pelo caminho de verdade: a lista do Bling (pullFromBling) traz a venda de 2 volumes */
   { const t = tela();
     const loja = Object.keys(t.x.LOJA_MAP).find((k) => t.x.LOJA_MAP[k] === 'ml');
