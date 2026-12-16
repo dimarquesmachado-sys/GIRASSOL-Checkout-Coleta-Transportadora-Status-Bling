@@ -29,7 +29,7 @@ async function subir(pasta, opc) {
   const proc = spawn(process.execPath, ['-r', path.join(__dirname, '_preparo.js'), path.join(RAIZ, 'server.js')], {
     cwd: RAIZ,
     env: Object.assign({}, process.env, { PORT: String(porta), USERS, ADMIN_KEY, SESSION_SECRET: 'segredo-do-teste', EXPEDICAO_TESTE_DATA: pasta,
-      BLING_CLIENT_ID: '', BLING_CLIENT_SECRET: '', BLING_ACCESS_TOKEN: '', BLING_REFRESH_TOKEN: '', SUPABASE_KEY: '', BLING_RITMO_URL: '', BLING_RITMO_KEY: '' }, comBling),
+      BLING_CLIENT_ID: '', BLING_CLIENT_SECRET: '', BLING_ACCESS_TOKEN: '', BLING_REFRESH_TOKEN: '', SUPABASE_KEY: '', BLING_RITMO_URL: '', BLING_RITMO_KEY: '' }, comBling, (opc && opc.env) || {}),   /* (opc.env: variáveis do teste, ex. SUPABASE_KEY) */
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout.on('data', (d) => saida.push(String(d)));

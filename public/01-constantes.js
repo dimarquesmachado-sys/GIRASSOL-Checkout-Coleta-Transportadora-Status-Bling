@@ -12,6 +12,8 @@ var MKT = {
   flex:       {n:'⚡ FLEX',        cls:'c-rd',     icon:'⚡', dot:'#FF3B30', virtual:true},
   outro:      {n:'Outro',         cls:'c-outro',  icon:'📫', dot:'#8E8E93',              svcMatch:[]}
 };
+// 16/12/2026 (auditoria do Codex A222): a foto da etiqueta é gravada pela empresa (este app é o da Magazine Girassol)
+var EMPRESA_FOTOS = 'girassol';
 var LOJA_MAP = {'203146903':'ml','203583169':'shopee','203967708':'amazon','203262016':'magalu','205523707':'tiktok'};
 var MKT_ORDER = ['ml','shopee','amazon','magalu','madeira','tiktok','melhorenvio','velozz','lalamove','outro'];
 var ALWAYS_SHOW = ['melhorenvio','velozz','lalamove'];

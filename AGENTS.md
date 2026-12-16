@@ -69,6 +69,11 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    download traz pro pedido guardado fica coletado (09 › `protegerDespachosGuardados`, com a marca `protegidoDespacho`; o
    invalidado/expirado volta pendente — `liberarProtegidos`). O servidor não reenfileira lote fechado antes da poda dos
    recibos (`loteSemRecibo`, marca `recibosPodadosAte` no disco): vai em `expirados` e o aparelho avisa pra conferir no Bling.
+   **Fotos (16/12, item E4):** toda foto (etiqueta e veículo) entra na fila do aparelho (IndexedDB, 12 › `uploadScanPhoto` /
+   `uploadLotePhotos` / `enviarFotosPendentes`) antes do envio e só sai com o `ok` do servidor; o servidor só responde `ok`
+   com a foto no Supabase ou no disco (`/data/fotos-pendentes`, reenviada ao Supabase em segundo plano) — nunca só na memória.
+   A foto da etiqueta é gravada pela empresa e pela identidade do bipe (`photoKey`, `chaveFotoDoBipe`), e o histórico abre a
+   foto do bipe clicado (`verFotoScan(et, sid)`); o bipe antigo, sem `photoKey`, usa a chave de antes (etiqueta + dia).
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

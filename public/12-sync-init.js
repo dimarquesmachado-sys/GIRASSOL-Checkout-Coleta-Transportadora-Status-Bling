@@ -2,71 +2,158 @@
 // (stripPhotos agora vive no 03-storage-helpers-som.js, junto com svScans)
 
 // ─── Upload de fotos para o servidor ────────────────────────────────────────
-function uploadScanPhoto(etiqueta, date, photo, _tentativa){
-  if(!photo||!etiqueta) return;
-  _tentativa = _tentativa || 1;
-  var key='scan_'+etiqueta+'_'+date;
-  if(_tentativa===1) console.log('📤 Enviando foto etiqueta: '+key+' ('+Math.round(photo.length/1024)+'KB)');
-  apiFetch('/photos/scan',{method:'POST',body:JSON.stringify({key:key,photo:photo})})
-  .then(function(r){return r.json();})
-  .then(function(d){
-    if(d&&d.url){
-      console.log('✅ Foto etiqueta enviada:', key);
-      // Salva URL do Supabase no scan para acesso posterior
-      for(var i=0;i<scans.length;i++){
-        if(scans[i].etiqueta===etiqueta&&scans[i].date===date){
-          scans[i].photoUrl=d.url;
-          svScans();
-          break;
-        }
-      }
-    } else if(!(d&&d.ok)){
-      throw new Error('servidor não confirmou o salvamento'); // só repete se REALMENTE falhou
+// 16/12/2026 (auditoria do Codex A221: "Fotos obrigatórias não sobrevivem ao recarregamento antes do envio"; A222: "A segunda
+// foto da mesma etiqueta pode substituir a primeira"):
+//   · a foto (da etiqueta e do veículo) vai pra uma FILA no aparelho (IndexedDB — o localStorage só se não houver) ANTES do envio,
+//     e só sai dela com o servidor dizendo que guardou num lugar durável (Supabase ou o disco dele). Antes ela vivia só na memória
+//     da página: as 4 tentativas morriam com um recarregamento, e o aviso final ia pro console;
+//   · a fila é enviada ao abrir o app, a cada sincronização e logo depois de cada foto — e o topo mostra quantas faltam (📷 N);
+//   · a foto da etiqueta é gravada pela EMPRESA e pela identidade do bipe (scanIdOf — muda a cada bipe): a 2ª foto da mesma
+//     etiqueta no mesmo dia não grava mais por cima da 1ª, em qualquer ordem de chegada. A chave fica no bipe (`photoKey`), e o
+//     histórico abre a foto DAQUELE bipe. Os bipes antigos (sem `photoKey`) seguem com a chave de antes (etiqueta + dia).
+var FOTOS_PEND_LS='expv5_fotos_pendentes';
+function chaveFotoDoBipe(s){
+  return ('scan_'+EMPRESA_FOTOS+'_'+scanIdOf(s)).replace(/[^A-Za-z0-9_.-]/g,'-').replace(/\.{2,}/g,'.').slice(0,200);
+}
+function chaveFotoAntiga(s){ return 'scan_'+(s&&s.etiqueta)+'_'+(s&&s.date); }
+function chaveFotoScan(s){ return (s&&s.photoKey)||chaveFotoAntiga(s); }
+// o armazenamento da fila: IndexedDB (cabe muita foto) — sem ele (navegador antigo, aba privada), o localStorage; e a foto que nem
+// assim gravou fica numa lista em MEMÓRIA, que entra nos envios e tenta gravar de novo a cada vez (PR #50, Codex: antes ela tinha
+// uma tentativa só). Quem pede o banco enquanto ele ainda está abrindo ESPERA a abertura (antes recebia "sem banco" e a foto ia
+// pro localStorage, que a listagem depois não lia). A listagem junta os três lugares.
+var _fotosDb=null, _fotosDbEstado=0, _fotosDbEspera=[], _fotosMem={};
+function fotosDb(cb){
+  if(_fotosDbEstado===2) return cb(_fotosDb);
+  _fotosDbEspera.push(cb);
+  if(_fotosDbEstado===1) return;
+  _fotosDbEstado=1;
+  var fim=function(db){
+    if(_fotosDbEstado===2) return;
+    _fotosDb=db; _fotosDbEstado=2;
+    _fotosDbEspera.splice(0).forEach(function(f){ try{ f(db); }catch(e){} });
+  };
+  try{
+    if(typeof indexedDB==='undefined'||!indexedDB) return fim(null);
+    var r=indexedDB.open('expv5_fotos',1);
+    r.onupgradeneeded=function(){ try{ r.result.createObjectStore('pendentes',{keyPath:'id'}); }catch(e){} };
+    r.onsuccess=function(){ fim(r.result); };
+    r.onerror=function(){ fim(null); };
+    setTimeout(function(){ fim(null); },5000);   // (a abertura travou: segue com o localStorage)
+  }catch(e){ fim(null); }
+}
+function fotosLS(){ var o=ld(FOTOS_PEND_LS,{}); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }
+// (PR #50, Codex) no localStorage as fotos dividem a cota (~5 MB) com os bipes e pacotes: elas não passam de FOTOS_LS_MAX, pra
+// sobrar espaço pros registros da operação — o que não cabe fica na memória (com o aviso de não fechar o app)
+var FOTOS_LS_MAX=1500000;
+function fotoGuardarLS(item){
+  try{
+    var o=fotosLS(); o[item.id]=item;
+    var txt=JSON.stringify(o);
+    if(txt.length>FOTOS_LS_MAX) return false;
+    localStorage.setItem(FOTOS_PEND_LS,txt); return true;
+  }catch(e){ return false; }
+}
+// → cb(gravou?) — no IndexedDB; se ele falhar, no localStorage
+function fotoGuardar(item,cb){
+  fotosDb(function(db){
+    if(db){
+      try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').put(item); tx.oncomplete=function(){ cb(true); }; tx.onerror=tx.onabort=function(){ cb(fotoGuardarLS(item)); }; return; }
+      catch(e){ return cb(fotoGuardarLS(item)); }
     }
-  })
-  .catch(function(e){
-    // RETRY: falha de rede ou Supabase engasgado perdia a foto pra sempre (o base64
-    // é descartado logo após bipar). Agora tenta até 4x com espera crescente.
-    console.error('❌ Erro upload foto '+key+' (tentativa '+_tentativa+'): '+e.message);
-    if(_tentativa < 4){
-      setTimeout(function(){ uploadScanPhoto(etiqueta, date, photo, _tentativa+1); }, _tentativa*2500);
-    } else {
-      console.error('❌ Foto '+key+' NÃO enviada após 4 tentativas — perdida');
-    }
+    cb(fotoGuardarLS(item));
   });
 }
-
-function uploadLotePhotos(loteId, fotos, _tentativa){
-  if(!loteId||!fotos||!fotos.length){
-    console.warn('uploadLotePhotos: sem fotos para enviar', loteId, fotos&&fotos.length);
-    return;
-  }
-  _tentativa = _tentativa || 1;
-  if(_tentativa===1) console.log('📤 Enviando '+fotos.length+' foto(s) do veículo para servidor... loteId='+loteId);
-  apiFetch('/photos/lote',{method:'POST',body:JSON.stringify({loteId:loteId,fotos:fotos})})
-  .then(function(r){
-    // O servidor responde 502 quando alguma foto não foi salva. Antes o cliente
-    // ignorava o status e logava sucesso — a falha passava batida e o base64 era
-    // descartado. Agora trata como erro e repete (mesma política da foto de etiqueta).
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    return r.json();
-  })
-  .then(function(d){
-    if(!(d&&d.ok)) throw new Error('servidor não confirmou'+(d&&d.falhas?' (fotos '+d.falhas.join(',')+')':''));
-    console.log('✅ Fotos veículo enviadas:', JSON.stringify(d));
-  })
-  .catch(function(e){
-    console.error('❌ Erro upload fotos veículo loteId='+loteId+' (tentativa '+_tentativa+'): '+e.message);
-    if(_tentativa < 4){
-      setTimeout(function(){ uploadLotePhotos(loteId, fotos, _tentativa+1); }, _tentativa*2500);
-    } else {
-      console.error('❌ Fotos do veículo do lote '+loteId+' NÃO enviadas após 4 tentativas');
-    }
+function fotoTirar(id,cb){
+  delete _fotosMem[id];
+  try{ var o=fotosLS(); if(o[id]){ delete o[id]; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); } }catch(e2){}
+  fotosDb(function(db){
+    if(db){ try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').delete(id); tx.oncomplete=function(){ cb&&cb(); }; tx.onerror=function(){ cb&&cb(); }; return; }catch(e){} }
+    if(cb) cb();
   });
+}
+function fotosListar(cb){
+  var junta=function(daDb){
+    var vistos={}, out=[];
+    var por=function(it){ if(it&&it.id&&!vistos[it.id]){ vistos[it.id]=1; out.push(it); } };
+    daDb.forEach(por);
+    var o=fotosLS(); Object.keys(o).forEach(function(k){ por(o[k]); });
+    Object.keys(_fotosMem).forEach(function(k){ por(_fotosMem[k]); });
+    cb(out);
+  };
+  fotosDb(function(db){
+    if(db){
+      try{ var out=[], req=db.transaction('pendentes','readonly').objectStore('pendentes').openCursor();
+        req.onsuccess=function(){ var c=req.result; if(c){ out.push(c.value); c.continue(); } else junta(out); };
+        req.onerror=function(){ junta([]); }; return; }catch(e){ return junta([]); }
+    }
+    junta([]);
+  });
+}
+function mostrarFotosPendentes(n){
+  var el=document.getElementById('fotoPend'); if(!el) return;
+  el.style.display=n?'inline-block':'none';
+  el.textContent=n?'📷 '+n:'';
+  el.title=n?n+' foto(s) guardada(s) neste aparelho, esperando o servidor receber':'';
+}
+function guardarEEnviarFoto(item){
+  fotoGuardar(item,function(ok){
+    if(!ok){ _fotosMem[item.id]=item; toast('⚠ Não consegui guardar a foto neste aparelho — não feche o app até ela ser enviada','err'); }
+    enviarFotosPendentes();
+  });
+}
+// a foto da etiqueta DESTE bipe (o registro do bipe, com a identidade) — a chave fica nele
+function uploadScanPhoto(scan, photo){
+  if(!photo||!scan||!scan.etiqueta) return;
+  if(!scan.photoKey){ scan.photoKey=chaveFotoDoBipe(scan); svScans(); }   // (PR #50) o bipe já nasce com a chave (08 › handleScan)
+  guardarEEnviarFoto({ id:'scan:'+scan.photoKey, tipo:'scan', key:scan.photoKey, photo:photo, criado:Date.now() });
+}
+function uploadLotePhotos(loteId, fotos){
+  if(!loteId||!fotos||!fotos.length){ console.warn('uploadLotePhotos: sem fotos para enviar', loteId, fotos&&fotos.length); return; }
+  fotos.forEach(function(f,idx){ if(f) guardarEEnviarFoto({ id:'lote:'+loteId+':'+idx, tipo:'lote', loteId:loteId, idx:idx, photo:f, criado:Date.now() }); });
+}
+// manda a fila, uma por vez; pára na 1ª que falhar (sem rede, o resto espera a próxima vez). A da memória tenta gravar de novo.
+var _enviandoFotos=false, _fotosDeNovo=false;
+function enviarFotosPendentes(){
+  if(_enviandoFotos){ _fotosDeNovo=true; return; }
+  _enviandoFotos=true; _fotosDeNovo=false;
+  Object.keys(_fotosMem).forEach(function(k){ var it=_fotosMem[k]; fotoGuardar(it,function(ok){ if(ok&&_fotosMem[k]===it) delete _fotosMem[k]; }); });
+  fotosListar(function(lista){
+    lista.sort(function(a,b){ return (a.criado||0)-(b.criado||0); });
+    mostrarFotosPendentes(lista.length);
+    var i=0, restam=lista.length;
+    (function proxima(){
+      if(i>=lista.length){ _enviandoFotos=false; mostrarFotosPendentes(restam); if(_fotosDeNovo) enviarFotosPendentes(); return; }
+      var it=lista[i++];
+      enviarUmaFoto(it,function(ok){
+        if(!ok){ _enviandoFotos=false; mostrarFotosPendentes(restam); return; }
+        restam--; mostrarFotosPendentes(restam);
+        fotoTirar(it.id,proxima);
+      });
+    })();
+  });
+}
+// → cb(o servidor guardou num lugar durável?)
+// (PR #50, Codex) o envio que não responde em 60 s conta como falha: a foto continua guardada e a fila não fica travada
+function enviarUmaFoto(it,cbFim){
+  var acabou=false, cb=function(ok){ if(acabou) return; acabou=true; clearTimeout(prazo); cbFim(ok); };
+  var prazo=setTimeout(function(){ console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' sem resposta em 60 s — tenta de novo depois'); cb(false); },60000);
+  var url, corpo;
+  if(it.tipo==='lote'){ var ft=[]; ft[it.idx]=it.photo; url='/photos/lote'; corpo={ loteId:it.loteId, fotos:ft }; }
+  else { url='/photos/scan'; corpo={ key:it.key, photo:it.photo }; }
+  apiFetch(url,{method:'POST',body:JSON.stringify(corpo)})
+  .then(function(r){ if(!r||!r.ok) throw new Error('HTTP '+(r&&r.status)); return r.json(); })
+  .then(function(d){
+    if(!(d&&d.ok)) throw new Error('o servidor não confirmou');
+    if(it.tipo==='scan'&&d.url){
+      for(var i=0;i<scans.length;i++){ if(scans[i]&&scans[i].photoKey===it.key){ scans[i].photoUrl=d.url; svScans(); break; } }   // (A222) o bipe DESTA foto
+    }
+    cb(true);
+  })
+  .catch(function(e){ console.warn('⏳ Foto '+(it.key||it.loteId+'#'+it.idx)+' ainda não enviada ('+e.message+') — fica guardada no aparelho'); cb(false); });
 }
 
 function getPhotoFromServer(key, cb){
-  apiFetch('/photos/scan/'+key)
+  apiFetch('/photos/scan/'+encodeURIComponent(key))
   .then(function(r){return r.ok?r.json():null;})
   .then(function(d){
     if(!d) return cb(null);
@@ -486,6 +573,7 @@ function initApp(){
   if(cleaned){sv('expv5_pkgs',packages); console.log('🧹 localStorage limpo');}
   document.getElementById('userChip').textContent='👤 '+currentUser;
   if(typeof mostrarDespachosPendentes==='function') mostrarDespachosPendentes();   // (A220) o despacho guardado aparece mesmo sem rede
+  enviarFotosPendentes();   // (A221) as fotos guardadas no aparelho (até de antes de recarregar)
   renderMktGrid(); updateBadge();
   // 1. BAIXA o servidor PRIMEIRO e faz o merge (ordem corrigida em 11/08).
   //    Antes o app enviava a lista local antes de baixar: um celular guardado há
@@ -527,6 +615,7 @@ function initApp(){
     syncToServer();
     loadFromServer(function(okS){
       if(okS && typeof retomarDespachosPendentes==='function') retomarDespachosPendentes();   // (A220) reenvia o despacho guardado
+      enviarFotosPendentes();   // (A221) e as fotos guardadas
       renderMktGrid(); updateBadge();
       if(activeMkt) renderPkgList();
       if(!activeMkt && document.getElementById('pageHist').style.display!=='none'){
@@ -588,12 +677,14 @@ function initApp(){
   // Não força focus — evita roubar foco de outro campo
 })();
 
+// (16/12/2026, A221/A222) a foto que não está no Supabase pode estar no disco do servidor (ele ainda não reenviou): pede ao
+// servidor pela chave DO BIPE (data-key) — antes tentava de novo o Supabase com a chave antiga (etiqueta + dia)
 function onScanImgError(img){
   if(!img.dataset.tried){
     img.dataset.tried='1';
-    var supaBase='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
-    var date=(img.dataset.date||new Date().toISOString().slice(0,10));
-    img.src=supaBase+'scan_'+img.dataset.et+'_'+date;
+    var key=img.dataset.key;
+    if(!key){ img.style.opacity='.15'; return; }
+    getPhotoFromServer(key,function(src){ if(src) img.src=src; else img.style.opacity='.15'; });
   } else {
     img.style.opacity='.15';
   }

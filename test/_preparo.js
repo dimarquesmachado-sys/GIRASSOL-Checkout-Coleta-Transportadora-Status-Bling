@@ -76,6 +76,7 @@ function blingDeMentira(pasta) {
     return resposta(503, 'teste: sem internet');
   };
 }
-const semInternet = async function () { return resposta(503, 'teste: sem internet'); };
+/* (EXPEDICAO_TESTE_INTERNET_PENDURA=1: a ida à internet nunca responde — o teste do prazo do Supabase) */
+const semInternet = process.env.EXPEDICAO_TESTE_INTERNET_PENDURA === '1' ? function () { return new Promise(() => {}); } : async function () { return resposta(503, 'teste: sem internet'); };
 const alvo = require.resolve('node-fetch');
 require.cache[alvo] = { id: alvo, filename: alvo, loaded: true, exports: process.env.EXPEDICAO_TESTE_BLING ? blingDeMentira(process.env.EXPEDICAO_TESTE_BLING) : semInternet, children: [], paths: [] };

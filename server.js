@@ -2256,56 +2256,94 @@ async function testSupabase() {
 }
 setTimeout(testSupabase, 3000);
 
-// Fallback em memória enquanto Supabase não estiver configurado
+// 16/12/2026 (auditoria do Codex A221: "Fotos obrigatórias não sobrevivem ao recarregamento antes do envio"): antes, sem o
+// Supabase (ou com ele falhando) a foto ficava só na MEMÓRIA e a resposta dizia "salvo" — um restart a perdia. Agora o servidor
+// só confirma com a foto num lugar DURÁVEL: o Supabase, ou o disco (/data/fotos-pendentes) — e o que ficou no disco é reenviado
+// ao Supabase em segundo plano (reenviarFotosDoDisco) e só sai do disco quando ele aceitou. A memória ficou só pra leitura antiga.
 const photoStore = new Map();
-const MAX_PHOTOS = 500;
-
+const FOTOS_DIR = '/data/fotos-pendentes';
+// a chave vira nome de arquivo e caminho no Supabase: só letras, números e _ . - (A222: a chave agora leva a identidade do bipe)
+const chaveFotoValida = (k) => typeof k === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(k) && k.indexOf('..') === -1 && !/\.tmp$/.test(k);
+function fotoNoDisco(fileName) {
+  try { const f = FOTOS_DIR + '/' + fileName; if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8'); } catch (e) { /* sem a foto */ }
+  return null;
+}
+function guardarFotoNoDisco(fileName, base64Data) {
+  try {
+    if (!fs.existsSync(FOTOS_DIR)) fs.mkdirSync(FOTOS_DIR, { recursive: true });
+    const tmp = FOTOS_DIR + '/' + fileName + '.tmp';
+    fs.writeFileSync(tmp, base64Data);
+    fs.renameSync(tmp, FOTOS_DIR + '/' + fileName);
+    return true;
+  } catch (e) { console.error('❌ Foto não gravou no disco:', fileName, e.message); return false; }
+}
+function tirarFotoDoDisco(fileName) { try { const f = FOTOS_DIR + '/' + fileName; if (fs.existsSync(f)) fs.unlinkSync(f); } catch (e) { /* fica pro próximo reenvio */ } }
+// → { ok, url } só com a foto num lugar durável (Supabase ou disco); { ok:false } quando nem o disco gravou
 async function supabaseUpload(fileName, base64Data) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) {
-    // Sem Supabase: usa memória
-    if (photoStore.size >= MAX_PHOTOS) {
-      const firstKey = photoStore.keys().next().value;
-      photoStore.delete(firstKey);
-    }
-    photoStore.set(fileName, base64Data);
-    return { ok: true, url: null };
-  }
+  if (!chaveFotoValida(fileName) || typeof base64Data !== 'string' || !base64Data) return { ok: false };
+  const noSupabase = await enviarAoSupabase(fileName, base64Data);
+  if (noSupabase) { tirarFotoDoDisco(fileName); return { ok: true, url: noSupabase, duravel: true }; }
+  if (!guardarFotoNoDisco(fileName, base64Data)) return { ok: false };
+  return { ok: true, url: null, duravel: true, noDisco: true };
+}
+// → a url pública, ou null (sem Supabase configurado, ou ele falhou)
+async function enviarAoSupabase(fileName, base64Data) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
     // Remove prefixo base64 se houver
     const base64 = base64Data.replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(base64, 'base64');
     const contentType = base64Data.startsWith('data:image/png') ? 'image/png' : 'image/jpeg';
-    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': contentType,
-        'x-upsert': 'true',
-      },
-      body: buffer,
-    });
+    // (PR #50, Codex) com prazo: o Supabase pendurado não segura a resposta ao aparelho nem trava o reenvio do disco
+    let prazo;
+    const r = await Promise.race([
+      fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': contentType,
+          'x-upsert': 'true',
+        },
+        body: buffer,
+      }),
+      new Promise((_, nao) => { prazo = setTimeout(() => nao(new Error('Supabase sem resposta no prazo')), Number(process.env.FOTO_SUPABASE_PRAZO_MS) || 30000); }),
+    ]).finally(() => clearTimeout(prazo));
     if (!r.ok) {
       const err = await r.text();
       console.error(`❌ Supabase upload FALHOU [${r.status}] ${fileName}:`, err.substring(0,300));
-      photoStore.set(fileName, base64Data);
-      return { ok: false };
+      return null;
     }
-    const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${fileName}`;
     console.log('✅ Foto salva no Supabase:', fileName);
-    return { ok: true, url: publicUrl };
+    return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${fileName}`;
   } catch(e) {
     console.error('Supabase erro:', e.message);
-    photoStore.set(fileName, base64Data); // fallback memória
-    return { ok: false };
+    return null;
   }
 }
+// (A221) o que ficou no disco vai pro Supabase quando ele voltar — e só sai do disco com ele aceitando
+let _reenviandoFotos = false;
+async function reenviarFotosDoDisco() {
+  if (_reenviandoFotos || !SUPABASE_URL || !SUPABASE_KEY) return;
+  _reenviandoFotos = true;
+  try {
+    let nomes = [];
+    try { nomes = fs.existsSync(FOTOS_DIR) ? fs.readdirSync(FOTOS_DIR).filter(n => chaveFotoValida(n) && !/\.tmp$/.test(n)) : []; } catch (e) { nomes = []; }
+    for (const n of nomes.slice(0, 50)) {
+      const dado = fotoNoDisco(n);
+      if (!dado) continue;
+      if (await enviarAoSupabase(n, dado)) tirarFotoDoDisco(n); else break;   // (o Supabase ainda fora: tenta na próxima)
+    }
+  } finally { _reenviandoFotos = false; }
+}
+setInterval(reenviarFotosDoDisco, 10 * 60 * 1000);
+setTimeout(reenviarFotosDoDisco, 60 * 1000);
 
 async function supabaseGet(fileName) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) {
-    return photoStore.get(fileName) || null;
-  }
-  // Tenta memória primeiro (mais rápido)
+  if (!chaveFotoValida(fileName)) return null;
+  const doDisco = fotoNoDisco(fileName);   // (A221) a que ainda não foi pro Supabase
+  if (doDisco) return doDisco;
   if (photoStore.has(fileName)) return photoStore.get(fileName);
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
     const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${fileName}`;
     // Retorna URL pública diretamente — cliente carrega a imagem
@@ -2642,12 +2680,13 @@ app.post('/sync/scans', requireAuth, (req, res) => {
 app.post('/photos/scan', requireAuth, async (req, res) => {
   const { key, photo } = req.body;
   if(!key || !photo) return res.status(400).json({ error: 'key e photo obrigatórios' });
+  if(!chaveFotoValida(key)) return res.status(400).json({ error: 'chave da foto inválida' });
   // Devolve o RESULTADO REAL do upload (antes descartava e respondia ok sempre).
   // O cliente espera a url; sem ela ele achava que falhou e reenviava a foto 4x,
   // e no fim marcava como "perdida" mesmo quando o Supabase tinha salvado.
   const r = await supabaseUpload(key, photo);
   if (!r || !r.ok) return res.status(502).json({ ok: false, erro: 'falha ao salvar a foto no storage' });
-  res.json({ ok: true, url: r.url || null });
+  res.json({ ok: true, url: r.url || null, duravel: true });   // (A221) só chega aqui guardada no Supabase ou no disco
 });
 
 app.get('/photos/scan/:key', requireAuth, async (req, res) => {
@@ -2662,6 +2701,7 @@ app.get('/photos/scan/:key', requireAuth, async (req, res) => {
 app.post('/photos/lote', requireAuth, async (req, res) => {
   const { loteId, fotos } = req.body;
   if(!loteId || !Array.isArray(fotos)) return res.status(400).json({ error: 'loteId e fotos obrigatórios' });
+  if(!chaveFotoValida('lote_'+loteId+'_0')) return res.status(400).json({ error: 'loteId inválido' });
   // Confere cada upload e reporta o que falhou (antes respondia sucesso mesmo
   // se NENHUMA foto tivesse sido salva).
   let salvas = 0; const falhas = [];
@@ -2671,7 +2711,7 @@ app.post('/photos/lote', requireAuth, async (req, res) => {
     if (r && r.ok) salvas++; else falhas.push(idx);
   }
   if (falhas.length) return res.status(502).json({ ok: false, salvas, falhas, erro: 'falha ao salvar foto(s) do lote' });
-  res.json({ ok: true, count: salvas });
+  res.json({ ok: true, count: salvas, duravel: true });
 });
 
 app.get('/photos/lote/:loteId/:idx', requireAuth, async (req, res) => {
