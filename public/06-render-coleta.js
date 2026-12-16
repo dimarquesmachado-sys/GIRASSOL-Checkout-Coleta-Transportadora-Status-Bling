@@ -178,6 +178,7 @@ function closeColeta(){
   }
   activeMkt=''; colSession=[]; scanPaused=false; encerrandoParcial=false;
   if(typeof limparSessaoColeta==='function') limparSessaoColeta(); // limpa sessão restaurável
+  if(typeof limparVolumesLidos==='function') limparVolumesLidos();   // PR #46 (Codex, A207): volume lido numa coleta abandonada não vale na próxima
   clearColetaTimer();
   stopCamera();
   document.getElementById('coletaPanel').classList.remove('show');
