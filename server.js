@@ -1317,8 +1317,12 @@ function erroBipeRetirado(id) { const e = new Error('o bipe do pedido #' + id + 
 async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   id = String(id);
   if (despachoDeBipeRetirado(id, bipe)) return recusaPelaRetirada(id);   // (sem ler o Bling)
+  // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada (a mesma ordem do /despachar)
+  if (reconciliacao && lote && !operacaoConcluida(id, lote) && (operacaoInvalidada(id, lote) || loteSemRecibo(lote)))
+    return operacaoInvalidada(id, lote) ? { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } }
+      : { status: 409, corpo: { error: 'lote mais velho que os recibos guardados — não dá pra saber se já foi despachado; confira no Bling', recusado: true, expirado: true } };
   // (15/12 — item E1: A195) a reconciliação do pacote que o servidor conhece só passa com a coleta FECHADA aqui; o lote é o do bipe
-  if (reconciliacao) {
+  if (reconciliacao && !(lote && operacaoConcluida(id, lote))) {
     const c = coletaDoPedido(id, lote, bipe);
     if (c.conhecido && !c.lote) return { status: 409, corpo: { error: 'reconciliação sem a coleta fechada no servidor (' + c.falta + ') — não despachei; a reconciliação volta depois', recusado: true, pendente_coleta: true } };
     if (c.lote) { lote = c.lote; if (!(typeof bipe === 'string' && idDeRetiradaValido(bipe))) bipe = c.bipe; }
@@ -1603,6 +1607,12 @@ app.post('/despachar', requireAuth, (req, res) => {
   if (reconciliacao === true) {
     // (15/12, A195) do pacote que o servidor conhece, só a coleta FECHADA aqui (coletaDoPedido) — e o lote é o do bipe fechado
     ids = ids.filter(id => {
+      // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada aqui: a operação desse lote já
+      // concluída, invalidada ou velha demais pra saber — o aparelho larga o despacho guardado dela mesmo que a sincronização do
+      // pacote/bipes não tenha chegado (sem isso só voltava `pendentes`, e a proteção ficava pra sempre)
+      if (lote && operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; }
+      if (lote && operacaoInvalidada(id, lote)) { invalidados.push(id); return false; }
+      if (lote && loteSemRecibo(lote)) { expirados.push(id); return false; }
       const c = coletaDoPedido(id, lote, bipes[id]);
       if (c.conhecido && !c.lote) { pendentes.push({ id, motivo: c.falta }); return false; }
       if (c.lote) { lotePorId[id] = c.lote; bipePorId[id] = c.bipe; }

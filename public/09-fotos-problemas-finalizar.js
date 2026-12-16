@@ -580,7 +580,9 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
     // (`expirados`): estes não vão mais, e o pedido fica livre pra uma coleta nova)
     var soltar=[].concat(Array.isArray(d&&d.invalidados)?d.invalidados:[],Array.isArray(d&&d.expirados)?d.expirados:[]);
     var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[],soltar);
-    if(lote&&soltar.length) liberarProtegidos(lote,soltar);
+    // (PR #49, Codex) e o JÁ DESPACHADO: a operação acabou — o pacote que só estava coletado pela proteção (sem coleta de verdade)
+    // não fica preso; se o Bling ainda o mostra em Verificado, é ele que decide na próxima lista
+    if(lote) liberarProtegidos(lote,soltar.concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[]));
     if(Array.isArray(d&&d.expirados)&&d.expirados.length) toast('⚠ Despacho antigo'+(function(){ var ms=Number((/_(\d{13})$/.exec(String(lote))||[])[1]); return ms?' (lote fechado em '+new Date(ms).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})+')':''; })()+' NÃO reenviado ('+d.expirados.length+' pedido(s)): passou do tempo em que o servidor sabe se já foi — confira no Bling','err');
     if(reconciliacao===true&&lote) receberDespachoPendente(lote,foraD,true);   // (PR #48) a reconciliação também diz o que já foi
     if(guardado){

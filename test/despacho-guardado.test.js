@@ -95,6 +95,18 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
       '(PR #48) o pendente restaurado do servidor fica coletado aqui (o despacho dele está guardado)');
     b.mundo.pullFromBling(); await vazar();
     assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) e o pull não o devolve pra pendente');
+    /* (PR #49, Codex) o pendente protegido no pull guarda os campos enriquecidos (volumes, códigos de bipe): se voltar pendente, a
+       conferência dos volumes continua exigida; e o JÁ DESPACHADO da reconciliação também solta o pacote só-protegido */
+    { const c3 = aparelho(ontemGuardado);
+      c3.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];packages=' + JSON.stringify(doServidorF().map((p) => Object.assign(p, { qtdVolumes: 3, volumes: ['V1', 'V2', 'V3'], codigosBip: ['CB' + p.blingId] }))) + ';');
+      c3.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+      c3.mundo.pullFromBling(); await vazar();
+      assert.deepStrictEqual(c3.rodar('packages.map(function(p){return [p.blingId,p.status,p.qtdVolumes,p.volumes.length,p.codigosBip[0]].join(":");}).sort()'), ['81:coletado:3:3:CB81', '82:coletado:3:3:CB82'],
+        '(PR #49) protegido no pull, sem perder volumes nem códigos de bipe');
+      c3.responde(() => resp(200, { ok: true, total: 0, invalidados: ['81'], ja_despachados: ['82'] }));
+      c3.mundo.despacharNoServidor(['81', '82'], true, lote, {}); await vazar();
+      assert.deepStrictEqual(c3.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.qtdVolumes;}).sort()'), ['81:pendente:3', '82:pendente:3'],
+        '(PR #49) invalidado e já despachado: o só-protegido volta pendente, com os volumes'); }
     /* o pull com o pacote AINDA pendente no cache (antes de qualquer download): também fica coletado */
     const c2 = aparelho(ontemGuardado);
     c2.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];packages=' + JSON.stringify(doServidorF()) + ';');

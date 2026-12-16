@@ -797,10 +797,10 @@ function pullFromBling(){
       // servidor recebeu e o Bling ainda não confirmou) não volta pra pendente — o coletado de dia anterior, e também o que a
       // poda do cache (SYNC_DIAS) já tirou daqui (sem `ex`): o despacho guardado é reenviado / reconciliado (09)
       // (2ª revisão) e o que veio como pendente (do servidor, republicado por outro aparelho): fica coletado aqui
-      if(typeof despachoAguardando==='function' && despachoAguardando(p.blingId)){
-        if(ex && ex.status==='coletado' && ex.date!==today){ p._aguardaDespacho=true; console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica como está (o envio é refeito)'); return; }
-        if(!ex || ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
-      }
+      // (PR #49, Codex) a proteção vem DEPOIS de preservar os campos enriquecidos (volumes, códigos de bipe): se o despacho for
+      // invalidado e o pacote voltar pendente, a conferência dos volumes continua exigida
+      var aguardaD=(typeof despachoAguardando==='function' && despachoAguardando(p.blingId));
+      if(aguardaD && !ex){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
       if(!ex) return; // pacote novo — fica com defaults
       if(ex.protegidoDespacho) p.protegidoDespacho=ex.protegidoDespacho;   // (PR #49, Codex) a marca da proteção atravessa o pull
       // Preserva campos enriquecidos independente da data
@@ -813,6 +813,10 @@ function pullFromBling(){
       if(ex.nfChave) p.nfChave=ex.nfChave;
       // Propaga NF só se for do mesmo dia (evita NF errada de dia anterior)
       if(ex.nf&&ex.date===today) p.nf=ex.nf;
+      if(aguardaD){
+        if(ex.status==='coletado' && ex.date!==today){ p._aguardaDespacho=true; console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica como está (o envio é refeito)'); return; }
+        if(ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
+      }
       // ⚠ DEVOLUÇÃO: estava coletado/problema em DIA ANTERIOR mas voltou ao Bling como VERIFICADO (24)
       // IMPORTANTE: só considera devolução se passou mais de 48h desde a coleta
       // Se foi coletado recentemente, pode ser apenas delay na atualização do Bling

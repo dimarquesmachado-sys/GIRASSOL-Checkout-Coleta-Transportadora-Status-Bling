@@ -55,6 +55,25 @@ const D = require('./_despacho.js');
     await B2.despachar(['9501'], lote(Date.now()));
     await B2.ate((x) => x.pendentes === 0 && B2.noBling(9501) === D.DESPACHADO, 'o 9501 sair');
     assert.strictEqual(B2.noDisco().recibosPodadosAte, agora - 46 * DIA, 'a poda marca a hora do recibo que tirou');
+    /* (PR #49, Codex) a reconciliação de um despacho guardado cujo pacote o servidor ainda tem PENDENTE (a sincronização do
+       fechamento não chegou): o que o lote informado já decide vem antes — invalidado, já despachado — e não só `pendentes` */
+    await s.parar(); s = null;
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const L1 = lote(Date.now() - 3600000), L2 = lote(Date.now() - 1800000), quando = new Date(Date.now() - 600000).toISOString();
+    const B3 = await montar({ pedidos: { 9601: 24, 9602: 24 } }, { despacho: { fila: [], falhas: [{ id: '9601', tentativas: 0, tentativasPerm: 0, mudou: true, situacao: 9, ultimoErro: 'x', em: quando, lotes: [L1] }],
+      recibos: [{ id: '9602', em: Date.now() - 900000, via: 'fila', fila: true, lotes: [L2] }] } });
+    s = B3.sv;
+    const pac = (id) => ({ blingId: id, numero: 'N' + id, etiqueta: 'E' + id, mkt: 'ml', status: 'pendente', date: hoje, destinatario: 'X' });
+    const sy = await B3.pedirComo('POST', '/sync/packages', { packages: [pac(9601), pac(9602)], confirmado: true, idsBling: [9601, 9602] });
+    assert.strictEqual(sy.st, 200, JSON.stringify(sy.j));
+    r = await B3.reconciliar(['9601'], L1);
+    assert.deepStrictEqual([r.total, r.invalidados, r.pendentes], [0, ['9601'], undefined], '(PR #49) invalidado pelo lote, mesmo com o pacote pendente no servidor');
+    r = await B3.reconciliar(['9602'], L2);
+    assert.deepStrictEqual([r.total, r.ja_despachados, r.pendentes], [0, ['9602'], undefined], '(PR #49) já despachado pelo lote, idem');
+    pb = await B3.planoB(9601, true, L1);
+    assert.deepStrictEqual([pb.st, pb.j && pb.j.mudou], [409, true], '(PR #49) e o plano B, na mesma ordem');
+    pb = await B3.planoB(9601, true, L2);
+    assert.deepStrictEqual([pb.st, pb.j && pb.j.pendente_coleta], [409, true], 'outro lote, sem a coleta fechada aqui: segue esperando a coleta, como sempre');
     fim = true;
     console.log('ok — lote mais velho que a poda dos recibos não é despachado de novo (expirados), no fechamento e na reconciliação; a marca da poda fica no disco');
   } finally { if (s) await s.parar(); for (const p of pastas) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* segue */ } } }
