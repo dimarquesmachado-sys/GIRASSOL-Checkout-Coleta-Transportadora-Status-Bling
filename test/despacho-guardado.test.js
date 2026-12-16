@@ -1,0 +1,113 @@
+'use strict';
+/* test/despacho-guardado.test.js — 16/12/2026, auditoria do Codex A220 ("O fechamento sem rede confirma a entrega antes de guardar
+   o despacho"; item E4 da conferência, 2ª parte). O código do app DE VERDADE (public/01, 02, 03, 05 e 09, no mesmo escopo, como o
+   navegador carrega), com um servidor de mentira no lugar do apiFetch e os temporizadores na mão do teste:
+     · o fechamento GRAVA o despacho do lote no aparelho antes de mandar, e o aviso separa a entrega (no carro) do envio;
+     · sem rede: o despacho fica guardado (com lote, pedidos e a identidade do bipe), e o aviso diz isso — nada de "sucesso";
+     · o aparelho que recarregou (até no dia seguinte) reenvia o guardado e só o larga com o recibo do servidor (2xx);
+     · o reenvio sem resposta não dispara o plano B de novo; o recibo de "já despachado" também larga;
+     · a lista do Bling no dia seguinte não devolve pra "pendente" o pedido de um despacho guardado. */
+const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
+const PUB = path.join(__dirname, '..', 'public');
+const resp = (status, corpo) => ({ ok: status >= 200 && status < 300, status, json: async () => corpo, text: async () => JSON.stringify(corpo) });
+const vazar = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
+
+function aparelho(jaGuardado) {
+  const guardado = Object.assign({}, jaGuardado), chamadas = [], relogio = [], avisos = [], els = {};
+  let responder = () => resp(200, {});
+  const el = () => ({ classList: { remove() {}, add() {}, contains() { return false; } }, style: {}, value: '', innerHTML: '', textContent: '', disabled: false, scrollIntoView() {} });
+  const mundo = {
+    console: { log() {}, warn() {}, error() {} },
+    localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(guardado, k) ? guardado[k] : null), setItem: (k, v) => { guardado[k] = String(v); }, removeItem: (k) => { delete guardado[k]; } },
+    document: { getElementById: (id) => (els[id] = els[id] || el()) },
+    setTimeout: (fn, ms) => { relogio.push({ fn, ms: ms || 0 }); return relogio.length; },
+    clearTimeout() {},
+    toast: (m, t) => avisos.push([m, t]), flash: (m, t) => avisos.push([m, t]),
+    renderMktGrid() {}, updateBadge() {}, renderPkgList() {}, syncToServer() {}, detectNF() {},
+    canceladosNoLote: () => [], pedidoCancelado: () => false, uploadLotePhotos() {}, closeColeta() {},
+    apiFetch: (caminho, opc) => {
+      const metodo = String((opc && opc.method) || 'GET');
+      chamadas.push([metodo, caminho].concat(opc && opc.body ? [JSON.parse(opc.body)] : []));
+      return Promise.resolve().then(() => responder(metodo, caminho));
+    },
+  };
+  mundo.window = mundo;
+  vm.createContext(mundo);
+  for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js', '09-fotos-problemas-finalizar.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
+  vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=[]; function getPkgsAtivos(){ return packages.filter(function(p){ return p.date===todayStr(); }); }', mundo);
+  return { mundo, chamadas, relogio, avisos, guardado, els, responde: (f) => { responder = f; },
+    rodar: (codigo) => { const v = vm.runInContext(codigo, mundo); return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); },
+    pendentes: () => JSON.parse(guardado.expv5_despachos_pendentes || '[]') };
+}
+const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); };
+
+(async () => {
+  /* ═══ 1 — fechou SEM REDE: a entrega vale, o despacho fica guardado e o aviso diz isso ═══ */
+  let a = aparelho();
+  const hoje = a.rodar('todayStr()');
+  const P = (id, etq) => ({ id, blingId: id, numero: etq, etiqueta: etq, mkt: 'melhorenvio', status: 'pendente', date: hoje, colT: null, obs: '' });
+  a.rodar('packages=' + JSON.stringify([P(81, 'E81'), P(82, 'E82')]) + '; activeMkt="melhorenvio"; colSession=["E81","E82"]; colSessionDate=todayStr(); problemaPkgs=[]; fotosVeiculo=["f1","f2","f3"];'
+    + 'scans=' + JSON.stringify(['E81', 'E82'].map((e, i) => ({ etiqueta: e, mkt: 'melhorenvio', date: hoje, time: '10:0' + i, ts: 1000 + i, user: 'ana' }))) + ';');
+  a.responde(() => { throw new Error('sem rede'); });
+  a.mundo.finalizeColeta(true);
+  const lote = a.rodar('scans.filter(function(s){return s.tipo==="lote";})[0].id');
+  const idB = (e, i) => 'S_' + e + '_' + hoje + '_10:0' + i + '|' + (1000 + i);
+  assert.deepStrictEqual(a.pendentes().map((x) => [x.lote, x.blingIds, x.bipes, x.dia]), [[lote, ['81', '82'], { 81: idB('E81', 0), 82: idB('E82', 1) }, hoje]],
+    'Codex A220: o despacho do lote é GRAVADO no aparelho antes do envio (lote, pedidos, a identidade do bipe e o dia)');
+  assert.ok(/^Entrega .*2 no carro ✓ · enviando o despacho/.test(a.avisos[0][0]) && !/servidor recebeu/.test(a.avisos[0][0]), 'o 1º aviso é a ENTREGA (no carro), com o envio ainda em andamento: ' + a.avisos[0][0]);
+  await vazar();
+  assert.ok(a.avisos.some((x) => /ficou GUARDADO neste aparelho/.test(x[0]) && x[1] === 'warn'), 'Codex A220: sem rede, o aviso do ENVIO diz que ficou guardado (não "sucesso")');
+  assert.strictEqual(a.pendentes().length, 1, 'e continua guardado');
+  assert.strictEqual(a.els.despPend.style.display, 'inline-block', 'o topo mostra quantos despachos esperam o servidor');
+  assert.ok(/1 a enviar/.test(a.els.despPend.textContent), a.els.despPend.textContent);
+
+  /* ═══ 2 — o celular fechou; abre NO DIA SEGUINTE: a lista do Bling não devolve o pedido pra pendente, e o reenvio larga com o recibo ═══ */
+  const ontemGuardado = Object.assign({}, a.guardado);
+  a = aparelho(ontemGuardado);
+  const D1 = amanha(hoje);
+  a.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=JSON.parse(localStorage.getItem("expv5_pkgs"));scans=JSON.parse(localStorage.getItem("expv5_scans"));');
+  assert.deepStrictEqual(a.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.date;})'), ['81:coletado:' + hoje, '82:coletado:' + hoje], 'o aparelho volta com os coletados de ontem');
+  const pedido = (id) => ({ id, numero: 'E' + id, situacao: { id: 24 }, data: D1, transporte: { volumes: [{ numeracao: 'TRK' + id }] } });
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+  a.mundo.pullFromBling(); await vazar();
+  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'],
+    'Codex A220: no dia seguinte, o pedido do despacho guardado continua coletado (não volta pra pendente pra outra coleta)');
+  assert.ok(!a.avisos.some((x) => /voltou para expedição/.test(x[0])), 'e sem o aviso de "voltou para expedição"');
+  /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */
+  a.chamadas.length = 0; a.relogio.length = 0;
+  a.responde(() => resp(503, {}));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: ['81', '82'], lote, bipes: { 81: idB('E81', 0), 82: idB('E82', 1) } }]], 'o guardado é reenviado com o MESMO lote e a mesma identidade dos bipes');
+  assert.ok(a.pendentes().length === 1 && a.relogio.length === 0 && !a.chamadas.some((c) => /situacoes/.test(c[1])), 'sem recibo: continua guardado, e o reenvio não agenda o plano B de novo');
+  /* dois reenvios ao mesmo tempo: um só vai */
+  a.chamadas.length = 0;
+  a.responde(() => new Promise(() => {}));
+  a.mundo.retomarDespachosPendentes(); a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.strictEqual(a.chamadas.filter((c) => c[1] === '/despachar').length, 1, 'com um envio em andamento, o reenvio não manda o mesmo lote de novo');
+
+  /* ═══ 3 — o recibo larga (inclusive o "já despachado" — o servidor não repete a operação) ═══ */
+  a = aparelho(ontemGuardado);
+  a.responde(() => resp(200, { ok: true, total: 0, naFila: 0, ja_despachados: ['81', '82'] }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.ok(a.pendentes().length === 0 && a.avisos.some((x) => /servidor recebeu o despacho guardado/.test(x[0])), 'Codex A220: com o recibo (mesmo de "já despachado"), o guardado sai do aparelho — e o aviso diz');
+  assert.strictEqual(a.els.despPend.style.display, 'none', 'e o topo some');
+  a = aparelho(ontemGuardado);
+  a.responde(() => resp(400, { error: 'blingIds obrigatório' }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.ok(a.pendentes().length === 0 && a.relogio.length === 0, '400 (o envio nunca vai passar): larga, sem plano B');
+  a = aparelho(ontemGuardado);
+  a.rodar('Date.now=(function(n){return function(){return n()+8*86400000;};})(Date.now);0');
+  assert.strictEqual(a.rodar('despachosPendentes().length'), 0, 'guardado com mais de 7 dias não é reenviado');
+
+  /* ═══ 4 — COM rede: o recibo vem na hora e nada fica guardado ═══ */
+  a = aparelho();
+  a.rodar('packages=' + JSON.stringify([P(91, 'E91')]) + '; activeMkt="melhorenvio"; colSession=["E91"]; colSessionDate=todayStr(); problemaPkgs=[]; fotosVeiculo=["f1","f2","f3"];'
+    + 'scans=' + JSON.stringify([{ etiqueta: 'E91', mkt: 'melhorenvio', date: hoje, time: '11:00', ts: 2000, user: 'ana' }]) + ';');
+  a.responde(() => resp(200, { ok: true, total: 1 }));
+  a.mundo.finalizeColeta(true); await vazar();
+  assert.ok(a.pendentes().length === 0 && a.avisos.some((x) => /Envio: o servidor recebeu o despacho de 1 pedido/.test(x[0])) && a.relogio.length === 0, 'com rede: o recibo larga o guardado, o aviso do envio vem separado, e nada de plano B');
+
+  /* (o topo do app tem o lugar do aviso) */
+  assert.ok(/id="despPend"/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'o index.html tem o aviso dos despachos guardados');
+  console.log('ok — despacho guardado (Codex A220): grava antes de enviar, larga só com o recibo, reenvia depois da meia-noite sem repetir o plano B, e o pedido não volta pra pendente');
+})().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });

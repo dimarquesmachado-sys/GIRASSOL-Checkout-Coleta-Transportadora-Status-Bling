@@ -475,6 +475,7 @@ function initApp(){
   });
   if(cleaned){sv('expv5_pkgs',packages); console.log('🧹 localStorage limpo');}
   document.getElementById('userChip').textContent='👤 '+currentUser;
+  if(typeof mostrarDespachosPendentes==='function') mostrarDespachosPendentes();   // (A220) o despacho guardado aparece mesmo sem rede
   renderMktGrid(); updateBadge();
   // 1. BAIXA o servidor PRIMEIRO e faz o merge (ordem corrigida em 11/08).
   //    Antes o app enviava a lista local antes de baixar: um celular guardado há
@@ -495,6 +496,7 @@ function initApp(){
     // por cima do freio e apagaria o histórico do servidor. O pull periódico
     // (a cada 10 min) tenta de novo quando o servidor voltar.
     if(okDownload){
+      if(typeof retomarDespachosPendentes==='function') retomarDespachosPendentes();   // (A220) o despacho guardado sem recibo (até de ontem)
       setTimeout(pullFromBling,1200);
     } else {
       console.warn('⚠ initApp: pull do Bling adiado — servidor não respondeu ao download inicial');
@@ -513,7 +515,8 @@ function initApp(){
   // de 09/09. O redesenho do Histórico passou pra cá, no mesmo download.
   setInterval(function(){
     syncToServer();
-    loadFromServer(function(){
+    loadFromServer(function(okS){
+      if(okS && typeof retomarDespachosPendentes==='function') retomarDespachosPendentes();   // (A220) reenvia o despacho guardado
       renderMktGrid(); updateBadge();
       if(activeMkt) renderPkgList();
       if(!activeMkt && document.getElementById('pageHist').style.display!=='none'){

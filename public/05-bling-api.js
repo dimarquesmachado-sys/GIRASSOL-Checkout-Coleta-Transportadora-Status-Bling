@@ -804,7 +804,12 @@ function pullFromBling(){
       // ⚠ DEVOLUÇÃO: estava coletado/problema em DIA ANTERIOR mas voltou ao Bling como VERIFICADO (24)
       // IMPORTANTE: só considera devolução se passou mais de 48h desde a coleta
       // Se foi coletado recentemente, pode ser apenas delay na atualização do Bling
-      if((ex.status==='coletado'||ex.status==='problema') && p.blingStatus===24 && ex.date!==today){
+      // 16/12/2026 (auditoria do Codex A220): coletado em dia anterior com o despacho ainda GUARDADO neste aparelho (fechou sem
+      // rede, o servidor não recebeu): não volta pra pendente — o despacho guardado é reenviado (09 › retomarDespachosPendentes)
+      if(ex.status==='coletado' && ex.date!==today && typeof despachoAguardando==='function' && despachoAguardando(p.blingId)){
+        p._aguardaDespacho=true;
+        console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica coletado (o envio é refeito)');
+      } else if((ex.status==='coletado'||ex.status==='problema') && p.blingStatus===24 && ex.date!==today){
         // Coletado em dia ANTERIOR, mas AINDA está VERIFICADO no Bling = NÃO foi despachado.
         // O Bling é a fonte da verdade → traz de volta para HOJE como pendente, p/ ser expedido.
         // (atrasos de sincronização do mesmo dia são tratados no ramo 'ex.date===today' abaixo;
@@ -830,6 +835,7 @@ function pullFromBling(){
       // Se era de outro dia e não foi devolvido: fica como pendente (novo pull)
     });
 
+    newPkgs=newPkgs.filter(function(p){ return !p._aguardaDespacho; });   // (A220) a coleta de ontem fica como está
     // ── RECONCILIAÇÃO ──────────────────────────────────────────────────────
     // Pedidos que o app marcou 'coletado' mas que o Bling ainda mostra em VERIFICADO
     // (situação 24) — sinal de que o despacho não pegou. Re-despacha pelo servidor

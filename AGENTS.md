@@ -60,6 +60,9 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    MANUAL com bipes confirma (`confirmarDescarteColeta`: X, toque no card, troca de card); a coleta tem um dia só
    (`colSessionDate`) e cada entrega do lote precisa do pacote pendente E do bipe aberto dela; e só é download do
    `/sync/data` a resposta 2xx com as listas e o escopo (`respostaSyncValida`) — erro nunca liga `baseConfiavel`.
+   O despacho do lote fecha GRAVADO no aparelho (`expv5_despachos_pendentes`, 09 › `guardarDespachoPendente`) antes do
+   envio, e só sai dali com o recibo 2xx do servidor; sem recibo é reenviado a cada sincronização (`retomarDespachosPendentes`,
+   sem repetir o plano B), e o pedido dele não volta pra "pendente" pela lista do Bling (05 › `despachoAguardando`).
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.
