@@ -113,6 +113,15 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
     c2.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
     c2.mundo.pullFromBling(); await vazar();
     assert.deepStrictEqual(c2.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'], '(PR #48) o pendente do cache, no pull: fica coletado');
+    /* (PR #49, Codex) outro aparelho fez uma coleta NOVA de verdade (mais recente): adotada no download, a marca da proteção antiga
+       sai — a invalidação do lote antigo não desfaz a coleta nova */
+    { const c4 = aparelho(ontemGuardado, ['12-sync-init.js']);
+      c4.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];baseConfiavel=true;packages=' + JSON.stringify(doServidorF()) + ';protegerDespachosGuardados();');
+      const novaColeta = doServidorF().map((p) => Object.assign(p, { status: 'coletado', colT: '15:00', colTs: Date.now() + 60000, obs: 'coleta nova' }));
+      c4.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: novaColeta, scans: [], removidos: [], retirados: [], completo: false }) : resp(503, {})));
+      c4.mundo.loadFromServer(() => {}); await vazar();
+      assert.deepStrictEqual([c4.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',["81","82"])'), c4.rodar('packages.map(function(p){return p.status+":"+p.obs;})')], [0, ['coletado:coleta nova', 'coletado:coleta nova']],
+        '(PR #49) a coleta nova adotada do servidor não volta pendente com a invalidação do lote antigo'); }
     const livre = b.rodar('protegerDespachosGuardados([{blingId:99,status:"pendente"}])');
     assert.strictEqual(livre, 0, 'o pedido sem despacho guardado não é mexido'); }
   /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */

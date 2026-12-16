@@ -200,6 +200,11 @@ function respostaSyncValida(d){
     && Array.isArray(d.packages) && Array.isArray(d.scans) && Array.isArray(d.removidos) && Array.isArray(d.retirados)
     && typeof d.completo==='boolean';
 }
+// (PR #49, Codex) adotou a coleta de OUTRO aparelho: a marca da proteção daqui (protegidoDespacho, 09) é do evento antigo — vale a
+// do servidor (a coleta de verdade não tem). Sem isso, a invalidação do lote antigo desfazia a coleta nova.
+function adotarMarcaProtecao(lp,sp){
+  if(sp&&sp.protegidoDespacho) lp.protegidoDespacho=sp.protegidoDespacho; else delete lp.protegidoDespacho;
+}
 function loadFromServer(cb, completo){
   // Por padrão baixa só a janela recente. O histórico inteiro só vem quando a tela
   // de Histórico pede (completo=true) — antes vinha em TODO ciclo de 30s.
@@ -335,6 +340,7 @@ function loadFromServer(cb, completo){
           if(sp.date && lp.date && sp.date > lp.date){
             lp.status=sp.status; lp.date=sp.date; lp.colT=sp.colT||null;
             lp.colTs=sp.colTs||0; lp.obs=sp.obs||'';
+            adotarMarcaProtecao(lp,sp);
             if(sp.urgente===true) lp.urgente=true;
             return;
           }
@@ -343,10 +349,10 @@ function loadFromServer(cb, completo){
           // então uma correção feita em outro celular nunca chegava aqui.
           var tL=lp.colTs||0, tS=sp.colTs||0;
           if(tL||tS){
-            if(tS>tL){ lp.status=sp.status; lp.colT=sp.colT; lp.colTs=sp.colTs; lp.obs=sp.obs||''; }
+            if(tS>tL){ lp.status=sp.status; lp.colT=sp.colT; lp.colTs=sp.colTs; lp.obs=sp.obs||''; adotarMarcaProtecao(lp,sp); }
           } else {
             var ordem={pendente:0,problema:1,coletado:2};
-            if((ordem[sp.status]||0)>(ordem[lp.status]||0)){ lp.status=sp.status; lp.colT=sp.colT; }
+            if((ordem[sp.status]||0)>(ordem[lp.status]||0)){ lp.status=sp.status; lp.colT=sp.colT; adotarMarcaProtecao(lp,sp); }
           }
           if(sp.urgente===true) lp.urgente=true;   // FLEX detectado por outro aparelho
         }
