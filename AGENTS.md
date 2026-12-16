@@ -66,7 +66,9 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    do Bling (05 › `despachoAguardando`) até a lista COMPLETA não trazê-lo em Verificado; enquanto isso, ele entra na
    reconciliação com o lote e o bipe dele, e o "já despachado"/recusado/`invalidados` da resposta sai do registro. A
    proteção vale também sem o pacote no cache (podado pelo SYNC_DIAS), no pull geral e no do card, e o pendente que o
-   download traz pro pedido guardado fica coletado (09 › `protegerDespachosGuardados`).
+   download traz pro pedido guardado fica coletado (09 › `protegerDespachosGuardados`, com a marca `protegidoDespacho`; o
+   invalidado/expirado volta pendente — `liberarProtegidos`). O servidor não reenfileira lote fechado antes da poda dos
+   recibos (`loteSemRecibo`, marca `recibosPodadosAte` no disco): vai em `expirados` e o aparelho avisa pra conferir no Bling.
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

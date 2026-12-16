@@ -1,0 +1,56 @@
+'use strict';
+/* test/despacho-lote-antigo.test.js — 16/12/2026 (revisão do Codex no PR #48): o aparelho guarda o despacho do lote SEM prazo e o
+   reenvia quando volta a ter rede. Os recibos do servidor (o que diz "esta operação já foi despachada") são podados (45 dias ou
+   5.000): reenviar um lote mais velho que a poda despacharia de novo o pedido reaberto em Verificado. O server.js DE VERDADE,
+   com o Bling de mentira:
+     · o lote fechado antes do recibo mais novo já podado (`recibosPodadosAte`, gravado no disco) — ou há mais de 45 dias — vai em
+       `expirados`: não entra na fila, não lê, não manda PATCH (no envio do fechamento e na reconciliação);
+     · o lote de depois da poda segue como sempre;
+     · a poda grava a marca no disco, e ela volta depois de reiniciar. */
+const assert = require('assert');
+const fs = require('fs');
+const T = require('./_servidor.js');
+const D = require('./_despacho.js');
+
+(async () => {
+  const pastas = [];
+  const nova = () => { const p = T.pastaNova(); pastas.push(p); return p; };
+  let s = null, fim = false;
+  process.on('exit', (c) => { if (!fim && c === 0) { console.error('FALHOU: parou no meio'); process.exitCode = 1; } });
+  try {
+    const { montar } = D.criar(nova);
+    const agora = Date.now(), DIA = 86400000;
+    const lote = (ms) => 'lote_ml_' + ms;
+    /* o servidor já tinha podado até 2 h atrás (e guarda um recibo de 46 dias, que a próxima poda tira) */
+    const B = await montar({ pedidos: { 9401: 24, 9402: 24, 9403: 24, 9404: 24, 9405: 24 } },
+      { despacho: { fila: [], falhas: [], recibos: [{ id: '9300', em: agora - 46 * DIA, via: 'fila', lotes: ['lote_ml_1'] }], recibosPodadosAte: agora - 2 * 3600000 } });
+    s = B.sv;
+    let r = await B.despachar(['9401'], lote(agora - 46 * DIA));
+    assert.deepStrictEqual([r.total, r.expirados], [0, ['9401']], 'lote de 46 dias: expirado (não dá pra saber se já foi)');
+    r = await B.despachar(['9402'], lote(agora - 3 * 3600000));
+    assert.deepStrictEqual([r.total, r.expirados], [0, ['9402']], 'lote fechado antes do recibo mais novo já podado: expirado');
+    r = await B.reconciliar(['9403'], lote(agora - 3 * 3600000));
+    assert.deepStrictEqual([r.total, r.expirados], [0, ['9403']], 'na reconciliação também');
+    await new Promise((ok) => setTimeout(ok, 1500));
+    assert.deepStrictEqual([B.doPedido(9401), B.doPedido(9402), B.doPedido(9403), B.noBling(9401)], [[], [], [], 24], 'nada lido nem despachado');
+    r = await B.despachar(['9404'], lote(agora - 3600000));
+    assert.deepStrictEqual([r.total, r.expirados], [1, undefined], 'o lote de depois da poda segue como sempre');
+    await B.ate((x) => x.pendentes === 0 && B.noBling(9404) === D.DESPACHADO, 'o 9404 sair');
+    /* a poda (o recibo do 9404 dispara) tirou o de 46 dias: a marca sobe pra hora dele? não — a marca é a MAIOR já podada, e a de
+       2 h atrás é maior que a de 46 dias: fica. No disco, com a marca. */
+    const disco = B.noDisco();
+    assert.deepStrictEqual([disco.recibosPodadosAte, disco.recibos.some((x) => x.id === '9300')], [agora - 2 * 3600000, false], 'a poda grava a marca no disco (e tirou o recibo velho)');
+    await B.reiniciar(); s = B.sv;
+    r = await B.despachar(['9405'], lote(agora - 3 * 3600000));
+    assert.deepStrictEqual(r.expirados, ['9405'], 'depois de reiniciar, a marca continua valendo');
+    /* sem marca ainda: a poda do recibo de 46 dias vira a marca */
+    await s.parar(); s = null;
+    const B2 = await montar({ pedidos: { 9501: 24 } }, { despacho: { fila: [], falhas: [], recibos: [{ id: '9300', em: agora - 46 * DIA, via: 'fila', lotes: ['lote_ml_1'] }] } });
+    s = B2.sv;
+    await B2.despachar(['9501'], lote(Date.now()));
+    await B2.ate((x) => x.pendentes === 0 && B2.noBling(9501) === D.DESPACHADO, 'o 9501 sair');
+    assert.strictEqual(B2.noDisco().recibosPodadosAte, agora - 46 * DIA, 'a poda marca a hora do recibo que tirou');
+    fim = true;
+    console.log('ok — lote mais velho que a poda dos recibos não é despachado de novo (expirados), no fechamento e na reconciliação; a marca da poda fica no disco');
+  } finally { if (s) await s.parar(); for (const p of pastas) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* segue */ } } }
+})().catch((e) => { console.error('FALHOU:', (e && e.stack) || e); process.exit(1); });
