@@ -156,6 +156,10 @@ function conferirVolumes(pkg,code){
 
 function handleScan(rawCode,photo){
   if(!rawCode||!activeMkt) return;
+  /* PR #46 (Codex): a leitura que fica esperando (detalhe/enriquecimento) é DESTA coleta — fechar a coleta (closeColeta) troca a
+     geração, e a leitura guardada da coleta abandonada não é reaplicada na próxima */
+  var _ger=geracaoColeta;
+  var _repetir=function(){ if(_ger!==geracaoColeta) return; lastCode=''; handleScan(rawCode, photo); };
   var code=rawCode.trim().replace(/\s/g,'');
   var isMagaluQR=false;
 
@@ -359,8 +363,7 @@ function handleScan(rawCode,photo){
         scanPendentes.push(code);
         aoFimEnriquecimento.push(function(){
           var ix=scanPendentes.indexOf(code); if(ix!==-1) scanPendentes.splice(ix,1);
-          lastCode='';                       // é a MESMA leitura, de propósito
-          handleScan(rawCode, photo);
+          _repetir();                        // é a MESMA leitura, de propósito (e só na mesma coleta)
         });
       }
       showFb('Carregando dados... '+scanPendentes.length+' leitura(s) na fila','warn');
@@ -378,8 +381,7 @@ function handleScan(rawCode,photo){
       detectFlexML(semDetalhe, function(){
         clearTimeout(_destrava);
         scanRecuperando = false;
-        lastCode = '';               // ignora o debounce: é a MESMA leitura, de propósito
-        handleScan(rawCode, photo);
+        _repetir();                  // ignora o debounce: é a MESMA leitura, de propósito (e só na mesma coleta)
       });
       return;
     }
@@ -393,8 +395,7 @@ function handleScan(rawCode,photo){
       scanPendentes.push(code);
       aoFimEnriquecimento.push(function(){
         var ix=scanPendentes.indexOf(code); if(ix!==-1) scanPendentes.splice(ix,1);
-        lastCode='';
-        handleScan(rawCode, photo);
+        _repetir();
       });
     }
     showFb('Carregando os dados do pedido '+pkg.numero+'... '+scanPendentes.length+' leitura(s) na fila','warn');

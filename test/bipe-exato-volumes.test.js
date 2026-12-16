@@ -126,6 +126,12 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     const t2 = tela(); const pk2 = t2.p(8, { numeracao: 'VZ' }); t2.x.packages = [pk2]; t2.x.naFilaDetalhe['99'] = 1; t2.x.enriquecendoDetalhe = true; t2.x.aoFimEnriquecimento = [];
     t2.bipa('VZ');
     ok(t2.x.colSession[0] === 'ETQ8', 'o pedido que não está na fila do detalhe não espera (mesmo com a fila andando)');
+    /* PR #46 (Codex): a leitura guardada da coleta ABANDONADA não entra na próxima */
+    const t4 = tela(); const pk4 = t4.p(9, { numeracao: 'VW' }); t4.x.packages = [pk4]; t4.x.naFilaDetalhe['9'] = 1; t4.x.aoFimEnriquecimento = [];
+    t4.bipa('VW'); ok(t4.x.aoFimEnriquecimento.length === 1, 'a leitura ficou guardada');
+    t4.orig.closeColeta(); t4.x.activeMkt = 'ml';           /* fecha e abre outra coleta do mesmo canal */
+    delete t4.x.naFilaDetalhe['9']; t4.x.aoFimEnriquecimento.shift()();
+    ok(t4.x.colSession.length === 0, 'PR #46: a leitura da coleta abandonada não pôs o pedido na coleta nova');
     /* a fila marca e desmarca os pedidos dela */
     const t3 = tela(); const a1 = t3.p(1), a2 = t3.p(2, { numeracao: 'JA-TEM' }); t3.x.packages = [a1, a2];
     t3.x.apiFetch = async () => ({ ok: true, status: 200, json: async () => ({ data: { transporte: { volumes: [{ numeracao: 'R1' }, { numeracao: 'R2' }] } } }), text: async () => '{}' });
