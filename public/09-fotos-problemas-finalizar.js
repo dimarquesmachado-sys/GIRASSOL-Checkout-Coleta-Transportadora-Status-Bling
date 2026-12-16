@@ -547,7 +547,9 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
   })
   .then(function(d){
     console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
-    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[]);
+    // (o já despachado, o recusado e — PR #48, Codex — o de operação INVALIDADA no servidor: este não vai mais, e o pedido fica
+    // livre pra uma coleta nova)
+    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[],Array.isArray(d&&d.invalidados)?d.invalidados:[]);
     if(reconciliacao===true&&lote) receberDespachoPendente(lote,foraD,true);   // (PR #48) a reconciliação também diz o que já foi
     if(guardado){
       // o recibo: o servidor gravou (ou já tinha) a operação deste lote — o já despachado e o recusado saem do registro

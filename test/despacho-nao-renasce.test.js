@@ -64,12 +64,14 @@ const DESPACHADO = D.DESPACHADO;
     f = await B.fila();
     assert.deepStrictEqual([rr.total, B.doPedido(8001), B.noBling(8001), f.pendentes, f.desistencias_abertas], [0, [], 24, 0, 5],
       'a reconciliacao NAO traz o despacho invalidado de volta: nao entra na fila, nao le, nao manda o PATCH');
+    assert.deepStrictEqual(rr.invalidados, ['8001'], '(16/12, PR #48) e a resposta diz que a operacao foi invalidada (o aparelho larga o despacho guardado dele)');
     /* junto de outros, so o invalidado fica de fora: o que o servidor nunca viu (8002), o que tem uma coleta nova devendo (8004) e o que ja
        foi resolvido (8006) entram como sempre; o 8005 (a invalidacao e o registro aberto mais novo) nao */
     rr = await B.reconciliar(['8001', '8002', '8004', '8005', '8006']);
     f = await B.ate((x) => x.pendentes === 0 && B.noBling(8006) === DESPACHADO && B.noBling(8002) === DESPACHADO && B.noBling(8004) === DESPACHADO, 'os tres sairem');
     assert.deepStrictEqual([rr.total, B.noBling(8001), B.doPedido(8001), B.noBling(8005), B.doPedido(8005), f.desistencias_abertas], [3, 24, [], 24, [], 3],
       'so os invalidados ficaram de fora; o despacho que deu certo fechou os dois registros do 8004');
+    assert.deepStrictEqual(rr.invalidados, ['8001', '8005'], '(PR #48) os dois invalidados vao ditos na resposta');
     /* a COLETA NOVA (o fechamento de outro lote: o envio SEM a marca) despacha — e a invalidacao sai das abertas */
     B.zerar();
     await B.despachar(['8001']);
@@ -171,6 +173,7 @@ const DESPACHADO = D.DESPACHADO;
     await new Promise((r) => setTimeout(r, 1500));
     f = await B.fila();
     assert.deepStrictEqual([dj.total, f.pendentes, B.doPedido(9201), B.doPedido(9202)], [0, 0, [], []], 'o mesmo envio de novo nao e coleta nova: nao volta pra fila');
+    assert.deepStrictEqual((dj.invalidados || []).slice().sort(), ['9201', '9202'], '(16/12, PR #48) e a resposta diz que a operacao do lote foi invalidada');
     /* OUTRO lote: coleta nova — pelo plano B (9201) e pela fila (9202); e os registros ficam resolvidos */
     pb = await B.planoB(9201, false, 'lote_ml_8');
     dj = await B.despachar(['9202'], 'lote_ml_9');

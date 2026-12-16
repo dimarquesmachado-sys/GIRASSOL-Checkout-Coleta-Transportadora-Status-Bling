@@ -1570,8 +1570,10 @@ app.post('/despachar', requireAuth, (req, res) => {
   }
   // (15/12 — item E1: A195, A202) o que não entrou por faltar a coleta fechada aqui (pendente: a reconciliação volta depois) e o
   // que já tinha sido despachado nessa operação (o recibo) vão ditos na resposta
-  const pendentes = [], jaDespachados = [], lotePorId = {}, bipePorId = {};
-  const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {});
+  // (16/12, PR #48 — Codex) e o que ficou de fora por ter a operação INVALIDADA (o pedido saiu de Verificado depois do despacho):
+  // o aparelho larga o despacho guardado desse pedido — sem isso ele o protegia pra sempre de voltar pra uma coleta nova
+  const pendentes = [], jaDespachados = [], invalidados = [], lotePorId = {}, bipePorId = {};
+  const comRecusa = (o) => Object.assign(o, recusados.length ? { recusados } : {}, pendentes.length ? { pendentes } : {}, jaDespachados.length ? { ja_despachados: jaDespachados } : {}, invalidados.length ? { invalidados } : {});
   // (Codex #44) "já despachado" só sai com o recibo no DISCO: o da fila pode ter ficado só na memória (a gravação falhou depois do
   // PATCH) — grava agora; sem gravar, 500 (o aparelho cai no plano B, que também só confirma gravado)
   const responder = (o) => {
@@ -1591,7 +1593,7 @@ app.post('/despachar', requireAuth, (req, res) => {
       return true;
     });
     if (pendentes.length) console.warn('⏳ Reconciliação: ' + pendentes.length + ' pedido(s) sem a coleta fechada no servidor — pendentes, não enfileirados');
-    const livres = ids.filter(id => !reconciliacaoBarrada(id, lotePorId[id] || lote));
+    const livres = ids.filter(id => { if (reconciliacaoBarrada(id, lotePorId[id] || lote)) { invalidados.push(id); return false; } return true; });
     if (livres.length !== ids.length) console.warn('↩ Reconciliação: ' + (ids.length - livres.length) + ' pedido(s) com despacho invalidado não foram reenfileirados (esperam nova coleta)');
     ids = livres;
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
@@ -1600,7 +1602,7 @@ app.post('/despachar', requireAuth, (req, res) => {
     ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } return true; });
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
-    const livres = ids.filter(id => !operacaoInvalidada(id, lote));
+    const livres = ids.filter(id => { if (operacaoInvalidada(id, lote)) { invalidados.push(id); return false; } return true; });
     if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
     ids = livres;
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });

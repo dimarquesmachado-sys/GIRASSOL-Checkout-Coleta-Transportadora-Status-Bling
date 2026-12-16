@@ -73,6 +73,15 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
   assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'],
     'Codex A220: no dia seguinte, o pedido do despacho guardado continua coletado (não volta pra pendente pra outra coleta)');
   assert.ok(!a.avisos.some((x) => /voltou para expedição/.test(x[0])), 'e sem o aviso de "voltou para expedição"');
+  /* (PR #48, Codex) a poda do cache (SYNC_DIAS) já tirou o pacote daqui: a proteção vale mesmo sem ele — no pull geral e no do card */
+  { const b = aparelho(ontemGuardado);
+    b.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=[];scans=[];');
+    b.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
+    b.mundo.pullFromBling(); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).length'), 0, '(PR #48) sem o pacote no cache: o pedido do despacho guardado não volta como pendente (pull geral)');
+    const mkt = b.rodar('Object.keys(MKT_TO_LOJA)[0]');
+    b.mundo.pullFromBlingMkt(mkt); await vazar();
+    assert.deepStrictEqual(b.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).length'), 0, '(PR #48) nem pelo pull do card'); }
   /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */
   a.chamadas.length = 0; a.relogio.length = 0;
   a.responde(() => resp(503, {}));
@@ -131,6 +140,17 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
   assert.strictEqual(a.pendentes().length, 0, '(PR #48) operação já concluída no servidor: sai do registro (a devolução de verdade volta pra pendente na próxima lista)');
   a.mundo.pullFromBling(); await vazar();
   assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.blingId==82;}).map(function(p){return p.status;})'), ['pendente'], 'e volta');
+  /* (PR #48, Codex) a operação INVALIDADA no servidor (o pedido saiu de Verificado e voltou): sai do registro e fica livre pra coleta nova */
+  a = aparelho(ontemGuardado);
+  a.responde(() => resp(200, { ok: true, total: 2 }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  a.responde(() => resp(200, { ok: true, total: 0, naFila: 0, invalidados: ['81'] }));
+  a.mundo.despacharNoServidor(['81', '82'], true, lote, {}); await vazar();
+  assert.deepStrictEqual(a.pendentes().map((x) => x.blingIds), [['82']], '(PR #48) o invalidado pelo servidor sai do registro');
+  a = aparelho(ontemGuardado);
+  a.responde(() => resp(200, { ok: true, total: 1, invalidados: ['82'] }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.deepStrictEqual(a.pendentes().map((x) => x.blingIds), [['81']], '(PR #48) no reenvio do guardado também');
   /* nada em Verificado (lista completa vazia): os recebidos saem */
   a = aparelho(ontemGuardado);
   a.responde(() => resp(200, { ok: true, total: 2 }));
