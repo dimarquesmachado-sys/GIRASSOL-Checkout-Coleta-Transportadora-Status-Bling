@@ -135,6 +135,7 @@ function selectMkt(mkt){
   }
   stopCamera();
   activeMkt=mkt; colSession=[]; scanPaused=false; encerrandoParcial=false; fotosVeiculo=[]; problemaPkgs=[];
+  if(typeof limparVolumesLidos==='function') limparVolumesLidos(); // coleta nova começa sem volume lido de antes
   clearColetaTimer(); // Limpa timer anterior se houver
   ['wrongAlert','confirmArea','missingArea','motivoArea','desfazerBar'].forEach(function(id){document.getElementById(id).classList.remove('show');});
   document.getElementById('encerrarBtn').classList.remove('show');
@@ -178,6 +179,7 @@ function closeColeta(){
   }
   activeMkt=''; colSession=[]; scanPaused=false; encerrandoParcial=false;
   if(typeof limparSessaoColeta==='function') limparSessaoColeta(); // limpa sessão restaurável
+  if(typeof limparVolumesLidos==='function') limparVolumesLidos(); // 16/12 Codex A207: volume lido numa coleta abandonada não vale na próxima
   clearColetaTimer();
   stopCamera();
   document.getElementById('coletaPanel').classList.remove('show');

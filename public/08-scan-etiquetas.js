@@ -129,10 +129,16 @@ function tirarCanceladosDoLote(){
 //  · sem dar pra distinguir os volumes — conferência assistida: a pessoa confirma que os N estão ali.
 // Os volumes já lidos ficam guardados por pedido e dia (sobrevivem a recarregar a tela) até o pedido entrar na coleta.
 var VOL_LIDOS_KEY='expv5_volumes_lidos';
+function limparVolumesLidos(){ sv(VOL_LIDOS_KEY,null); }   // coleta nova ou abandonada: volume lido antes não vale mais
 function volumesLidos(){ var v=ld(VOL_LIDOS_KEY,{}); return (v&&typeof v==='object')?v:{}; }
 function conferirVolumes(pkg,code){
   var n=pkg.qtdVolumes, c=String(code||'').toUpperCase().replace(/\s/g,''), hoje=todayStr();
-  var cods=(pkg.volumes||[]).map(function(v){return String(v).toUpperCase().replace(/\s/g,'');});
+  var cods=[];   // mesma equivalência do casamento (zeros à esquerda): dois códigos "iguais" contam como UM volume
+  (pkg.volumes||[]).forEach(function(v0){
+    var v=String(v0).toUpperCase().replace(/\s/g,''), dup=false;
+    for(var d=0;d<cods.length;d++){ if(cods[d]===v||mesmoNumero(cods[d],v)){ dup=true; break; } }
+    if(!dup) cods.push(v);
+  });
   if(cods.length>=n){
     var vol=null;
     for(var i=0;i<cods.length;i++){ if(cods[i]===c||mesmoNumero(cods[i],c)){ vol=cods[i]; break; } }

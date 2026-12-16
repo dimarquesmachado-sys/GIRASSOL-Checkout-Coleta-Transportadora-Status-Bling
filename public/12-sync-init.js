@@ -214,6 +214,7 @@ function loadFromServer(cb, completo){
           if(sp.numeracao&&!localMap[sp.blingId].numeracao) localMap[sp.blingId].numeracao=sp.numeracao;
           if(sp.codigosBip&&sp.codigosBip.length&&!(localMap[sp.blingId].codigosBip&&localMap[sp.blingId].codigosBip.length)) localMap[sp.blingId].codigosBip=sp.codigosBip;
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
+          if(sp.qtdVolumes>1&&!(localMap[sp.blingId].qtdVolumes>1)){ localMap[sp.blingId].qtdVolumes=sp.qtdVolumes; localMap[sp.blingId].volumes=sp.volumes||[]; }   /* 16/12 Codex A207: o outro aparelho já viu os volumes */
           // Servidor diz coletado e local diz pendente: atualiza local
           if(sp.status==='coletado'&&localMap[sp.blingId].status==='pendente'){
             localMap[sp.blingId].status=sp.status;

@@ -37,7 +37,7 @@ function volumesDoPedido(order){
     var v=vs[i]&&(vs[i].numeracao||vs[i].codigoRastreamento);
     if(v==null||typeof v==='object') continue;
     var s=String(v).replace(/\s/g,'').toUpperCase();
-    if(typeof rastreioValido==='function'?rastreioValido(s):!!s){ if(cods.indexOf(s)===-1) cods.push(s); }
+    if(typeof rastreioValido==='function'?rastreioValido(s):!!s){ var dup=false; for(var d=0;d<cods.length;d++){ if(cods[d]===s||(typeof mesmoNumero==='function'&&mesmoNumero(cods[d],s))){ dup=true; break; } } if(!dup) cods.push(s); }
   }
   var qtd=Math.max(vs.length, Number(t.quantidadeVolumes)||0);
   return { qtd: qtd>0?qtd:1, codigos: cods };
