@@ -31,6 +31,11 @@ const D = require('./_despacho.js');
     assert.deepStrictEqual([r.total, r.expirados], [0, ['9402']], 'lote fechado antes do recibo mais novo já podado: expirado');
     r = await B.reconciliar(['9403'], lote(agora - 3 * 3600000));
     assert.deepStrictEqual([r.total, r.expirados], [0, ['9403']], 'na reconciliação também');
+    /* (PR #49, Codex) e o plano B do app (o PATCH pelo proxy) obedece a mesma regra */
+    let pb = await B.planoB(9403, true, lote(agora - 3 * 3600000));
+    assert.deepStrictEqual([pb.st, pb.j && pb.j.expirado, pb.j && pb.j.recusado], [409, true, true], 'plano B (reconciliação) do lote velho: recusado como expirado');
+    pb = await B.planoB(9402, false, lote(agora - 3 * 3600000));
+    assert.deepStrictEqual([pb.st, pb.j && pb.j.expirado], [409, true], 'plano B do fechamento também');
     await new Promise((ok) => setTimeout(ok, 1500));
     assert.deepStrictEqual([B.doPedido(9401), B.doPedido(9402), B.doPedido(9403), B.noBling(9401)], [[], [], [], 24], 'nada lido nem despachado');
     r = await B.despachar(['9404'], lote(agora - 3600000));

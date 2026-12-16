@@ -1327,6 +1327,8 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   // (15/12 — item E1: A202) a operação deste lote já despachada (o recibo): resolvida, sem ler nem repetir o PATCH
   // (Codex #44) e só confirma com o recibo no disco (o que ficou só na memória — a gravação falhou — é gravado agora)
   if (operacaoConcluida(id, lote)) return saveDespachoFila() ? { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } } : { status: 503, corpo: { error: 'não consegui gravar o recibo do despacho — tente de novo', pendente: true } };
+  // (PR #49 — Codex) o plano B obedece a mesma regra do /despachar: lote mais velho que a poda dos recibos não despacha às cegas
+  if (loteSemRecibo(lote)) return { status: 409, corpo: { error: 'lote mais velho que os recibos guardados — não dá pra saber se já foi despachado; confira no Bling', recusado: true, expirado: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
     /* (15/12, A198) diz qual recusa barrou: a do cancelamento também gruda na operação */
     const daOp = lote ? despachoFalhas.filter(f => invalidaOperacao(f) && String(f.id) === id && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1).pop() : ultimaDesistenciaAberta(id);

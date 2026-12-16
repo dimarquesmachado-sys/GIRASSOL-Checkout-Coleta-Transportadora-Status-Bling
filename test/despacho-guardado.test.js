@@ -179,6 +179,8 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
     b.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(503, {})));
     b.mundo.pullFromBling(); await vazar();
     assert.deepStrictEqual(b.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.protegidoDespacho;}).sort()'), ['81:coletado:' + lote, '82:coletado:' + lote], 'reconstruído: coletado pela proteção (com a marca)');
+    b.mundo.pullFromBling(); await vazar();   /* (PR #49, Codex) um 2º pull no mesmo dia: a marca atravessa o merge */
+    assert.deepStrictEqual(b.rodar('packages.map(function(p){return p.blingId+":"+p.status+":"+p.protegidoDespacho;}).sort()'), ['81:coletado:' + lote, '82:coletado:' + lote], '(PR #49) o 2º pull do dia mantém a marca da proteção');
     b.responde(() => resp(200, { ok: true, total: 0, invalidados: ['81'], expirados: ['82'] }));
     b.mundo.despacharNoServidor(['81', '82'], true, lote, {}); await vazar();
     assert.deepStrictEqual([b.rodar('packages.map(function(p){return p.blingId+":"+p.status;}).sort()'), b.pendentes().length], [['81:pendente', '82:pendente'], 0],

@@ -802,6 +802,7 @@ function pullFromBling(){
         if(!ex || ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
       }
       if(!ex) return; // pacote novo — fica com defaults
+      if(ex.protegidoDespacho) p.protegidoDespacho=ex.protegidoDespacho;   // (PR #49, Codex) a marca da proteção atravessa o pull
       // Preserva campos enriquecidos independente da data
       if(ex.urgente) p.urgente=true; // CRITICAL: preserva flag FLEX/urgente
       if(ex.servico) p.servico=ex.servico;
