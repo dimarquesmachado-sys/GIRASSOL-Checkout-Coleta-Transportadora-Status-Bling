@@ -460,10 +460,24 @@ function loteDoBipeDeHoje(p){
 // operação já concluída (o recibo por lote, A202) — então reenviar é seguro. O pedido de um despacho guardado não volta
 // pra "pendente" pela lista do Bling (05 › despachoAguardando). A tela diz separado: a entrega (no carro), o envio (o
 // servidor recebeu ou ficou guardado) e, no topo, quantos despachos ainda esperam o servidor.
-var DESP_PEND_KEY='expv5_despachos_pendentes', DESP_PEND_DIAS=7;
+var DESP_PEND_KEY='expv5_despachos_pendentes', DESP_ENV_KEY='expv5_despachos_enviados', DESP_ENV_DIAS=3;
 function despachosPendentes(){
-  var l=ld(DESP_PEND_KEY,[]), lim=Date.now()-DESP_PEND_DIAS*86400000;
-  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&typeof x.lote==='string'&&x.lote&&Array.isArray(x.blingIds)&&x.blingIds.length&&(Number(x.criado)||0)>lim; });
+  // (Codex #48) sem prazo: despacho sem recibo fica guardado até o servidor receber (aparelho parado por dias não perde o envio)
+  var l=ld(DESP_PEND_KEY,[]);
+  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&typeof x.lote==='string'&&x.lote&&Array.isArray(x.blingIds)&&x.blingIds.length; });
+}
+// (Codex #48) O recibo do /despachar é de ENFILEIRAMENTO (o Bling ainda é atualizado pela fila): depois dele o pedido segue
+// protegido contra voltar a "pendente" por esta lista separada, que só vale por DESP_ENV_DIAS (a fila resolve em minutos).
+function despachosEnviados(){
+  var l=ld(DESP_ENV_KEY,[]), lim=Date.now()-DESP_ENV_DIAS*86400000;
+  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&Array.isArray(x.blingIds)&&(Number(x.enviado)||0)>lim; });
+}
+function marcarDespachoEnviado(lote,blingIds){
+  try{
+    var l=despachosEnviados().filter(function(x){ return x.lote!==String(lote); });
+    l.push({ lote:String(lote), blingIds:blingIds.map(String), enviado:Date.now() });
+    localStorage.setItem(DESP_ENV_KEY,JSON.stringify(l));
+  }catch(e){ console.error('⚠ não gravou o despacho enviado:',e&&e.message); }
 }
 function gravarDespachosPendentes(l){
   try{ localStorage.setItem(DESP_PEND_KEY,JSON.stringify(l)); mostrarDespachosPendentes(l); return true; }
@@ -480,7 +494,8 @@ function tirarDespachoPendente(lote){
   if(r.length!==l.length) gravarDespachosPendentes(r);
 }
 function despachoAguardando(blingId){
-  return despachosPendentes().some(function(x){ return x.blingIds.indexOf(String(blingId))!==-1; });
+  var id=String(blingId), f=function(x){ return x.blingIds.indexOf(id)!==-1; };
+  return despachosPendentes().some(f)||despachosEnviados().some(f);
 }
 function mostrarDespachosPendentes(l){
   var el=document.getElementById('despPend'); if(!el) return;
@@ -515,6 +530,7 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
   .then(function(d){
     console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
     if(guardado){
+      marcarDespachoEnviado(lote,blingIds);   // antes de tirar o guardado: a proteção não tem lacuna
       tirarDespachoPendente(lote);   // o recibo: o servidor gravou (ou já tinha) a operação deste lote
       toast('📤 Envio: o servidor recebeu o despacho'+(retomada?' guardado':'')+' de '+blingIds.length+' pedido(s) — o Bling é atualizado pela fila','ok');
     }
