@@ -438,7 +438,7 @@ function handleScan(rawCode,photo){
   salvarSessaoColeta(); // Salva sessão (colSession+mkt) p/ restaurar se o app recarregar
   syncToServer();
   // Upload da foto para o servidor (permite acesso de qualquer dispositivo)
-  if(photo) uploadScanPhoto(chave, today, photo);
+  if(photo) uploadScanPhoto(scans[0], photo);   // (A221/A222) o registro DESTE bipe: a foto vai pela identidade dele, guardada até o envio
   if(photo){var fl=document.getElementById('photoFlash');fl.classList.add('flash');setTimeout(function(){fl.classList.remove('flash');},150);}
   beepSuccess();
   showFb('✓ '+pkg.numero+' · '+pkg.destinatario,'ok');
@@ -496,10 +496,13 @@ function selectMagaluPkg(etiqueta,code){
 }
 
 // ═══ VER FOTO DO SCAN ═══
-function verFotoScan(etiqueta){
+// (16/12/2026, auditoria do Codex A222) `sid` (a identidade do bipe, scanIdOf): o histórico abre a foto DAQUELE bipe — antes
+// achava o primeiro bipe da etiqueta, de qualquer dia
+function verFotoScan(etiqueta,sid){
   var today=todayStr();
   var scanItem=null;
-  for(var i=0;i<scans.length;i++){
+  if(sid) for(var j=0;j<scans.length;j++){ if(scans[j]&&scans[j].tipo!=='lote'&&scanIdOf(scans[j])===sid){ scanItem=scans[j]; break; } }
+  if(!scanItem) for(var i=0;i<scans.length;i++){
     if(scans[i].etiqueta===etiqueta&&scans[i].tipo!=='lote'){
       scanItem=scans[i]; break;
     }
@@ -509,7 +512,7 @@ function verFotoScan(etiqueta){
   var scanDate=scanItem?scanItem.date:today;
   if(!localPhoto){
     // Busca no servidor
-    var key='scan_'+etiqueta+'_'+scanDate;
+    var key=scanItem?chaveFotoScan(scanItem):'scan_'+etiqueta+'_'+scanDate;   // (A222) a chave do bipe (a antiga, no bipe antigo)
     getPhotoFromServer(key, function(serverPhoto){
       if(serverPhoto){
         _showScanPhotoModal(serverPhoto, scanItem);
