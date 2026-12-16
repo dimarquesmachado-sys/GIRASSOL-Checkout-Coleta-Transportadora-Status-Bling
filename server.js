@@ -1231,14 +1231,18 @@ function ultimaDesistenciaAberta(id) {
 // O despacho do pedido foi INVALIDADO (ele saiu de Verificado) e nada veio depois? Então a reconciliação não o traz
 // de volta. Se depois da invalidação veio uma coleta nova que falhou (outra desistência, mais nova), essa coleta
 // ainda está devendo o despacho: a reconciliação pode reenviar.
-function despachoInvalidado(id) { const f = ultimaDesistenciaAberta(id); return !!(f && f.mudou === true); }
+// (15/12 — item E2 da conferência do Codex: A198) a RECUSA POR CANCELAMENTO também invalida a operação: antes só o "saiu de
+// Verificado" (mudou) grudava, e o lote recusado porque o pedido estava cancelado voltava a despachar quando o pedido saía do
+// cancelamento — pela reconciliação, pelo envio repetido ou pelo plano B. Agora as duas recusas guardam os lotes e valem igual.
+const invalidaOperacao = (f) => !!(f && (f.mudou === true || f.cancelado === true));
+function despachoInvalidado(id) { const f = ultimaDesistenciaAberta(id); return invalidaOperacao(f); }
 // ESTA operação (a do lote `lote`) JÁ FOI invalidada alguma vez? Então ela não volta — venha por onde vier, e não
 // importa o que veio depois (Codex #41, 3ª revisão): outra invalidação, de outro lote, que passou a ser o último
 // registro; ou a coleta nova que deu certo e resolveu os registros. Procura em TODOS os registros do pedido. Sem o
 // lote (o aparelho com a tela antiga) não dá pra saber: false, e vale o que valia.
 function operacaoInvalidada(id, lote) {
   if (!lote) return false;
-  return despachoFalhas.some(f => f && f.mudou === true && String(f.id) === String(id) && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1);
+  return despachoFalhas.some(f => invalidaOperacao(f) && String(f.id) === String(id) && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1);
 }
 // A RECONCILIAÇÃO deste pedido fica barrada? Ela diz de que lote é a coleta (o lote do bipe de hoje, no aparelho):
 //   · a operação DESSE lote já foi invalidada: barrada — é o despacho antigo tentando voltar;
@@ -1250,7 +1254,7 @@ function operacaoInvalidada(id, lote) {
 function reconciliacaoBarrada(id, lote) {
   if (operacaoInvalidada(id, lote)) return true;
   if (!despachoInvalidado(id)) return false;
-  const abertas = despachoFalhas.filter(f => f && f.mudou === true && String(f.id) === String(id) && !f.resolvidoEm);
+  const abertas = despachoFalhas.filter(f => invalidaOperacao(f) && String(f.id) === String(id) && !f.resolvidoEm);
   return !(lote && abertas.every(f => Array.isArray(f.lotes) && f.lotes.length > 0));
 }
 // Despachou (ou já estava em Despachado): as desistências abertas do pedido ficam resolvidas — senão continuam
@@ -1309,6 +1313,9 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   // (Codex #44) e só confirma com o recibo no disco (o que ficou só na memória — a gravação falhou — é gravado agora)
   if (operacaoConcluida(id, lote)) return saveDespachoFila() ? { status: 200, corpo: { ok: true, jaDespachado: true, recibo: true } } : { status: 503, corpo: { error: 'não consegui gravar o recibo do despacho — tente de novo', pendente: true } };
   if (reconciliacao ? reconciliacaoBarrada(id, lote) : operacaoInvalidada(id, lote)) {
+    /* (15/12, A198) diz qual recusa barrou: a do cancelamento também gruda na operação */
+    const daOp = lote ? despachoFalhas.filter(f => invalidaOperacao(f) && String(f.id) === id && Array.isArray(f.lotes) && f.lotes.indexOf(lote) !== -1).pop() : ultimaDesistenciaAberta(id);
+    if (daOp && daOp.cancelado === true && daOp.mudou !== true) return { status: 409, corpo: { error: 'despacho recusado (o pedido estava CANCELADO quando essa coleta foi despachar) — só uma coleta nova despacha', recusado: true, cancelado: true } };
     return { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } };
   }
   let oQue = 'cancelado', sit = null;
@@ -1349,6 +1356,19 @@ async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   return { status: 409, corpo: { error: d.ultimoErro, recusado: true, cancelado: oQue === 'cancelado', mudou: oQue === 'mudou', situacao: d.situacao == null ? null : d.situacao } };
 }
 
+// (15/12 — item E2: A198) a recusa por cancelamento na fila: a entrada sai e o registro guarda os lotes dela (a operação recusada
+// não volta) — e só vale GRAVADA: sem gravar, desfaz (a memória fica igual ao disco) e o despacho fica pendente, sem PATCH.
+// → gravou?
+function recusarNaFilaPorCancelamento(item, sitId) {
+  const filaAntes = despachoFila;
+  const atual = despachoFila.find(x => x.id === item.id) || item;   // (a entrada como está agora: o /despachar pode ter somado lote)
+  despachoFila = despachoFila.filter(x => x.id !== item.id);
+  despachoFalhas.push(desistenciaPorRecusa(item.id, 'cancelado', sitId, null, juntarLotes(atual.lotes)));
+  if (saveDespachoFila()) return true;
+  despachoFila = filaAntes; despachoFalhas.pop();
+  console.warn('⚠ Despacho do #' + item.id + ': o pedido está CANCELADO, mas não consegui gravar a recusa — fica pendente (sem PATCH)');
+  return false;
+}
 async function processarFilaDespacho() {
   if (despachoRodando || despachoFila.length === 0) return;
   if (despachoFila.every(x => x && x.duvidosa)) return;   // (15/12, A217) só duvidosas: nada a despachar — nem a lista de cancelados é lida
@@ -1392,10 +1412,7 @@ async function processarFilaDespacho() {
       // 28/11: pedido CANCELADO no Bling não é despachado — o PATCH tiraria a venda do
       // cancelamento. Sai da fila e fica registrado nas desistências (rota admin).
       if (pedidoEstaCancelado(item.id)) {
-        despachoFila = despachoFila.filter(x => x.id !== item.id);
-        despachoFalhas.push(desistenciaPorRecusa(item.id, 'cancelado', null));
-        console.warn('🚫 Despacho do #' + item.id + ' recusado: pedido está CANCELADO no Bling');
-        saveDespachoFila();
+        if (recusarNaFilaPorCancelamento(item, null)) console.warn('🚫 Despacho do #' + item.id + ' recusado: pedido está CANCELADO no Bling');
         continue;
       }
       let sucesso = false, erro = '', transitorio = false;
@@ -1427,10 +1444,7 @@ async function processarFilaDespacho() {
       const sit = await situacaoDoPedidoNoBling(item.id);
       const oQue = oQueFazerComOPedido(sit);
       if (oQue === 'cancelado') {
-        despachoFila = despachoFila.filter(x => x.id !== item.id);
-        despachoFalhas.push(desistenciaPorRecusa(item.id, 'cancelado', sit.id));
-        console.warn('🚫 Despacho do #' + item.id + ' recusado: o pedido está CANCELADO no Bling (situação ' + sit.id + ', lida agora)');
-        saveDespachoFila();
+        if (recusarNaFilaPorCancelamento(item, sit.id)) console.warn('🚫 Despacho do #' + item.id + ' recusado: o pedido está CANCELADO no Bling (situação ' + sit.id + ', lida agora)');
         await soltaEEspera();
         continue;
       }
@@ -1838,6 +1852,7 @@ const SAIDOS_FILE = '/data/pacotes-saidos.json';
 let pacotesSaidos = {};
 function codigosDoPacote(p) {
   const o = { blingId: p.blingId, numero: p.numero, mkt: p.mkt, etiqueta: p.etiqueta };
+  if (typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) o.date = p.date;   // (15/12, A201) o ciclo do pacote — o /info/expedido lê os bipes dele
   ['numeracao', 'numLoja', 'nf', 'nfChave'].forEach(c => { if (p[c] != null && typeof p[c] !== 'object' && String(p[c]).length <= 80) o[c] = p[c]; });
   if (Array.isArray(p.codigosBip)) o.codigosBip = p.codigosBip.filter(c => c != null && typeof c !== 'object' && String(c).length <= 80).slice(0, 10);
   return o;
@@ -2800,15 +2815,23 @@ app.get('/info/expedido', (req, res) => {
     if (!p) {
       const s = pacotesSaidos[id];
       // só vale o registro inteiro e do próprio pedido; saiu pendente (é o único jeito de entrar lá)
-      if (s && s.p && s.p.blingId != null && String(s.p.blingId) === id && s.em >= Date.now() - REMOVIDO_TTL) { p = { blingId: s.p.blingId, numero: s.p.numero, status: 'pendente' }; saiu = true; }
+      if (s && s.p && s.p.blingId != null && String(s.p.blingId) === id && s.em >= Date.now() - REMOVIDO_TTL) { p = { blingId: s.p.blingId, numero: s.p.numero, date: s.p.date, status: 'pendente' }; saiu = true; }
     }
     if (!p) { pedidos[id] = { conhecido: false, status: null, coletado: false, coletado_em: null, bipado: false, lote_fechado: null }; return; }
     // bipagem: casamento EXATO pelo número do pedido (nada de "contém")
-    const num = String(p.numero == null ? '' : p.numero);
-    const bipes = num ? sharedScans.filter(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : [];
+    // (15/12 — item E2 da conferência do Codex: A200, A201) os bipes são os do CICLO do pacote (o dia dele: `ciclo`) — antes valia
+    // qualquer bipe do histórico, e o lote fechado de ontem dizia "expedido" pro pedido que voltou pendente hoje. Os de antes ficam
+    // contados (`bipes_de_antes`). Sem o dia do pacote e com bipe no histórico, não dá pra saber de que ciclo é: `vinculo_incerto`.
+    // E o pacote com PROBLEMA (retido no galpão — o app desconta das entregas e não despacha, mas o bipe dele leva o id do lote) vem
+    // `retido: true`: lote fechado não é entrega pra ele.
+    const num = String(p.numero == null ? '' : p.numero), ciclo = typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? p.date : null;
+    const todos = num ? sharedScans.filter(s => s && s.tipo !== 'lote' && String(s.numero == null ? '' : s.numero) === num) : [];
+    const bipes = ciclo ? todos.filter(s => s.date === ciclo) : todos;
     pedidos[id] = { conhecido: true, status: p.status || null, coletado: p.status === 'coletado',
       coletado_em: (p.status === 'coletado' && p.colTs) ? new Date(p.colTs).toISOString() : null, bipado: bipes.length > 0,
-      lote_fechado: bipes.length ? bipes.some(s => !!s.loteId) : null };
+      lote_fechado: bipes.length ? bipes.some(s => !!s.loteId) : null,
+      retido: p.status === 'problema', ciclo, bipes_de_antes: todos.length - bipes.length };
+    if (!ciclo && todos.length) pedidos[id].vinculo_incerto = true;
     if (saiu) pedidos[id].saiu_da_lista = true;
   });
   res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });

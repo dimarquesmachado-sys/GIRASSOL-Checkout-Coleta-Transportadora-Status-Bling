@@ -31,10 +31,22 @@ var canceladosAvisados={};                         // já gritou por este pedido
 function pedidoCancelado(p){ return !!(p&&p.blingId!=null&&canceladosIds[String(p.blingId)]); }
 function numLimpo(n){ return String(n==null?'':n).replace(/[^0-9A-Za-z\-]/g,'').substring(0,30); }
 // Pacotes BIPADOS no lote em andamento cujo pedido está cancelado.
+// 15/12 (item E2 da conferência do Codex: A199) — e o pacote da coleta RESTAURADA (recomposta pelos bipes) que SAIU da lista do
+// Bling: antes só os pacotes da lista eram conferidos, e o bipe do cancelado que saiu entrava na contagem e ganhava o lote. Agora
+// ele é cruzado com os códigos dos cancelados que saíram (canceladosInfo); sem achar de quem é, também trava (foraDaLista,
+// semIdentificacao): ninguém sabe o que é esse pacote — confira e tire do carro ("Tirei do carro" registra a retirada do bipe).
 function canceladosNoLote(){
-  var out=[];
-  for(var i=0;i<packages.length;i++){
+  var out=[], i, today=todayStr();
+  for(i=0;i<packages.length;i++){
     if(colSession.indexOf(packages[i].etiqueta)!==-1&&pedidoCancelado(packages[i])) out.push(packages[i]);
+  }
+  for(var j=0;j<colSession.length;j++){
+    var et=colSession[j], naLista=false;
+    for(i=0;i<packages.length;i++){ if(packages[i].etiqueta===et&&packages[i].date===today){ naLista=true; break; } }
+    if(naLista) continue;
+    var c=String(et).toUpperCase().replace(/\s/g,''), info=null;
+    for(i=0;i<canceladosInfo.length;i++){ if(codigoDoCancelado(canceladosInfo[i],c)){ info=canceladosInfo[i]; break; } }
+    out.push({ etiqueta:et, numero:info&&info.numero!=null?info.numero:et, nf:info&&info.nf?info.nf:'', blingId:info&&info.blingId!=null?info.blingId:null, foraDaLista:true, semIdentificacao:!info });
   }
   return out;
 }
@@ -78,7 +90,7 @@ function aplicarCancelados(d){
   // Cancelou DEPOIS de bipado: avisa uma vez (o fechamento do lote também trava).
   var noLote=canceladosNoLote();
   for(i=0;i<noLote.length;i++){
-    var kb=String(noLote[i].blingId);
+    var kb=noLote[i].blingId!=null?String(noLote[i].blingId):'et:'+noLote[i].etiqueta;
     if(!canceladosAvisados[kb]){ canceladosAvisados[kb]=1; avisoCancelado(noLote[i]); }
   }
   if(mudou&&activeMkt&&typeof renderPkgList==='function') renderPkgList();

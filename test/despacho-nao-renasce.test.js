@@ -202,13 +202,17 @@ const DESPACHADO = D.DESPACHADO;
     assert.strictEqual(dj.total, 0, 'e o envio repetido do primeiro lote tambem nao volta');
     pb = await B.planoB(9501, false, 'lote_ml_C1');
     assert.deepStrictEqual([pb.st, B.noBling(9501)], [200, DESPACHADO], 'um lote novo de verdade despacha');
-    /* so a INVALIDACAO gruda: a recusa por cancelamento (com o lote) nao impede o mesmo lote depois, se o pedido deixar de estar cancelado */
+    /* (15/12 — item E2 da conferencia do Codex: A198 — antes: "so a invalidacao gruda") a recusa por cancelamento TAMBEM gruda na
+       operacao: o mesmo lote nao volta quando o pedido deixa de estar cancelado — so uma coleta nova (outro lote) despacha */
     B.roteiro({ pedidos: { 9601: 12 } });
     pb = await B.planoB(9601, false, 'lote_ml_6');
     assert.deepStrictEqual([pb.st, pb.j.cancelado], [409, true]);
     B.roteiro({ pedidos: { 9601: 24 } });
+    B.zerar();
     pb = await B.planoB(9601, false, 'lote_ml_6');
-    assert.deepStrictEqual([pb.st, B.noBling(9601)], [200, DESPACHADO], 'o cancelado recusado nao e operacao invalidada');
+    assert.deepStrictEqual([pb.st, pb.j.cancelado, B.doPedido(9601), B.noBling(9601)], [409, true, [], 24], 'o cancelado recusado e operacao recusada: o mesmo lote nao volta, sem ler');
+    pb = await B.planoB(9601, false, 'lote_ml_6b');
+    assert.deepStrictEqual([pb.st, B.noBling(9601)], [200, DESPACHADO], 'a coleta nova despacha');
     /* o que nao tem cara de lote do app e ignorado (vale como sem lote): nao barra nem e guardado */
     B.roteiro({ pedidos: { 9203: 9 } });
     await B.despachar(['9203'], 'DROP TABLE');
