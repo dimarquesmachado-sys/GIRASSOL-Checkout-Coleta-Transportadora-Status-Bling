@@ -18,17 +18,21 @@ function chaveFotoDoBipe(s){
 function chaveFotoAntiga(s){ return 'scan_'+(s&&s.etiqueta)+'_'+(s&&s.date); }
 function chaveFotoScan(s){ return (s&&s.photoKey)||chaveFotoAntiga(s); }
 // o armazenamento da fila: IndexedDB (cabe muita foto) — sem ele (navegador antigo, aba privada), o localStorage
-var _fotosDb=null, _fotosDbTentou=false;
+var _fotosDb=null, _fotosDbTentou=false, _fotosDbAbrindo=false, _fotosDbEspera=[];
 function fotosDb(cb){
-  if(_fotosDb||_fotosDbTentou) return cb(_fotosDb);
-  _fotosDbTentou=true;
+  if(_fotosDb||(_fotosDbTentou&&!_fotosDbAbrindo)) return cb(_fotosDb);
+  _fotosDbEspera.push(cb);              // abertura em andamento: quem chega espera o resultado (não cai no localStorage por engano)
+  if(_fotosDbTentou) return;
+  _fotosDbTentou=true; _fotosDbAbrindo=true;
+  function fim(db){ _fotosDb=db; _fotosDbAbrindo=false; var fila=_fotosDbEspera; _fotosDbEspera=[]; fila.forEach(function(f){ try{ f(db); }catch(e){} }); }
   try{
-    if(typeof indexedDB==='undefined'||!indexedDB) return cb(null);
+    if(typeof indexedDB==='undefined'||!indexedDB) return fim(null);
     var r=indexedDB.open('expv5_fotos',1);
     r.onupgradeneeded=function(){ try{ r.result.createObjectStore('pendentes',{keyPath:'id'}); }catch(e){} };
-    r.onsuccess=function(){ _fotosDb=r.result; cb(_fotosDb); };
-    r.onerror=function(){ cb(null); };
-  }catch(e){ cb(null); }
+    r.onsuccess=function(){ fim(r.result); };
+    r.onerror=function(){ fim(null); };
+    r.onblocked=function(){ fim(null); };
+  }catch(e){ fim(null); }
 }
 function fotosLS(){ var o=ld(FOTOS_PEND_LS,{}); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }
 // → cb(gravou?)
@@ -42,19 +46,26 @@ function fotoGuardar(item,cb){
 }
 function fotoTirar(id,cb){
   fotosDb(function(db){
+    try{ var o=fotosLS(); if(o[id]){ delete o[id]; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); } }catch(e2){}   // cópia do fallback (se houve)
     if(db){ try{ var tx=db.transaction('pendentes','readwrite'); tx.objectStore('pendentes').delete(id); tx.oncomplete=function(){ cb&&cb(); }; tx.onerror=function(){ cb&&cb(); }; return; }catch(e){ return cb&&cb(); } }
-    try{ var o=fotosLS(); delete o[id]; localStorage.setItem(FOTOS_PEND_LS,JSON.stringify(o)); }catch(e2){}
     if(cb) cb();
   });
+}
+// fotos que ficaram no localStorage (gravadas antes do IndexedDB abrir, ou sem ele) também entram na fila
+function comLS(out){
+  var o=fotosLS(), vistos={};
+  out.forEach(function(x){ vistos[x.id]=1; });
+  Object.keys(o).forEach(function(k){ if(!vistos[k]&&o[k]) out.push(o[k]); });
+  return out;
 }
 function fotosListar(cb){
   fotosDb(function(db){
     if(db){
       try{ var out=[], req=db.transaction('pendentes','readonly').objectStore('pendentes').openCursor();
-        req.onsuccess=function(){ var c=req.result; if(c){ out.push(c.value); c.continue(); } else cb(out); };
-        req.onerror=function(){ cb([]); }; return; }catch(e){ return cb([]); }
+        req.onsuccess=function(){ var c=req.result; if(c){ out.push(c.value); c.continue(); } else cb(comLS(out)); };
+        req.onerror=function(){ cb(comLS([])); }; return; }catch(e){ return cb(comLS([])); }
     }
-    var o=fotosLS(); cb(Object.keys(o).map(function(k){ return o[k]; }));
+    cb(comLS([]));
   });
 }
 function mostrarFotosPendentes(n){
@@ -63,10 +74,12 @@ function mostrarFotosPendentes(n){
   el.textContent=n?'📷 '+n:'';
   el.title=n?n+' foto(s) guardada(s) neste aparelho, esperando o servidor receber':'';
 }
+// a foto que nem a fila local guardou (quota cheia) fica NA MEMÓRIA e é reenviada a cada rodada, tentando guardar de novo
+var _fotosMemoria={};
 function guardarEEnviarFoto(item){
   fotoGuardar(item,function(ok){
-    if(!ok) toast('⚠ Não consegui guardar a foto neste aparelho — não feche o app até ela ser enviada','err');
-    enviarFotosPendentes(ok?null:item);
+    if(!ok){ _fotosMemoria[item.id]=item; toast('⚠ Não consegui guardar a foto neste aparelho — não feche o app até ela ser enviada','err'); }
+    enviarFotosPendentes();
   });
 }
 // a foto da etiqueta DESTE bipe (o registro do bipe, com a identidade) — a chave fica nele
@@ -80,23 +93,26 @@ function uploadLotePhotos(loteId, fotos){
   if(!loteId||!fotos||!fotos.length){ console.warn('uploadLotePhotos: sem fotos para enviar', loteId, fotos&&fotos.length); return; }
   fotos.forEach(function(f,idx){ if(f) guardarEEnviarFoto({ id:'lote:'+loteId+':'+idx, tipo:'lote', loteId:loteId, idx:idx, photo:f, criado:Date.now() }); });
 }
-// manda a fila, uma por vez; pára na 1ª que falhar (sem rede, o resto espera a próxima vez). `semFila`: a foto que nem a fila
-// conseguiu guardar vai direto (uma tentativa)
+// manda a fila, uma por vez; pára na 1ª que falhar (sem rede, o resto espera a próxima vez). A foto que nem a fila local
+// conseguiu guardar (_fotosMemoria) entra na mesma rodada e é reenviada até o servidor confirmar
 var _enviandoFotos=false, _fotosDeNovo=false;
-function enviarFotosPendentes(semFila){
-  if(_enviandoFotos){ _fotosDeNovo=true; if(semFila) enviarUmaFoto(semFila,function(){}); return; }
+function enviarFotosPendentes(){
+  if(_enviandoFotos){ _fotosDeNovo=true; return; }
   _enviandoFotos=true; _fotosDeNovo=false;
-  if(semFila) enviarUmaFoto(semFila,function(){});
   fotosListar(function(lista){
+    var ids={}; lista.forEach(function(x){ ids[x.id]=1; });
+    Object.keys(_fotosMemoria).forEach(function(k){ if(!ids[k]) lista.push(_fotosMemoria[k]); });
     lista.sort(function(a,b){ return (a.criado||0)-(b.criado||0); });
     mostrarFotosPendentes(lista.length);
     var i=0, restam=lista.length;
     (function proxima(){
       if(i>=lista.length){ _enviandoFotos=false; mostrarFotosPendentes(restam); if(_fotosDeNovo) enviarFotosPendentes(); return; }
       var it=lista[i++];
+      if(_fotosMemoria[it.id]) fotoGuardar(it,function(g){ if(g) delete _fotosMemoria[it.id]; });   // tenta guardar de novo
       enviarUmaFoto(it,function(ok){
         if(!ok){ _enviandoFotos=false; mostrarFotosPendentes(restam); return; }
         restam--; mostrarFotosPendentes(restam);
+        delete _fotosMemoria[it.id];
         fotoTirar(it.id,proxima);
       });
     })();
