@@ -61,8 +61,10 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    (`colSessionDate`) e cada entrega do lote precisa do pacote pendente E do bipe aberto dela; e só é download do
    `/sync/data` a resposta 2xx com as listas e o escopo (`respostaSyncValida`) — erro nunca liga `baseConfiavel`.
    O despacho do lote fecha GRAVADO no aparelho (`expv5_despachos_pendentes`, 09 › `guardarDespachoPendente`) antes do
-   envio, e só sai dali com o recibo 2xx do servidor; sem recibo é reenviado a cada sincronização (`retomarDespachosPendentes`,
-   sem repetir o plano B), e o pedido dele não volta pra "pendente" pela lista do Bling (05 › `despachoAguardando`).
+   envio, sem prazo de validade; sem recibo 2xx do servidor é reenviado a cada sincronização (`retomarDespachosPendentes`,
+   sem repetir o plano B). O recibo é o da FILA: o registro fica `recebido` e o pedido não volta pra "pendente" pela lista
+   do Bling (05 › `despachoAguardando`) até a lista COMPLETA não trazê-lo em Verificado; enquanto isso, ele entra na
+   reconciliação com o lote e o bipe dele, e o "já despachado"/recusado da resposta sai do registro.
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

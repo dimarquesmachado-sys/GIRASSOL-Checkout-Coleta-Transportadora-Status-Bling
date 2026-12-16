@@ -460,11 +460,16 @@ function loteDoBipeDeHoje(p){
 // operação já concluída (o recibo por lote, A202) — então reenviar é seguro. O pedido de um despacho guardado não volta
 // pra "pendente" pela lista do Bling (05 › despachoAguardando). A tela diz separado: a entrega (no carro), o envio (o
 // servidor recebeu ou ficou guardado) e, no topo, quantos despachos ainda esperam o servidor.
-var DESP_PEND_KEY='expv5_despachos_pendentes', DESP_PEND_DIAS=7;
-function despachosPendentes(){
-  var l=ld(DESP_PEND_KEY,[]), lim=Date.now()-DESP_PEND_DIAS*86400000;
-  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&typeof x.lote==='string'&&x.lote&&Array.isArray(x.blingIds)&&x.blingIds.length&&(Number(x.criado)||0)>lim; });
+// (PR #48, Codex) Sem prazo de validade: o aparelho desligado nas férias retoma quando voltar. E o recibo do servidor é o da
+// FILA (o Bling ainda vai ser atualizado): o registro fica como `recebido` e continua protegendo o pedido de voltar pra
+// "pendente" até a lista do Bling (completa) não trazer mais o pedido em Verificado (05 › limparDespachosRecebidos). Enquanto
+// isso, o pedido recebido e ainda em Verificado entra na reconciliação (com o lote e o bipe), como o coletado de hoje.
+var DESP_PEND_KEY='expv5_despachos_pendentes';
+function despachosPendentes(){   // todos: os a enviar e os recebidos que o Bling ainda não confirmou
+  var l=ld(DESP_PEND_KEY,[]);
+  return (Array.isArray(l)?l:[]).filter(function(x){ return x&&typeof x.lote==='string'&&x.lote&&Array.isArray(x.blingIds)&&x.blingIds.length; });
 }
+function despachosAEnviar(l){ return (l||despachosPendentes()).filter(function(x){ return !x.recebido; }); }
 function gravarDespachosPendentes(l){
   try{ localStorage.setItem(DESP_PEND_KEY,JSON.stringify(l)); mostrarDespachosPendentes(l); return true; }
   catch(e){ console.error('⚠ não gravou o despacho pendente:',e&&e.message); return false; }
@@ -479,12 +484,40 @@ function tirarDespachoPendente(lote){
   var l=despachosPendentes(), r=l.filter(function(x){ return x.lote!==String(lote); });
   if(r.length!==l.length) gravarDespachosPendentes(r);
 }
+// o recibo do servidor: o despacho entrou na fila dele — deixa de ser reenviado, mas segue protegendo os pedidos até o Bling
+// confirmar. Os pedidos que o servidor disse já despachados (o recibo da operação) ou recusados saem do registro.
+// `soTirar` (a resposta da RECONCILIAÇÃO): só tira os pedidos já despachados/recusados, sem marcar o resto como recebido — o
+// pedido de operação concluída que voltou pra Verificado (devolução de verdade) deixa de ser protegido e volta pra pendente.
+function receberDespachoPendente(lote,fora,soTirar){
+  var tirar={}; (fora||[]).forEach(function(id){ if(id!=null) tirar[String(id)]=true; });
+  if(soTirar&&!Object.keys(tirar).length) return;
+  var l=despachosPendentes(), mudou=false;
+  l=l.map(function(x){
+    if(x.lote!==String(lote)) return x;
+    var ids=x.blingIds.filter(function(id){ return !tirar[String(id)]; });
+    if(soTirar&&ids.length===x.blingIds.length) return x;
+    mudou=true;
+    return Object.assign({},x,soTirar?{}:{ recebido:x.recebido||Date.now() },{ blingIds:ids });
+  }).filter(function(x){ return x.blingIds.length; });
+  if(mudou) gravarDespachosPendentes(l);
+}
+// (05, a lista COMPLETA do Bling) o pedido recebido que não está mais em Verificado: o Bling confirmou — sai do registro
+function limparDespachosRecebidos(emVerificado){
+  var l=despachosPendentes(), mudou=false;
+  l=l.map(function(x){
+    if(!x.recebido) return x;
+    var ids=x.blingIds.filter(function(id){ return emVerificado[String(id)]; });
+    if(ids.length===x.blingIds.length) return x;
+    mudou=true; return Object.assign({},x,{ blingIds:ids });
+  }).filter(function(x){ return x.blingIds.length; });
+  if(mudou) gravarDespachosPendentes(l);
+}
 function despachoAguardando(blingId){
   return despachosPendentes().some(function(x){ return x.blingIds.indexOf(String(blingId))!==-1; });
 }
 function mostrarDespachosPendentes(l){
   var el=document.getElementById('despPend'); if(!el) return;
-  var n=(l||despachosPendentes()).length;
+  var n=despachosAEnviar(l).length;
   el.style.display=n?'inline-block':'none';
   el.textContent=n?'📤 '+n+' a enviar':'';
   el.title=n?n+' despacho(s) de lote guardado(s) neste aparelho, esperando o servidor receber':'';
@@ -493,7 +526,7 @@ var _enviandoDesp={};   // lote → o envio dele está em andamento (não manda 
 function retomarDespachosPendentes(){
   var l=despachosPendentes();
   mostrarDespachosPendentes(l);
-  l.forEach(function(x){ if(!_enviandoDesp[x.lote]) despacharNoServidor(x.blingIds,false,x.lote,x.bipes,true); });
+  despachosAEnviar(l).forEach(function(x){ if(!_enviandoDesp[x.lote]) despacharNoServidor(x.blingIds,false,x.lote,x.bipes,true); });
 }
 // `retomada` (o reenvio de um despacho guardado): sem resposta, ele só continua guardado — o plano B local (temporizadores
 // desta página) já rodou no fechamento e não é disparado de novo a cada sincronização.
@@ -514,8 +547,11 @@ function despacharNoServidor(blingIds,reconciliacao,lote,bipes,retomada){
   })
   .then(function(d){
     console.log('🚚 Despacho enviado ao servidor: '+(d&&d.total)+' pedido(s)');
+    var foraD=[].concat(Array.isArray(d&&d.ja_despachados)?d.ja_despachados:[],Array.isArray(d&&d.recusados)?d.recusados.map(function(x){ return x&&x.id; }):[]);
+    if(reconciliacao===true&&lote) receberDespachoPendente(lote,foraD,true);   // (PR #48) a reconciliação também diz o que já foi
     if(guardado){
-      tirarDespachoPendente(lote);   // o recibo: o servidor gravou (ou já tinha) a operação deste lote
+      // o recibo: o servidor gravou (ou já tinha) a operação deste lote — o já despachado e o recusado saem do registro
+      receberDespachoPendente(lote,foraD);
       toast('📤 Envio: o servidor recebeu o despacho'+(retomada?' guardado':'')+' de '+blingIds.length+' pedido(s) — o Bling é atualizado pela fila','ok');
     }
     if(d&&Array.isArray(d.recusados)&&d.recusados.length) aplicarRecusaDoLote(d.recusados.map(function(x){ return x&&x.id; }),bipes);

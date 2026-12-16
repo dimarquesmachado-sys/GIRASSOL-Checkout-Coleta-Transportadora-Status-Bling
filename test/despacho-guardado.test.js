@@ -95,9 +95,53 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
   a.responde(() => resp(400, { error: 'blingIds obrigatório' }));
   a.mundo.retomarDespachosPendentes(); await vazar();
   assert.ok(a.pendentes().length === 0 && a.relogio.length === 0, '400 (o envio nunca vai passar): larga, sem plano B');
+  /* (PR #48, Codex) sem prazo de validade: o aparelho desligado por semanas ainda reenvia quando volta */
   a = aparelho(ontemGuardado);
-  a.rodar('Date.now=(function(n){return function(){return n()+8*86400000;};})(Date.now);0');
-  assert.strictEqual(a.rodar('despachosPendentes().length'), 0, 'guardado com mais de 7 dias não é reenviado');
+  a.rodar('Date.now=(function(n){return function(){return n()+30*86400000;};})(Date.now);0');
+  a.responde(() => resp(503, {}));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.ok(a.rodar('despachosAEnviar().length') === 1 && a.chamadas.filter((c) => c[1] === '/despachar').length === 1, '(PR #48) o guardado há 30 dias continua guardado e é reenviado');
+
+  /* ═══ 3b — (PR #48, Codex) o recibo é o da FILA do servidor: o pedido continua protegido até o Bling (a lista completa) confirmar ═══ */
+  a = aparelho(ontemGuardado);
+  a.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};packages=JSON.parse(localStorage.getItem("expv5_pkgs"));scans=JSON.parse(localStorage.getItem("expv5_scans"));');
+  a.responde(() => resp(200, { ok: true, total: 2, naFila: 2 }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.ok(a.pendentes().length === 1 && a.pendentes()[0].recebido > 0 && a.rodar('despachosAEnviar().length') === 0 && a.els.despPend.style.display === 'none',
+    '(PR #48) com o recibo da fila: não é mais reenviado e sai do topo, mas o registro fica (recebido)');
+  a.chamadas.length = 0;
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  assert.strictEqual(a.chamadas.filter((c) => c[1] === '/despachar').length, 0, '(PR #48) o recebido não é reenviado pelo /despachar de fechamento');
+  a.chamadas.length = 0;
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(81), pedido(82)] }) : resp(200, { ok: true, total: 2 })));
+  a.mundo.pullFromBling(); await vazar();
+  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.blingId==81||p.blingId==82;}).map(function(p){return p.blingId+":"+p.status;}).sort()'), ['81:coletado', '82:coletado'],
+    '(PR #48, Codex) recebido pelo servidor e ainda em Verificado no Bling (a fila não terminou): o pedido continua coletado');
+  assert.deepStrictEqual(a.chamadas.filter((c) => c[1] === '/despachar'), [['POST', '/despachar', { blingIds: ['81', '82'], reconciliacao: true, lote, bipes: { 81: idB('E81', 0), 82: idB('E82', 1) } }]],
+    '(PR #48) e entra na reconciliação, com o lote e o bipe dele');
+  /* o Bling despachou o 81 (saiu da lista completa): ele sai do registro; o 82 continua */
+  a.rodar('window._reconciliouEm=Date.now();');
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(82)] }) : resp(200, { ok: true })));
+  a.mundo.pullFromBling(); await vazar();
+  assert.deepStrictEqual(a.pendentes().map((x) => x.blingIds), [['82']], '(PR #48) o que o Bling confirmou (fora de Verificado na lista completa) sai do registro');
+  /* a reconciliação diz que a operação do 82 já foi concluída (voltou pra Verificado depois: devolução de verdade) — deixa de proteger */
+  a.rodar('window._reconciliouEm=0;');
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [pedido(82)] }) : resp(200, { ok: true, total: 0, ja_despachados: ['82'] })));
+  a.mundo.pullFromBling(); await vazar();
+  assert.strictEqual(a.pendentes().length, 0, '(PR #48) operação já concluída no servidor: sai do registro (a devolução de verdade volta pra pendente na próxima lista)');
+  a.mundo.pullFromBling(); await vazar();
+  assert.deepStrictEqual(a.rodar('packages.filter(function(p){return p.blingId==82;}).map(function(p){return p.status;})'), ['pendente'], 'e volta');
+  /* nada em Verificado (lista completa vazia): os recebidos saem */
+  a = aparelho(ontemGuardado);
+  a.responde(() => resp(200, { ok: true, total: 2 }));
+  a.mundo.retomarDespachosPendentes(); await vazar();
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [] }) : resp(200, {})));
+  a.mundo.pullFromBling(); await vazar();
+  assert.strictEqual(a.pendentes().length, 0, '(PR #48) a lista completa sem nada em Verificado confirma os recebidos');
+  a = aparelho(ontemGuardado);   /* o AINDA NÃO RECEBIDO não sai pela lista do Bling: só o recibo do servidor larga */
+  a.responde((m, c) => (c.indexOf('/bling/pedidos/vendas?idSituacao=24') === 0 ? resp(200, { data: [] }) : resp(503, {})));
+  a.mundo.pullFromBling(); await vazar();
+  assert.strictEqual(a.rodar('despachosAEnviar().length'), 1, 'o despacho ainda sem recibo continua guardado mesmo com o pedido fora de Verificado');
 
   /* ═══ 4 — COM rede: o recibo vem na hora e nada fica guardado ═══ */
   a = aparelho();
@@ -105,7 +149,7 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
     + 'scans=' + JSON.stringify([{ etiqueta: 'E91', mkt: 'melhorenvio', date: hoje, time: '11:00', ts: 2000, user: 'ana' }]) + ';');
   a.responde(() => resp(200, { ok: true, total: 1 }));
   a.mundo.finalizeColeta(true); await vazar();
-  assert.ok(a.pendentes().length === 0 && a.avisos.some((x) => /Envio: o servidor recebeu o despacho de 1 pedido/.test(x[0])) && a.relogio.length === 0, 'com rede: o recibo larga o guardado, o aviso do envio vem separado, e nada de plano B');
+  assert.ok(a.rodar('despachosAEnviar().length') === 0 && a.pendentes().length === 1 && a.avisos.some((x) => /Envio: o servidor recebeu o despacho de 1 pedido/.test(x[0])) && a.relogio.length === 0, 'com rede: o recibo vem na hora (não é reenviado; fica só a proteção até o Bling confirmar), o aviso do envio vem separado, e nada de plano B');
 
   /* (o topo do app tem o lugar do aviso) */
   assert.ok(/id="despPend"/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'o index.html tem o aviso dos despachos guardados');
