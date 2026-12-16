@@ -51,6 +51,10 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 5. **Casamento de código bipado é exato.** Nada de comparação por "contém" /
    substring entre números de pedido, NF, chave da DANFE ou nº de envio: dois
    pedidos diferentes podem casar e o pacote errado sai como despachado.
+   (16/12, item E3) Vale pra todo identificador — rastreio, número da loja, chave da DANFE (nada de "os 13 últimos dígitos");
+   zeros à esquerda de código só de dígitos podem ser ignorados. Os códigos extras de bipe (`codigosBip`) vêm só de campos de
+   referência (rastreio/numeração, envio, número da loja), com o valor INTEIRO. Venda com mais de um volume (`qtdVolumes`)
+   só entra na coleta com cada volume bipado (`volumes`); sem dar pra distinguir, com a conferência confirmada.
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

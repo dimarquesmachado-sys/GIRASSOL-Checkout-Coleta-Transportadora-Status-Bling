@@ -213,6 +213,9 @@ function loadFromServer(cb, completo){
           if(sp.nfChave&&!localMap[sp.blingId].nfChave) localMap[sp.blingId].nfChave=sp.nfChave;
           if(sp.numeracao&&!localMap[sp.blingId].numeracao) localMap[sp.blingId].numeracao=sp.numeracao;
           if(sp.codigosBip&&sp.codigosBip.length&&!(localMap[sp.blingId].codigosBip&&localMap[sp.blingId].codigosBip.length)) localMap[sp.blingId].codigosBip=sp.codigosBip;
+          /* PR #46 (Codex, A207): os volumes que outro aparelho descobriu valem aqui também — a exigência de bipar cada volume não
+             pode depender de este aparelho consultar o Bling de novo */
+          if(sp.qtdVolumes>1&&!(localMap[sp.blingId].qtdVolumes>1)){ localMap[sp.blingId].qtdVolumes=sp.qtdVolumes; localMap[sp.blingId].volumes=Array.isArray(sp.volumes)?sp.volumes:[]; }
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
           // Servidor diz coletado e local diz pendente: atualiza local
           if(sp.status==='coletado'&&localMap[sp.blingId].status==='pendente'){

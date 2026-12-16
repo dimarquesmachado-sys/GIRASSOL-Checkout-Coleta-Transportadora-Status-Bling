@@ -177,7 +177,10 @@ function closeColeta(){
     }
   }
   activeMkt=''; colSession=[]; scanPaused=false; encerrandoParcial=false;
+  geracaoColeta++;   // PR #46 (Codex): as leituras guardadas desta coleta não voltam na próxima
+  scanPendentes=[];
   if(typeof limparSessaoColeta==='function') limparSessaoColeta(); // limpa sessão restaurável
+  if(typeof limparVolumesLidos==='function') limparVolumesLidos();   // PR #46 (Codex, A207): volume lido numa coleta abandonada não vale na próxima
   clearColetaTimer();
   stopCamera();
   document.getElementById('coletaPanel').classList.remove('show');
