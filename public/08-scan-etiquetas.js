@@ -387,6 +387,25 @@ function handleScan(rawCode,photo){
     beepError(); return;
   }
   // 16/12/2026 (auditoria do Codex A207): venda com MAIS DE UM VOLUME só entra na coleta com todos eles conferidos
+  // Codex #46: pedido que casou mas ainda NÃO teve o detalhe lido (sem rastreio válido, ou ML sem códigos de
+  // envio) pode ter mais de um volume que a listagem não mostra. Enquanto a fila de detalhe roda, espera o
+  // fim dela e repete esta leitura — senão entraria na coleta com 1 bipe e o aplicarVolumes viria tarde.
+  if(!(pkg.qtdVolumes>1) && typeof enriquecendoDetalhe!=='undefined' && enriquecendoDetalhe && typeof aoFimEnriquecimento!=='undefined'){
+    var _semDet = !((typeof rastreioValido==='function')?rastreioValido(pkg.numeracao):!!pkg.numeracao)
+                  || (pkg.mkt==='ml' && !(pkg.codigosBip && pkg.codigosBip.length));
+    if(_semDet){
+      if(scanPendentes.indexOf(code)===-1){
+        scanPendentes.push(code);
+        aoFimEnriquecimento.push(function(){
+          var ix=scanPendentes.indexOf(code); if(ix!==-1) scanPendentes.splice(ix,1);
+          lastCode='';                       // é a MESMA leitura, de propósito
+          handleScan(rawCode, photo);
+        });
+      }
+      showFb('Carregando dados... '+scanPendentes.length+' leitura(s) na fila','warn');
+      return;
+    }
+  }
   if(pkg.qtdVolumes>1&&!conferirVolumes(pkg,code)) return;
   // SUCESSO
   scanPaused=true;
