@@ -233,14 +233,16 @@ function loadFromServer(cb, completo){
              pode depender de este aparelho consultar o Bling de novo */
           if(sp.qtdVolumes>1&&!(localMap[sp.blingId].qtdVolumes>1)){ localMap[sp.blingId].qtdVolumes=sp.qtdVolumes; localMap[sp.blingId].volumes=Array.isArray(sp.volumes)?sp.volumes:[]; }
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
-          // Servidor diz coletado e local diz pendente: atualiza local
-          if(sp.status==='coletado'&&localMap[sp.blingId].status==='pendente'){
+          // Servidor diz coletado e local diz pendente: atualiza local — (PR #49, Codex) menos quando o pendente daqui é MAIS
+          // RECENTE (a liberação da proteção / a recusa voltam pra pendente com o colTs da hora): a mesma regra do servidor
+          var pendMaisNovo=(Number(localMap[sp.blingId].colTs)||0)>(Number(sp.colTs)||0);
+          if(sp.status==='coletado'&&localMap[sp.blingId].status==='pendente'&&!pendMaisNovo){
             localMap[sp.blingId].status=sp.status;
             localMap[sp.blingId].colT=sp.colT;
             localMap[sp.blingId].obs=sp.obs;
           }
           // Servidor diz problema e local diz pendente: atualiza local
-          if(sp.status==='problema'&&localMap[sp.blingId].status==='pendente'){
+          if(sp.status==='problema'&&localMap[sp.blingId].status==='pendente'&&!pendMaisNovo){
             localMap[sp.blingId].status=sp.status;
             localMap[sp.blingId].colT=sp.colT;
             localMap[sp.blingId].obs=sp.obs;

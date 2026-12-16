@@ -122,6 +122,16 @@ const amanha = (d) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.get
       c4.mundo.loadFromServer(() => {}); await vazar();
       assert.deepStrictEqual([c4.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',["81","82"])'), c4.rodar('packages.map(function(p){return p.status+":"+p.obs;})')], [0, ['coletado:coleta nova', 'coletado:coleta nova']],
         '(PR #49) a coleta nova adotada do servidor não volta pendente com a invalidação do lote antigo'); }
+    /* (PR #49, Codex) a cópia protegida já foi pro servidor: liberada aqui, o download seguinte (o servidor ainda com o coletado da
+       proteção) não a traz de volta — a liberação é a transição mais recente */
+    { const c5 = aparelho(ontemGuardado, ['12-sync-init.js']);
+      c5.rodar('todayStr=function(){return ' + JSON.stringify(D1) + ';};scans=[];baseConfiavel=true;packages=' + JSON.stringify(doServidorF()) + ';protegerDespachosGuardados();packages.forEach(function(p){p.colTs-=60000;});');   /* (a proteção foi há 1 min) */
+      const copiaNoServidor = c5.rodar('packages');
+      c5.rodar('receberDespachoPendente(' + JSON.stringify(lote) + ',["81","82"],true);0');   /* (o servidor invalidou: o registro sai) */
+      assert.strictEqual(c5.rodar('liberarProtegidos(' + JSON.stringify(lote) + ',["81","82"])'), 2);
+      c5.responde((m, c) => (c.indexOf('/sync/data') === 0 ? resp(200, { packages: copiaNoServidor, scans: [], removidos: [], retirados: [], completo: false }) : resp(503, {})));
+      c5.mundo.loadFromServer(() => {}); await vazar();
+      assert.deepStrictEqual(c5.rodar('packages.map(function(p){return p.status;})'), ['pendente', 'pendente'], '(PR #49) o download não desfaz a liberação (a cópia protegida do servidor é mais velha)'); }
     const livre = b.rodar('protegerDespachosGuardados([{blingId:99,status:"pendente"}])');
     assert.strictEqual(livre, 0, 'o pedido sem despacho guardado não é mexido'); }
   /* o reenvio sem resposta: fica guardado e NÃO dispara o plano B de novo */

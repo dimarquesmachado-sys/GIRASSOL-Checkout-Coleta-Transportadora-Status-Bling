@@ -509,9 +509,10 @@ function liberarProtegidos(lote,ids){
   packages.forEach(function(p){
     if(!p||p.protegidoDespacho!==String(lote)||!m[String(p.blingId)]) return;
     delete p.protegidoDespacho;
-    if(p.status==='coletado'){ p.status='pendente'; p.colT=null; p.obs=''; n++; }
+    // (PR #49, Codex) a liberação é uma transição NOVA (colTs da hora): o download não traz de volta o coletado da proteção
+    if(p.status==='coletado'){ p.status='pendente'; p.colT=null; p.colTs=Date.now(); p.obs=''; n++; }
   });
-  if(n) sv('expv5_pkgs',packages);
+  if(n){ sv('expv5_pkgs',packages); if(typeof syncToServer==='function') syncToServer(); }
   return n;
 }
 // (05, a lista COMPLETA do Bling) o pedido recebido que não está mais em Verificado: o Bling confirmou — sai do registro
