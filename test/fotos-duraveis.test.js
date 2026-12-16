@@ -185,6 +185,15 @@ const bipe = (etq, ts) => ({ etiqueta: etq, mkt: 'ml', date: '2026-12-16', time:
     assert.deepStrictEqual([r.st, r.j.ok, fs.existsSync(path.join(pasta2, 'fotos-pendentes', 'scan_girassol_S_E2_x-2'))], [200, true, true], 'Codex A221: Supabase falhando — o disco guarda (antes: memória)');
     r = await s.pedir('GET', '/photos/scan/scan_girassol_S_E2_x-2', undefined, tk3);
     assert.strictEqual(r.j.photo, 'data:image/jpeg;base64,BBB', 'e a leitura acha a do disco antes do link do Supabase');
+    await s.parar();
+    /* (PR #50, Codex) o Supabase PENDURADO (não responde): o prazo solta — a foto vai pro disco e a resposta chega */
+    const pasta3 = nova();
+    s = await T.subir(pasta3, { env: { SUPABASE_KEY: 'chave-de-teste', EXPEDICAO_TESTE_INTERNET_PENDURA: '1', FOTO_SUPABASE_PRAZO_MS: '400' } });
+    const tk4 = await s.entrar('ana');
+    const t0 = Date.now();
+    r = await Promise.race([s.pedir('POST', '/photos/scan', { key: 'scan_girassol_S_E3_x-3', photo: 'data:image/jpeg;base64,CCC' }, tk4),
+      new Promise((ok) => setTimeout(() => ok({ st: 'sem resposta em 8 s', j: {} }), 8000))]);
+    assert.ok(r.st === 200 && r.j.ok && fs.existsSync(path.join(pasta3, 'fotos-pendentes', 'scan_girassol_S_E3_x-3')) && Date.now() - t0 < 5000, '(PR #50, Codex) Supabase pendurado: o prazo solta e o disco guarda');
   } finally { if (s) await s.parar(); for (const p of pastas) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* segue */ } } }
   assert.ok(/id="fotoPend"/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'o topo do app tem o aviso das fotos');
   console.log('ok — fotos duráveis (Codex A221/A222): guardadas no aparelho até a confirmação, chave por empresa e bipe, histórico pelo bipe, e o servidor guarda no disco (não na memória)');

@@ -2294,15 +2294,20 @@ async function enviarAoSupabase(fileName, base64Data) {
     const base64 = base64Data.replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(base64, 'base64');
     const contentType = base64Data.startsWith('data:image/png') ? 'image/png' : 'image/jpeg';
-    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': contentType,
-        'x-upsert': 'true',
-      },
-      body: buffer,
-    });
+    // (PR #50, Codex) com prazo: o Supabase pendurado não segura a resposta ao aparelho nem trava o reenvio do disco
+    let prazo;
+    const r = await Promise.race([
+      fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': contentType,
+          'x-upsert': 'true',
+        },
+        body: buffer,
+      }),
+      new Promise((_, nao) => { prazo = setTimeout(() => nao(new Error('Supabase sem resposta no prazo')), Number(process.env.FOTO_SUPABASE_PRAZO_MS) || 30000); }),
+    ]).finally(() => clearTimeout(prazo));
     if (!r.ok) {
       const err = await r.text();
       console.error(`❌ Supabase upload FALHOU [${r.status}] ${fileName}:`, err.substring(0,300));
