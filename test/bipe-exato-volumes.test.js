@@ -98,7 +98,7 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
 
   /* PR #46 (Codex) — os volumes que vieram de outro aparelho; a mesma equivalência no dedup; e o progresso é desta coleta */
   { const t = tela(); const loc = t.p(1, { numeracao: 'VOL1' }); t.x.packages = [loc];
-    t.x.apiFetch = async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/sync/data') ? { packages: [Object.assign({}, loc, { qtdVolumes: 2, volumes: ['VOL1', 'VOL2'] })], scans: [] } : { ok: true }), text: async () => '{}' });
+    t.x.apiFetch = async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/sync/data') ? { packages: [Object.assign({}, loc, { qtdVolumes: 2, volumes: ['VOL1', 'VOL2'] })], scans: [], removidos: [], retirados: [], completo: false } : { ok: true }), text: async () => '{}' });
     t.x.loadFromServer(noop); await flush();
     ok(loc.qtdVolumes === 2 && loc.volumes.length === 2, 'PR #46: os volumes descobertos em outro aparelho chegam aqui pelo sync');
     t.bipa('VOL1');
@@ -156,7 +156,7 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
   const fonte = fs.readFileSync(path.join(PUB, '08-scan-etiquetas.js'), 'utf8');
   const m = fonte.slice(fonte.indexOf('  function match(p){'), fonte.indexOf('  var pkg=null, wrongPkg=null, already=null;'));
   ok(m.length > 100 && !/endsWith\(|indexOf\(c\)|c\.indexOf\(|slice\(-13\)/.test(m), 'a regra de casamento não tem comparação por pedaço');
-  ok(/v16\/08-a/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'a versão do index.html subiu (o galpão não fica com o front velho do cache)');
+  ok(/v16\/(08-[a-z]|(09|1[0-9])-)/.test(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8')), 'a versão do index.html subiu (o galpão não fica com o front velho do cache)');
 
   if (falhas) { console.error('\n✗ ' + falhas + ' falha(s)'); process.exit(1); }
   console.log('\n✓ bipe exato e volumes (Codex A205–A207)');

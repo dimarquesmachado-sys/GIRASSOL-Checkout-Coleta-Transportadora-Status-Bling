@@ -80,7 +80,7 @@ function showPage(page){
     if(!histCompletoCarregado){
       // Só marca como carregado se o download REALMENTE deu certo — senão a tela
       // ficaria com histórico incompleto sem nunca tentar de novo nesta sessão.
-      loadFromServer(function(ok){ if(ok){ histCompletoCarregado = true; renderDia(); } }, true);
+      loadFromServer(function(ok, inteiro){ if(ok){ if(inteiro) histCompletoCarregado = true; renderDia(); } }, true);   // (A218) só o histórico INTEIRO marca como carregado
     }
   }
   if(page==='historico'){
@@ -88,9 +88,9 @@ function showPage(page){
     console.log('📂 Carregando histórico do servidor...');
     // completo=true: só AQUI o histórico inteiro é baixado (antes vinha em todo
     // ciclo de 30s, junto com milhares de registros que a tela nem usava).
-    loadFromServer(function(ok){
-      if(ok){ histCompletoCarregado = true; console.log('✅ Histórico carregado'); }
-      else console.warn('⚠ Histórico: download falhou — mostrando o que há em cache');
+    loadFromServer(function(ok, inteiro){
+      if(ok&&inteiro){ histCompletoCarregado = true; console.log('✅ Histórico carregado'); }   // (A218) parcial não conta como inteiro
+      else console.warn('⚠ Histórico: '+(ok?'veio só parte':'download falhou')+' — mostrando o que há em cache');
       renderHistorico();
     }, true);
   }

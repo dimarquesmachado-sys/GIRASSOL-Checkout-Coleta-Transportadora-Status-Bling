@@ -55,6 +55,11 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    zeros à esquerda de código só de dígitos podem ser ignorados. Os códigos extras de bipe (`codigosBip`) vêm só de campos de
    referência (rastreio/numeração, envio, número da loja), com o valor INTEIRO. Venda com mais de um volume (`qtdVolumes`)
    só entra na coleta com cada volume bipado (`volumes`); sem dar pra distinguir, com a conferência confirmada.
+   **A coleta aberta é uma sessão (16/12, item E4):** a leitura que espera dados do Bling só volta na MESMA coleta
+   (`geracaoColeta`, que `novaGeracaoColeta()` troca ao fechar/trocar/expirar, com o aviso de bipar de novo); toda saída
+   MANUAL com bipes confirma (`confirmarDescarteColeta`: X, toque no card, troca de card); a coleta tem um dia só
+   (`colSessionDate`) e cada entrega do lote precisa do pacote pendente E do bipe aberto dela; e só é download do
+   `/sync/data` a resposta 2xx com as listas e o escopo (`respostaSyncValida`) — erro nunca liga `baseConfiavel`.
 6. **Versão.** Toda mudança visual/front deve subir o marcador de versão no
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.

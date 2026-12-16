@@ -264,7 +264,7 @@ function voltarDoEncerrar(){
 var _conferindoLote=false;
 // as identidades dos bipes de HOJE, sem lote, dos pacotes desta sessão (o que este fechamento vai fechar)
 function bipesDoLoteAberto(){
-  var hoje=todayStr(), ids=[];
+  var hoje=colSessionDate||todayStr(), ids=[];   // (A211) o dia da coleta, não o do relógio
   for(var i=0;i<scans.length;i++){
     var s=scans[i];
     if(s&&s.tipo!=='lote'&&!s.loteId&&s.date===hoje&&colSession.indexOf(s.etiqueta)!==-1) ids.push(scanIdOf(s));
@@ -339,24 +339,44 @@ function finalizeColeta(conferido){
     toast('Tire mais '+(3-fotosVeiculo.length)+' foto(s) do veículo!','err'); beepError(); return;
   }
   if(conferido!==true){ conferirLoteNoServidor(); return; }   // 14/12: o servidor confere os bipes antes (acima)
-  var loteDate = todayStr();
+  // 16/12/2026 (auditoria do Codex A211: "Na virada de dia a tela registra entrega sem pedido para despachar"): o lote é do
+  // DIA DA COLETA (não do relógio na hora de fechar), e cada entrega precisa ter o pacote pendente E o bipe aberto dela.
+  // Antes, passar da meia-noite entre o bipe e o fechamento contava a entrega no lote sem mandar pedido nenhum pro despacho.
+  // O pacote vale com o dia da coleta ou com o de hoje (a lista atualizada depois da meia-noite traz o pendente pra hoje).
+  var loteDate = colSessionDate||todayStr(), hojeF=todayStr();
+  var pacoteDe={}, semPar=[];
+  colSession.forEach(function(chave){
+    var pk=null, bp=null;
+    for(var i=0;i<packages.length;i++){
+      var pi=packages[i];
+      if(pi.etiqueta===chave&&pi.status==='pendente'&&(pi.date===loteDate||pi.date===hojeF)&&(!pk||pi.date===loteDate)) pk=pi;
+    }
+    for(var j=0;j<scans.length;j++){
+      var sj=scans[j];
+      if(sj&&sj.tipo!=='lote'&&!sj.loteId&&sj.etiqueta===chave&&sj.date===loteDate){ bp=sj; break; }
+    }
+    if(problemaPkgs.indexOf(chave)!==-1){ if(pk) pacoteDe[chave]=pk; return; }   // o retido não precisa de bipe
+    if(pk&&bp) pacoteDe[chave]=pk; else semPar.push((pk&&pk.numero)||(bp&&bp.numero)||chave);
+  });
+  problemaPkgs.forEach(function(chave){
+    if(pacoteDe[chave]) return;
+    for(var i=0;i<packages.length;i++){ var pi=packages[i]; if(pi.etiqueta===chave&&(pi.date===loteDate||pi.date===hojeF)&&(!pacoteDe[chave]||pi.date===loteDate)) pacoteDe[chave]=pi; }
+  });
+  if(semPar.length){
+    toast('⚠ Lote NÃO fechado: '+semPar.join(', ')+' sem o pedido pendente ou sem o bipe desta coleta — feche a coleta e bipe de novo','err');
+    beepError(); return;
+  }
 var now=nowTS();
 var nowMs=Date.now(); // timestamp real (colT é só "HH:MM" p/ exibição — não serve p/ contas de tempo)
 var obs=document.getElementById('obsLote').value.trim();
   colSession.forEach(function(chave){
     if(problemaPkgs.indexOf(chave)!==-1) return;
-    for(var i=0;i<packages.length;i++){
-      if(packages[i].etiqueta===chave&&packages[i].date===loteDate){
-        packages[i].status='coletado'; packages[i].colT=now; packages[i].colTs=nowMs; if(obs) packages[i].obs=obs; break;
-      }
-    }
+    var pk=pacoteDe[chave];   // (A211) o pacote conferido acima
+    if(pk){ pk.status='coletado'; pk.colT=now; pk.colTs=nowMs; if(obs) pk.obs=obs; }
   });
   problemaPkgs.forEach(function(chave){
-    for(var i=0;i<packages.length;i++){
-      if(packages[i].etiqueta===chave&&packages[i].date===loteDate){
-        packages[i].status='problema'; packages[i].colT=now; packages[i].colTs=nowMs; packages[i].obs=obs||'Problema na coleta'; break;
-      }
-    }
+    var pk=pacoteDe[chave];
+    if(pk){ pk.status='problema'; pk.colT=now; pk.colTs=nowMs; pk.obs=obs||'Problema na coleta'; }
   });
   sv('expv5_pkgs',packages);
   var loteId='lote_'+activeMkt+'_'+Date.now();
@@ -386,14 +406,11 @@ scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qt
   var toUpdate=colSession.filter(function(c){return problemaPkgs.indexOf(c)===-1;});
   var blingIds=[], bipesDoLote={};
   toUpdate.forEach(function(chave){
-    for(var i=0;i<packages.length;i++){
-      if(packages[i].etiqueta===chave&&packages[i].date===loteDate){
-        blingIds.push(packages[i].blingId);
-        // 14/12: a identidade do bipe de cada pedido vai junto — o servidor confere de novo antes de enfileirar
-        for(var j=0;j<scans.length;j++){ var sj=scans[j]; if(sj&&sj.tipo!=='lote'&&sj.etiqueta===chave&&sj.date===loteDate&&sj.loteId===loteId){ bipesDoLote[String(packages[i].blingId)]=scanIdOf(sj); break; } }
-        break;
-      }
-    }
+    var pk=pacoteDe[chave];   // (A211) toda entrega tem o pacote conferido — e vai pro despacho
+    if(!pk) return;
+    blingIds.push(pk.blingId);
+    // 14/12: a identidade do bipe de cada pedido vai junto — o servidor confere de novo antes de enfileirar
+    for(var j=0;j<scans.length;j++){ var sj=scans[j]; if(sj&&sj.tipo!=='lote'&&sj.etiqueta===chave&&sj.date===loteDate&&sj.loteId===loteId){ bipesDoLote[String(pk.blingId)]=scanIdOf(sj); break; } }
   });
   // Despacho pelo SERVIDOR (robusto: completa mesmo se o app fechar / iPhone descarregar).
   // Antes era setTimeout no cliente — se o funcionário saísse antes dos timers dispararem,
