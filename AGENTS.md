@@ -95,6 +95,11 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   nem token. A rede da saída (`saida-sem-segredo.js`, a mesma dos outros serviços)
   troca por asteriscos o que escapar; `test/segredos-nao-saem.test.js` prova.
   Rota nova não devolve o que veio na URL nem monta link com a chave.
+- **A rede não pode virar oráculo** (Codex, 17/12/2026): quem pede escolhe parte do
+  que volta (o 404 repete o caminho). Na resposta, a rede só procura VALOR de
+  segredo com 16+ caracteres — nunca começo de chave, nunca senha de usuário — e
+  cobre a chave que a própria requisição trouxe seja ela qual for. Mudança na
+  peça mantém isso: resposta igual pro palpite certo e pro errado.
 
 ## Integrações
 

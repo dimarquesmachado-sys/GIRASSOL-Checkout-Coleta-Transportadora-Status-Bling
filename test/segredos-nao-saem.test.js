@@ -106,6 +106,14 @@ async function rotas(get, post, rotulo) {
     let r = await get('/' + S.admin);
     assert.ok(r.st === 404 && /Cannot GET \/\*{6,}/.test(r.b), 'o 404 repete o caminho — com a chave coberta: ' + r.b.replace(/S3NT-[^\s<]*/g, '«SEGREDO»').slice(0, 200));
     semSentinela(r, 'A › 404 com a chave no caminho');
+    /* SEM ORÁCULO (Codex, 17/12, neste PR): o que quem está de fora manda como PALPITE volta como veio — o começo da
+       chave e a senha de um usuário. Se a resposta mudasse conforme o palpite acerta ou erra, dava pra descobrir a chave
+       letra por letra, e testar senha sem passar pelo freio do login. */
+    const palpite = '/apikey=' + S.admin.slice(0, 4) + '/' + S.admin.slice(0, 4);
+    r = await get(palpite + '?k=' + S.admin.slice(0, 4));
+    assert.ok(r.st === 404 && r.b.indexOf('Cannot GET ' + palpite + '<') >= 0, 'o começo de uma chave refletido no 404 não pode ser coberto: ' + r.b.slice(0, 300));
+    r = await get('/' + S.senhaBia);
+    assert.ok(r.st === 404 && r.b.indexOf('Cannot GET /' + S.senhaBia + '<') >= 0, 'a senha de um usuário refletida no 404 volta como veio (a resposta é a mesma pro palpite certo e pro errado)');
     /* …e o que o LOG repete: o proxy do Bling escreve o caminho bloqueado, com a consulta */
     const s = JSON.parse((await post('/login', { usuario: 'bia', senha: S.senhaBia })).b).token;
     r = await get('/bling/contatos?x=1' + KE, { 'x-session-token': s });
