@@ -123,8 +123,14 @@ function instalarDoZero(env, opcoes) { S._zerar(); avisos.length = 0; return S.i
     assert.ok(/[?&](k|key|apikey)=\*{3,}(\)|"|&|$)/.test(d), 'o começo da chave, cortado numa URL, tinha que ser coberto: ' + d);
     assert.strictEqual(d.length, c.length);
   }
-  for (const fica of ['/embarcar/status?empresa=amb&k=SUA_ADMIN_KEY', '/x?k=ab', '/x?pack=' + ADMIN.slice(0, 4), '/x?k=outraCoisaQualquer'])
-    assert.strictEqual(S.mascararTexto(fica), fica, 'isto não é começo de chave nenhuma e fica: ' + fica);
+  for (const fica of ['/embarcar/status?empresa=amb&k=SUA_ADMIN_KEY', '/x?k=ab', '/x?pack=' + ADMIN.slice(0, 4)])
+    assert.strictEqual(S.mascararTexto(fica), fica, 'isto fica: ' + fica);
+  /* Codex #51: sem oráculo — o valor depois de k=/apikey= é coberto igual, seja ou não começo do segredo */
+  for (const c of ['/x?k=outraCoisaQualquer', '/apikey=' + ADMIN.slice(0, 3), '/x?apikey=' + ADMIN.slice(0, 2) + 'Z', '/x?k=' + ADMIN.slice(0, 3) + 'Q']) {
+    const d = S.mascararTexto(c);
+    assert.ok(/=\*+$/.test(d), 'cobre sempre: ' + d);
+    assert.strictEqual(d.length, c.length);
+  }
 }
 
 /* ── 5) a resposta HTTP de verdade ── */

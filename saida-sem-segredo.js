@@ -194,9 +194,10 @@ const REGRAS = [
 /* A CHAVE CORTADA EM URL. O valor inteiro é pego pela busca exata; mas quem monta a mensagem de erro costuma CORTAR o
    texto (`.slice(0, 120)`), e aí sobra `…&k=COMEÇO-DA-CHAV` — um pedaço da chave que a busca exata não reconhece (a
    sonda de 17/12 achou isso em /varrer-cancelados-status e no log do [VENDAS-SYNC]). Depois de `?k=`, `&key=`, `apikey=`…
-   o que vier é coberto se for o COMEÇO (3+ caracteres) de um valor conhecido. O exemplo escrito ("?k=SUA_ADMIN_KEY") fica. */
+   o que vier (3+ caracteres) é coberto SEMPRE, seja ou não começo de segredo. O exemplo escrito ("?k=SUA_ADMIN_KEY") fica. */
 const MARCAS_DE_CHAVE_EM_URL = ['?k=', '&k=', ';k=', '?key=', '&key=', 'apikey=', 'api_key=', '?chave=', '&chave=', '?token=', '&token='].map((s) => Buffer.from(s));
 const FIM_DE_VALOR = new Set([0x26, 0x22, 0x27, 0x3c, 0x3e, 0x5c, 0x29, 0x20, 0x0a, 0x0d, 0x09, 0x60, 0x2c, 0x3b]);   /* & " ' < > \ ) espaço quebras ` , ; */
+const EXEMPLO_DE_CHAVE = Buffer.from('SUA_ADMIN_KEY');
 function chavesCortadas(buf, comp, achados) {
   for (const marca of MARCAS_DE_CHAVE_EM_URL) {
     let de = 0, i;
@@ -206,13 +207,13 @@ function chavesCortadas(buf, comp, achados) {
       while (fim < buf.length && !FIM_DE_VALOR.has(buf[fim])) fim++;
       de = fim;
       if (fim - ini < 3) continue;
-      const lista = comp.porPrefixo.get((buf[ini] << 8) | buf[ini + 1]);
-      if (!lista) continue;
-      for (let j = 0; j < lista.length; j++) {
-        const f = lista[j].b;
-        /* menor que a forma inteira: a inteira já foi coberta pela busca exata */
-        if (fim - ini < f.length && buf.compare(f, 0, fim - ini, ini, fim) === 0) { achados.push([ini, fim, lista[j].rotulo + ' (cortada, em URL)']); break; }
-      }
+      /* SEM olhar o conteúdo do segredo (Codex, PR #51): cobrir só o que é começo de segredo viraria um ORÁCULO — quem
+         pede /apikey=Abc e vê a máscara aprende o prefixo, caractere por caractere. Cobre-se SEMPRE; a única exceção é
+         o exemplo escrito da documentação, uma constante que não depende de segredo nenhum. */
+      if (fim - ini === EXEMPLO_DE_CHAVE.length && buf.compare(EXEMPLO_DE_CHAVE, 0, EXEMPLO_DE_CHAVE.length, ini, fim) === 0) continue;
+      /* a busca exata já cobriu (e nomeou) o valor inteiro: não repete o aviso */
+      if (achados.some((a) => a[0] <= ini && a[1] >= fim)) continue;
+      achados.push([ini, fim, 'valor de chave em URL']);
     }
   }
 }
