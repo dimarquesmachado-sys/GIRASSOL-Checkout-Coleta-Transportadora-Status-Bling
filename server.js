@@ -1,8 +1,9 @@
 /* 17/12/2026 — NENHUM SEGREDO SAI (saida-sem-segredo.js): a rede da saída entra ANTES de tudo, pra valer também pro que o
    boot escreve no log. O dono, depois de ver a ADMIN_KEY dele dentro de um JSON de outro serviço: "Jamais pode entregar a
    admin key ou outras senhas." Corpo e cabeçalho de toda resposta e o log trocam por asteriscos o valor das variáveis com
-   nome de segredo (ADMIN_KEY, SESSION_SECRET, SUPABASE_KEY, BLING_*, BLING_RITMO_KEY), a senha de cada usuário do USERS e
-   os tokens do Bling guardados em /data/bling-tokens.json (relido a cada minuto). Emergência: SEGREDOS_SAIDA=desligado. */
+   nome de segredo (ADMIN_KEY, SESSION_SECRET, SUPABASE_KEY, BLING_*, BLING_RITMO_KEY) e os tokens do Bling guardados em
+   /data/bling-tokens.json (relido a cada minuto); o log, também a senha de cada usuário do USERS. Emergência:
+   SEGREDOS_SAIDA=desligado. */
 const saidaSemSegredo = require('./saida-sem-segredo');
 saidaSemSegredo.instalar({ pastasDeToken: [{ pasta: '/data', fundo: 0 }] });
 const express = require('express');
