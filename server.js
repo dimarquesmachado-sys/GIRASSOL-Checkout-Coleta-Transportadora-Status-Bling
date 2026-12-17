@@ -1,3 +1,10 @@
+/* 17/12/2026 — NENHUM SEGREDO SAI (saida-sem-segredo.js): a rede da saída entra ANTES de tudo, pra valer também pro que o
+   boot escreve no log. O dono, depois de ver a ADMIN_KEY dele dentro de um JSON de outro serviço: "Jamais pode entregar a
+   admin key ou outras senhas." Corpo e cabeçalho de toda resposta e o log trocam por asteriscos o valor das variáveis com
+   nome de segredo (ADMIN_KEY, SESSION_SECRET, SUPABASE_KEY, BLING_*, BLING_RITMO_KEY), a senha de cada usuário do USERS e
+   os tokens do Bling guardados em /data/bling-tokens.json (relido a cada minuto). Emergência: SEGREDOS_SAIDA=desligado. */
+const saidaSemSegredo = require('./saida-sem-segredo');
+saidaSemSegredo.instalar({ pastasDeToken: [{ pasta: '/data', fundo: 0 }] });
 const express = require('express');
 const fetch = require('node-fetch');
 const path = require('path');
@@ -34,7 +41,9 @@ if (!process.env.USERS) console.error('⛔ USERS não configurada — NINGUÉM c
 // Chave p/ rotas de diagnóstico/admin (acessadas pelo navegador com ?k=CHAVE).
 // Sem a env ADMIN_KEY configurada, essas rotas ficam DESLIGADAS (404) — seguro por padrão.
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
-function adminOk(req){ return ADMIN_KEY && req.query.k === ADMIN_KEY; }
+/* 17/12/2026: a chave vale também pelo HEADER x-admin-key — é como os outros serviços (o Mover-Pedidos) vão passar a chamar,
+   pra chave não viajar na URL (URL vai pra mensagem de erro de rede, log de proxy e histórico). O ?k= segue valendo. */
+function adminOk(req){ return !!ADMIN_KEY && (req.get('x-admin-key') === ADMIN_KEY || req.query.k === ADMIN_KEY); }
 
 let accessToken  = process.env.BLING_ACCESS_TOKEN || '';
 let refreshToken = process.env.BLING_REFRESH_TOKEN || '';
@@ -90,6 +99,7 @@ function requireAuth(req, res, next) {
   next();
 }
 
+app.use((req, res, next) => { saidaSemSegredo.protegerResposta(res, req); next(); });   /* 17/12: toda resposta passa pela rede dos segredos */
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Session-Token');

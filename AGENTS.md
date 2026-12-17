@@ -80,8 +80,8 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 
 ## Segurança (esperado, não regredir)
 
-- Rotas de diagnóstico/admin exigem `?k=ADMIN_KEY` (helper `adminOk`) e
-  respondem **404** sem a chave. Rotas abertas devem ser apenas: `/`,
+- Rotas de diagnóstico/admin exigem a `ADMIN_KEY` (helper `adminOk`: no header
+  `x-admin-key` ou em `?k=`) e respondem **404** sem a chave. Rotas abertas devem ser apenas: `/`,
   `/health`, `/login`, `/logout` e o callback de OAuth.
 - Sessão é token assinado (HMAC com `SESSION_SECRET`), sem estado em memória —
   precisa sobreviver a restart do Render.
@@ -90,6 +90,11 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   código é aceitável **apenas** se o efeito prático for desligar o recurso.
 - Sinalizar qualquer rota que devolva token, credencial ou dado de cliente sem
   autenticação.
+- **Nenhum segredo sai, nem com autenticação** (17/12/2026 — o dono: "Jamais pode
+  entregar a admin key ou outras senhas"): resposta e log não levam chave, senha
+  nem token. A rede da saída (`saida-sem-segredo.js`, a mesma dos outros serviços)
+  troca por asteriscos o que escapar; `test/segredos-nao-saem.test.js` prova.
+  Rota nova não devolve o que veio na URL nem monta link com a chave.
 
 ## Integrações
 
