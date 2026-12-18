@@ -2885,6 +2885,17 @@ function renovarCanceladosSePreciso() {
 //   29/11: o pedido que SAIU DA LISTA ainda pendente (o Bling tira o cancelado de Verificado
 //   e o app o remove) continua conhecido por 7 dias: status 'pendente', saiu_da_lista=true,
 //   e `bipado` conferido do mesmo jeito. Sem isso, justo o cancelado virava "nunca vi".
+// 18/12/2026 — A CHAVE QUE ESTE APP GUARDA DO MOVER-PEDIDOS AINDA BATE? (conferir-chaves.js) O dono, depois de trocar as
+//   chaves entre os serviços: "Trm como ver se os totens q tem q ser iguais entre os serviços, estao corretos? Sem.mostrar
+//   senha sem exportar nem nada. Só fazer um teste e dizer se tao ok ou nao" … "E o dos outros 2 serviços?". Pergunta ao
+//   porteiro da cota do Bling (uma leitura; não pede vez, não chama o Bling) se a BLING_RITMO_KEY daqui é aceita lá e
+//   responde pelo NOME da variável — nunca o valor. ADMIN_KEY.
+app.get('/info/conferir-chaves', async (req, res) => {
+  if (!adminOk(req)) return res.status(404).send('Not found');
+  try { res.json(await require('./conferir-chaves').criar({ servico: 'girassol-checkout-coleta-transportadora-status-bling' }).conferir()); }
+  catch (e) { res.status(500).json({ ok: false, erro: 'não consegui conferir' }); }
+});
+
 // Só leitura da memória (nenhuma chamada ao Bling). Sem dado de cliente.
 app.get('/info/expedido', (req, res) => {
   if (!adminOk(req)) return res.status(404).send('Not found');
