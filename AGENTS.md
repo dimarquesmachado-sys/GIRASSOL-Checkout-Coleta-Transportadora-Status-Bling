@@ -209,6 +209,12 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (fica pra próxima rodada); o plano B responde 503 "tente de novo" pro que
   está com a fila ou com outro plano B — sem ler, sem registrar, sem mudar.
   Caminho novo que leia o pedido pra decidir o despacho entra na mesma trava.
+- **Não há mudança em massa pra Despachado** (19/12, A224): a rotina de
+  migração de julho (`/admin/migrar-verificados`, que mandava todo pedido em
+  Verificado pra Despachado sem ler o pedido, sem lote e sem bipe) foi
+  **aposentada** — as rotas só respondem isso (410) e não falam com o Bling.
+  Despacho só pela coleta (a fila e o plano B). Não recriar atalho que mude
+  situação de pedido fora da decisão comum (`oQueFazerComOPedido`).
 - **Toda lista do Bling é validada pedido a pedido** (19/12, A226): a busca do
   cartão (05 › `pullFromBlingMkt`) só aceita o pedido que ESTÁ em Verificado
   (`situacao.id` 24) e é da loja do cartão — o filtro da URL não basta (a venda
