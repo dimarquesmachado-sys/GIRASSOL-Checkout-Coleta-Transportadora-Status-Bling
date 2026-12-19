@@ -1827,69 +1827,21 @@ app.get('/info/teste-data', async (req, res) => {
   res.json(results);
 });
 
-let migrationRunning = false;
-let migrationLog = [];
-
-app.get('/admin/migrar-verificados', async (req, res) => {
-  if(!adminOk(req)) return res.status(404).send('Not found'); // protegido: exige ?k=ADMIN_KEY
-  if(migrationRunning) return res.json({ status: 'rodando', log: migrationLog.slice(-20) });
-  migrationRunning = true;
-  migrationLog = ['Iniciando migração...'];
-  res.json({ status: 'iniciado', msg: 'Acesse /admin/migrar-status para acompanhar' });
-
-  (async () => {
-    try {
-      let page = 1; let total = 0; let erros = 0; let hasMore = true;
-      while(hasMore) {
-        await sleep(400);
-        const r = await blingFetch(`${BLING_BASE}/pedidos/vendas?idSituacao=24&pagina=${page}&limite=100`);
-        const d = await r.json();
-        const orders = d.data || [];
-        if(orders.length === 0) { hasMore = false; break; }
-        if(blingPausado()) {
-          migrationLog.push(`⏸ Interrompido antes da página ${page}: Bling em pausa (${blingSegundosRestantes()}s).`);
-          hasMore = false; break;
-        }
-        migrationLog.push(`Página ${page}: ${orders.length} pedidos encontrados`);
-        for(const o of orders) {
-          // Freio ativo: PARA a migração. Antes, cada pedido caía no catch e
-          // contava como erro — uma pausa de 15s pulava ~10 pedidos sem sequer
-          // consultar o Bling, e um prazo longo varria o lote inteiro anunciando
-          // conclusão sem ter despachado nada.
-          if(blingPausado()) {
-            migrationLog.push(`⏸ Interrompido: Bling em pausa (${blingSegundosRestantes()}s). ${total} despachado(s) até aqui — rode de novo após a liberação.`);
-            hasMore = false;
-            break;
-          }
-          try {
-            await sleep(1500);
-            let ok = false;
-            for(let attempt = 0; attempt < 5; attempt++) {
-              const patch = await blingFetch(`${BLING_BASE}/pedidos/vendas/${o.id}/situacoes/743515`,{ method: 'PATCH' });
-              if(patch.status === 429) { await sleep(Math.pow(2, attempt+1) * 2000); continue; }
-              if(patch.ok) { ok = true; break; }
-              else { break; }
-            }
-            if(ok) total++; else erros++;
-          } catch(e) { erros++; }
-        }
-        migrationLog.push(`✓ Página ${page} — ${total} movidos, ${erros} erros`);
-        await sleep(3000);
-        if(orders.length < 100) hasMore = false;
-        else page++;
-      }
-      migrationLog.push(`✅ CONCLUÍDO! Total: ${total}, Erros: ${erros}`);
-    } catch(e) {
-      migrationLog.push('❌ Erro: ' + e.message);
-    } finally {
-      migrationRunning = false;
-    }
-  })();
+// 19/12/2026 (auditoria do Codex A224 — "a migração em massa muda pedidos sem validar a coleta"): A ROTINA FOI APOSENTADA.
+// Era de julho/2026, da estreia do app: listava TODO pedido em Verificado e mandava cada um direto pra Despachado — sem ler a
+// situação de agora, sem lote, sem bipe e fora da trava dos dois caminhos do despacho (a fila e o plano B). Um pedido cancelado
+// durante a página, ou que ninguém coletou, saía como despachado. Bastava abrir a URL com a chave.
+// Hoje o despacho sai SÓ pela coleta do app (AGENTS.md › "Só a coleta de agora despacha"). As duas rotas continuam existindo só
+// pra dizer isso a quem as abrir — não leem nem mudam nada no Bling. (O A225, sobre como retomar a migração no meio, sai junto.)
+const MIGRACAO_APOSENTADA = 'rotina aposentada: ela mudava todo pedido em Verificado pra Despachado sem conferir a coleta, o lote nem a situação de agora. O despacho sai só pela coleta do app (a fila e o plano B, que leem o pedido antes de mudar).';
+app.get('/admin/migrar-verificados', (req, res) => {
+  if(!adminOk(req)) return res.status(404).send('Not found'); // protegido: exige a ADMIN_KEY
+  res.status(410).json({ ok: false, aposentada: true, erro: MIGRACAO_APOSENTADA });
 });
 
 app.get('/admin/migrar-status', (req, res) => {
-  if(!adminOk(req)) return res.status(404).send('Not found'); // protegido: exige ?k=ADMIN_KEY
-  res.json({ rodando: migrationRunning, log: migrationLog });
+  if(!adminOk(req)) return res.status(404).send('Not found'); // protegido: exige a ADMIN_KEY
+  res.json({ rodando: false, aposentada: true, log: [MIGRACAO_APOSENTADA] });
 });
 
 // ═══ SYNC — packages e scans (sem fotos) compartilhados entre dispositivos ═══
