@@ -2220,7 +2220,7 @@ function gravarSeguro(arquivo, dados, rotulo) {
 // arrays inteiros (e writeFileSync trava o processo enquanto escreve), então um
 // POST de pacotes também regravava os 10 mil bipes, e vice-versa.
 function savePackagesToDisk() { return gravarSeguro(PACKAGES_FILE, sharedPackages, 'packages'); }
-function saveScansToDisk()    { gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }
+function saveScansToDisk()    { return gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }   // (A203) devolve se gravou: o recibo das remoções depende disso
 function saveSharedToDisk() { savePackagesToDisk(); saveScansToDisk(); }
 // Lê o arquivo e, se estiver corrompido, cai no .bak antes de desistir.
 function lerComBackup(arquivo, rotulo) {
@@ -2614,8 +2614,19 @@ app.post('/lote/validar', requireAuth, (req, res) => {
   res.json({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) });
 });
 
+// 19/12 (auditoria do Codex A203 — "o aparelho antigo ainda apaga o novo bipe do mesmo minuto"): a limpeza por CHAVE (o
+// `removedKeys`, que só vai até o minuto) apagava o bipe NOVO do mesmo pacote e minuto quando chegava de novo sem ele no corpo —
+// e o aparelho a mandava em todo envio. O que a chave já limpou fica anotado aqui (o `ts` do bipe que saiu): a mesma chave,
+// de novo, só tira bipe ATÉ aquele instante; o mais novo fica. Só na memória (é a proteção do aparelho com a tela antiga: o
+// aparelho atual manda a limpeza pela IDENTIDADE do bipe — `remocoes` — e para de mandar quando o servidor confirma).
+const limpoPorChave = new Map();
+function anotarLimpezaPorChave(k, ts) {
+  limpoPorChave.set(k, Math.max(limpoPorChave.get(k) || 0, Number(ts) || 0));
+  if (limpoPorChave.size > 5000) limpoPorChave.delete(limpoPorChave.keys().next().value);
+}
+
 app.post('/sync/scans', requireAuth, (req, res) => {
-  const { scans, removedKeys, retiradas } = req.body;
+  const { scans, removedKeys, retiradas, remocoes } = req.body;
   if(Array.isArray(scans)){
     // ── MERGE (união) em vez de substituição ──
     // Antes: sharedScans = scans → quem sincronizava por último APAGAVA os dados
@@ -2676,11 +2687,28 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // antiga apagava o bipe novo a cada sincronização — o servidor nunca ficava com ele, nem depois do lote fechado.
     // Então a remoção por chave NÃO apaga: o bipe que o próprio aparelho AINDA TEM neste envio; nem o que já tem
     // lote (lote fechado é registro — nenhuma remoção do app mira bipe de lote fechado).
-    const vivos = new Set();
-    scans.forEach(s => { if (s) vivos.add(scanKeyOf(s)); });
+    const vivos = new Set(), vivosId = new Set();
+    scans.forEach(s => { if (s) { vivos.add(scanKeyOf(s)); if (s.tipo !== 'lote') vivosId.add(scanIdOf(s)); } });
     if(Array.isArray(removedKeys)) removedKeys.forEach(k => {
       const cur = map.get(k);
       if (!cur || vivos.has(k) || cur.loteId || seguros.has(k)) return;
+      // (A203) a chave que já limpou um bipe não tira o bipe MAIS NOVO do mesmo minuto quando chega de novo
+      if (limpoPorChave.has(k) && (Number(cur.ts) || 0) > limpoPorChave.get(k)) return;
+      anotarLimpezaPorChave(k, cur.ts);
+      map.delete(k);
+    });
+    // (A203) a limpeza pela IDENTIDADE do bipe (chave + ts) — a do aparelho atual: tira ESSE bipe, e só ele. O bipe novo do
+    // mesmo pacote e minuto (outro ts) fica, em qualquer ordem de chegada. Continua sendo a limpeza de sempre (fechar ou
+    // trocar o card, coleta parada 25 min): NÃO é guardada como retirada — a cópia do bipe em outro aparelho pode voltar
+    // (AGENTS.md). Toda intenção válida é confirmada (`remocoes_atendidas`), tenha ou não o que tirar, pro aparelho parar de
+    // mandar; a que mira bipe com lote (registro) ou o bipe cuja retirada não gravou não tira nada.
+    const atendidas = [];
+    if (Array.isArray(remocoes)) remocoes.slice(0, 500).forEach(id => {
+      if (!idDeRetiradaValido(id)) return;
+      atendidas.push(id);
+      const k = id.slice(0, id.lastIndexOf('|'));
+      const cur = map.get(k);
+      if (!cur || cur.tipo === 'lote' || cur.loteId || seguros.has(k) || vivosId.has(id) || scanIdOf(cur) !== id) return;
       map.delete(k);
     });
     // Dedup re-bipagem: por etiqueta+date, prefere quem tem loteId, senão o mais recente
@@ -2702,13 +2730,21 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     const ficam = new Set();
     if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
-    saveScansToDisk();      // só os scans mudaram
+    const scansGravados = saveScansToDisk();      // só os scans mudaram
     reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
     if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
-    if (comLoteBarrados.length) return res.json({ ok: true, recusados_no_lote: comLoteBarrados });
+    // (A203, Codex #56) O RECIBO DAS REMOÇÕES SÓ SAI DEPOIS DE OS BIPES IREM PRO DISCO. Com o recibo o aparelho PARA de mandar a
+    // remoção; se a gravação falhou, ela valeu só na memória — um reinício devolveria o bipe e ninguém pediria de novo pra
+    // tirar. Sem o recibo o aparelho manda de novo no próximo envio (e a gravação é tentada de novo). Vale pras duas listas:
+    // `remocoes_atendidas` (as identidades) e `chaves_atendidas` (a lista antiga, por chave, que o aparelho esvazia ao receber).
+    const recibo = {};
+    if (scansGravados && atendidas.length) recibo.remocoes_atendidas = atendidas;
+    if (scansGravados && Array.isArray(removedKeys) && removedKeys.length) recibo.chaves_atendidas = true;
+    if (!scansGravados && (atendidas.length || (Array.isArray(removedKeys) && removedKeys.length))) console.warn('⚠ sync/scans: os bipes não foram pro disco — as remoções deste envio NÃO foram confirmadas (o aparelho manda de novo)');
+    if (comLoteBarrados.length || Object.keys(recibo).length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, recibo));
   }
   res.json({ ok: true });
 });

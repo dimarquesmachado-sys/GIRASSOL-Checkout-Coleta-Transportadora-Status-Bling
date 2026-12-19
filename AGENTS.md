@@ -19,8 +19,17 @@ Bipagens (`scans`), pedidos (`packages`), fotos e histórico são **dados
 operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 
 - Sincronização com o servidor é sempre **merge**, nunca sobrescrita.
-- Remoção de um scan só é válida se for **registrada**
-  (`registrarRemocaoScan` / `removedScanKeys`), senão o sync o ressuscita.
+- Remoção de um scan só é válida se for **registrada** (`registrarRemocaoScan`),
+  senão o sync o ressuscita. Ela é da **identidade do bipe** (chave + `ts`), não
+  da chave: vai no envio em `remocoes` até o servidor confirmar
+  (`remocoes_atendidas`) e fica em `removedScanIds` pra cópia DESSE bipe não
+  voltar pelo download. O bipe novo do mesmo pacote e minuto (outro `ts`) nunca
+  é apagado por uma remoção antiga (A203). `removedKeys` (só a chave) é o que o
+  aparelho com a tela antiga ainda manda — o servidor aceita, sem deixar a
+  mesma chave tirar um bipe mais novo. O recibo das duas listas
+  (`remocoes_atendidas`, `chaves_atendidas`) **só sai depois de os bipes irem
+  pro disco**: sem recibo o aparelho manda de novo, e a chave antiga pendente
+  continua barrando o bipe dela no download.
 - Retirada feita por uma **pessoa** (cancelar a bipagem; "Tirei do carro" do
   pacote cancelado) é registrada **também** com `registrarRetiradaScan`: o
   servidor guarda a identidade do bipe (chave + `ts`) em

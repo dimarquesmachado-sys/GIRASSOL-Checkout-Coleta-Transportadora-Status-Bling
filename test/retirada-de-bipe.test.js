@@ -39,9 +39,10 @@ const T = require('./_servidor.js');
     const expedido = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)].bipado;
     const dados = async (t) => (await s.pedir('GET', '/sync/data', undefined, t || A)).j;
     const noServidor = async () => (await dados()).scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '@' + x.time + '#' + x.ts + (x.loteId ? '+lote' : '')).sort();
-    const mandar = (token, corpo) => s.pedir('POST', '/sync/scans', corpo, token);
+    const mandar = async (token, corpo) => { const r = await s.pedir('POST', '/sync/scans', corpo, token); r.comChaves = !!(corpo && Array.isArray(corpo.removedKeys) && corpo.removedKeys.length); return r; };
     const guardada = async (i) => ((await s.pedir('GET', '/admin/backup?k=' + T.ADMIN_KEY)).j.scansRetirados || {})[i];
-    const ok = (r) => { assert.deepStrictEqual([r.st, r.j], [200, { ok: true }], JSON.stringify(r)); return r; };
+    /* (19/12, A203) o envio que traz a lista antiga (`removedKeys` com chave) recebe o recibo dela (`chaves_atendidas`) — e só esse */
+    const ok = (r) => { assert.deepStrictEqual([r.st, r.j], [200, r.comChaves ? { ok: true, chaves_atendidas: true } : { ok: true }], JSON.stringify(r)); return r; };
 
     ok(await s.pedir('POST', '/sync/packages', { packages: [pacote(5001, '70001', 'ETQ-1'), pacote(5002, '70002', 'ETQ-2'), pacote(5003, '70003', 'ETQ-3'), pacote(5004, '70004', 'ETQ-4'), pacote(5005, '70005', 'ETQ-5'), pacote(5006, '70006', 'ETQ-6'), pacote(5007, '70007', 'ETQ-7')], confirmado: true, idsBling: [5001, 5002, 5003, 5004, 5005, 5006, 5007] }, A)
       .then((r) => ({ st: r.st, j: { ok: r.j.ok } })));
