@@ -31,13 +31,27 @@ function svScans(){
 function scanKeyOf(s){return s&&s.tipo==='lote' ? 'L_'+s.id : 'S_'+(s?s.etiqueta:'')+'_'+(s?s.date:'')+'_'+(s?s.time:'');}
 
 // Registro de remoções intencionais (cancelar, fechar card, expirar) p/ o servidor aplicar no merge
+// 19/12 (auditoria do Codex A203 — "o aparelho antigo ainda apaga o novo bipe do mesmo minuto"): a remoção era anotada só pela
+// CHAVE (etiqueta + dia + hora:minuto), ficava na lista pra sempre (as últimas 300) e ia em TODO envio. O pacote bipado de novo
+// no mesmo minuto tem a mesma chave: a limpeza antiga, mandada de novo, apagava o bipe novo no servidor, e o download não
+// deixava ele entrar aqui. Agora a remoção é da IDENTIDADE do bipe (chave + ts — scanIdOf, abaixo), em duas listas:
+//   · remocoesPend — o que falta o servidor confirmar: vai no envio (`remocoes`) e SAI da lista quando ele confirma
+//     (`remocoes_atendidas`, 12-sync-init.js › syncToServer); não fica sendo mandada pra sempre;
+//   · removedScanIds — o que foi removido AQUI (as últimas 300): só pra cópia DESSE bipe não voltar pelo download.
+// As chaves antigas que já estavam guardadas (removedScanKeys) vão mais UMA vez, pra remoção que o servidor ainda não tinha
+// recebido não se perder, e a lista é esvaziada quando ele confirma; nenhuma chave nova entra nela.
 var removedScanKeys = ld('expv5_removed_keys',[]);
+var removedScanIds = ld('expv5_removed_ids',[]);
+var remocoesPend = ld('expv5_remocoes_pend',[]);
 function registrarRemocaoScan(s){
-  var k=scanKeyOf(s);
-  if(!k) return;
-  if(removedScanKeys.indexOf(k)===-1) removedScanKeys.push(k);
-  if(removedScanKeys.length>300) removedScanKeys=removedScanKeys.slice(-300);
-  sv('expv5_removed_keys',removedScanKeys);
+  if(!s||s.tipo==='lote') return;
+  var id=scanKeyOf(s)+'|'+(Number(s.ts)||0);
+  if(removedScanIds.indexOf(id)===-1) removedScanIds.push(id);
+  if(removedScanIds.length>300) removedScanIds=removedScanIds.slice(-300);
+  sv('expv5_removed_ids',removedScanIds);
+  if(remocoesPend.indexOf(id)===-1) remocoesPend.push(id);
+  if(remocoesPend.length>300) remocoesPend=remocoesPend.slice(-300);
+  sv('expv5_remocoes_pend',remocoesPend);
 }
 // ═══ RETIRADA DE BIPE QUE NÃO VOLTA (13/12 — revisão do Codex de 13/12, item 2.2) ═══
 // O caso: um celular tirava do lote o pacote cancelado, o servidor apagava o bipe — e outro celular, que

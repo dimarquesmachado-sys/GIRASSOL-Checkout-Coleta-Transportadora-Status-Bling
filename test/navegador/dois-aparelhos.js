@@ -19,7 +19,9 @@
         nem a conferencia responde (fecha sem ela), o servidor recusa o bipe com lote e o despacho, e o celular devolve o pacote
         pra pendente. Em nenhum dos dois o pedido aparece como expedido. (18/12, A347: com os dados só dele — a Eva);
      9. (18/12, auditoria do Codex A347) a restauracao com pendencia antiga, a parte: o celular novo retoma o pacote que ficou
-        no lote em andamento, o app diz o que retomou, e o fechamento o leva.
+        no lote em andamento, o app diz o que retomou, e o fechamento o leva;
+    10. (19/12, auditoria do Codex A203) a limpeza de sempre (fechar o card) nao apaga o bipe novo do mesmo minuto: a remocao e
+        da identidade do bipe, sai da lista quando o servidor confirma, e o bipe novo entra pelo download.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -251,6 +253,34 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     await G.p.evaluate(() => { encerrandoParcial = true; fotosVeiculo = ['f1', 'f2', 'f3']; finalizeColeta(); });
     await G.p.waitForTimeout(1500);
     assert.deepStrictEqual(despachosG.map((d) => d.blingIds.map(String).sort()), [['5002']], 'e o fechamento leva o pacote retomado — e só ele');
+
+    /* ═══ 10 — (19/12, auditoria do Codex A203) A LIMPEZA DE SEMPRE NÃO APAGA O BIPE NOVO DO MESMO MINUTO. O Gil bipa o pacote e fecha o
+       card (a limpeza automática: não é retirada); o pacote é bipado de novo, no mesmo minuto, em outro aparelho. Antes: a chave da
+       limpeza (que só vai até o minuto) ficava na lista do celular pra sempre, ia em todo envio e apagava o bipe novo no servidor —
+       e o download não deixava ele entrar no celular. Agora a limpeza é da identidade do bipe, e sai da lista quando o servidor confirma ═══ */
+    const tGil = await s.entrar('gil');
+    await s.pedir('POST', '/sync/packages', { packages: [pac(5020, '70020', 'ETQ-20', 'Caio Reis')], confirmado: true, idsBling: [5020] }, tGil);
+    const H = await aparelho('gil', tGil);
+    await H.p.waitForTimeout(2500);
+    const T2 = Math.floor(Date.now() / 60000) * 60000 + 5000;
+    await H.p.clock.setFixedTime(new Date(T2));
+    await H.card('ml'); await H.p.waitForTimeout(300);
+    await H.p.evaluate(() => { lastCode = ''; }); await H.bipar('ETQ-20'); await H.p.waitForTimeout(300); await H.sincronizar();
+    const doGil = async () => (await s.pedir('GET', '/sync/data', undefined, tGil)).j.scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-20').map((x) => x.ts);
+    const antigo = await H.p.evaluate(() => scans.filter((x) => x.etiqueta === 'ETQ-20')[0]);
+    assert.deepStrictEqual([await doGil(), antigo.ts], [[T2], T2], 'o Gil bipou: o servidor tem o bipe');
+    await H.p.evaluate(() => closeColeta());   /* (fechar o card com bipes: a pergunta é aceita — a limpeza de sempre) */
+    const pendH = () => H.p.evaluate(() => ({ pend: remocoesPend.slice(), ids: removedScanIds.slice(), chaves: removedScanKeys.slice(), bipes: scans.filter((x) => x.etiqueta === 'ETQ-20').map((x) => x.ts) }));
+    const idAntigo = 'S_ETQ-20_' + antigo.date + '_' + antigo.time + '|' + T2;
+    assert.deepStrictEqual(await pendH(), { pend: [idAntigo], ids: [idAntigo], chaves: [], bipes: [] }, 'fechou o card: a remoção ficou anotada pela identidade do bipe (nada na lista antiga, por chave)');
+    await H.sincronizar(); await H.p.waitForTimeout(400);
+    assert.deepStrictEqual([await doGil(), (await pendH()).pend, (await pendH()).ids, await expedido(5020)], [[], [], [idAntigo], false], 'o servidor limpou e CONFIRMOU: a remoção saiu da lista do que falta mandar');
+    /* o pacote é bipado de novo, no MESMO minuto (a mesma chave), em outro aparelho — chega ao servidor */
+    await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, antigo, { ts: T2 + 20000, _sv: undefined })], removedKeys: [] }, tGil);
+    assert.deepStrictEqual(await doGil(), [T2 + 20000], 'o bipe novo, do mesmo minuto, está no servidor');
+    await H.sincronizar(); await H.p.waitForTimeout(400); await H.sincronizar();
+    assert.deepStrictEqual([await doGil(), (await pendH()).bipes, await expedido(5020)], [[T2 + 20000], [T2 + 20000], true],
+      'o celular que tinha limpado o antigo sincroniza duas vezes: o bipe NOVO continua no servidor (o achado do Codex) e ENTROU nele pelo download');
 
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
     console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular; (14/12) o lote não fecha sobre a cópia velha, e o fechado sem a conferência é recusado e volta pra pendente');

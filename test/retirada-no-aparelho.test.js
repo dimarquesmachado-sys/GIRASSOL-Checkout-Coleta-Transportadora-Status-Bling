@@ -131,4 +131,20 @@ const Y = bipe('ETQ-2', '10:05', 2000), Z = bipe('ETQ-3', '10:06', 3000);
   assert.deepStrictEqual(z.rodar('stripPhotos(' + JSON.stringify([bipe('ETQ-1', '10:00', 1000, { photo: 'data:image/jpeg;base64,AAAA', photoUrl: 'https://exemplo.supabase.co/etq-1.jpg' })]) + ')'),
     [bipe('ETQ-1', '10:00', 1000, { photoUrl: 'https://exemplo.supabase.co/etq-1.jpg' })], 'o base64 fica no aparelho; o endereco da foto vai no bipe'); }
 
+/* ═══ 19/12 (auditoria do Codex A203): a REMOÇÃO de sempre (fechar ou trocar o card, coleta parada) é anotada pela IDENTIDADE do
+   bipe (chave + ts), não mais só pela chave do minuto — em duas listas: o que falta o servidor confirmar (remocoesPend) e o que
+   foi removido aqui (removedScanIds, pra cópia DESSE bipe não voltar pelo download). Nenhuma chave nova entra na lista antiga ═══ */
+{ const z = aparelho({ expv5_removed_keys: JSON.stringify(['S_VELHA_' + hoje + '_09:00']) });
+  const R1 = bipe('ETQ-9', '12:00', 9000), R2 = bipe('ETQ-9', '12:00', 9050);
+  z.mundo.registrarRemocaoScan(R1); z.mundo.registrarRemocaoScan(R1);
+  z.mundo.registrarRemocaoScan({ tipo: 'lote', id: 'lote_ml_1', date: hoje, time: '12:00' }); z.mundo.registrarRemocaoScan(null);
+  assert.deepStrictEqual([z.rodar('remocoesPend.slice()'), z.rodar('removedScanIds.slice()'), z.salvo('expv5_remocoes_pend'), z.salvo('expv5_removed_ids')], [[id(R1)], [id(R1)], [id(R1)], [id(R1)]],
+    'a remoção guarda a identidade do bipe, uma vez, nas duas listas (e no aparelho: sobrevive a recarregar); o lote não entra');
+  assert.deepStrictEqual([z.rodar('removedScanKeys.slice()'), z.salvo('expv5_removed_keys')], [['S_VELHA_' + hoje + '_09:00'], ['S_VELHA_' + hoje + '_09:00']], 'a lista antiga (por chave) não ganha chave nova: só leva o que já estava guardado');
+  assert.deepStrictEqual([z.rodar('removedScanIds.indexOf(scanIdOf(' + JSON.stringify(R1) + '))!==-1'), z.rodar('removedScanIds.indexOf(scanIdOf(' + JSON.stringify(R2) + '))!==-1')], [true, false],
+    'o bipe NOVO do mesmo pacote e minuto (outro ts) não está entre os removidos: ele entra pelo download');
+  for (let i = 0; i < 305; i++) z.mundo.registrarRemocaoScan(bipe('R' + i, '13:00', 7000 + i));
+  assert.deepStrictEqual([z.rodar('remocoesPend.length'), z.rodar('removedScanIds.length'), z.rodar('remocoesPend[299]')], [300, 300, id(bipe('R304', '13:00', 7304))], 'o teto de 300: ficam as mais novas');
+  assert.deepStrictEqual(aparelho({ expv5_remocoes_pend: JSON.stringify([id(R1)]), expv5_removed_ids: JSON.stringify([id(R1)]) }).rodar('[remocoesPend.slice(), removedScanIds.slice()]'), [[id(R1)], [id(R1)]], 'recarregou: continua na lista'); }
+
 console.log('ok — a retirada no aparelho: a identidade do bipe (chave + ts), a lista do que falta o servidor confirmar (uma vez, sem lote, ate 300, sobrevive a recarregar), e o que outro aparelho retirou sai daqui em dois passos — a copia antes de juntar os bipes do servidor, o pacote do lote em andamento depois — sem tocar em lote fechado, no bipe refeito (daqui ou que chegou) nem no que nao foi retirado');

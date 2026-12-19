@@ -2614,8 +2614,19 @@ app.post('/lote/validar', requireAuth, (req, res) => {
   res.json({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) });
 });
 
+// 19/12 (auditoria do Codex A203 — "o aparelho antigo ainda apaga o novo bipe do mesmo minuto"): a limpeza por CHAVE (o
+// `removedKeys`, que só vai até o minuto) apagava o bipe NOVO do mesmo pacote e minuto quando chegava de novo sem ele no corpo —
+// e o aparelho a mandava em todo envio. O que a chave já limpou fica anotado aqui (o `ts` do bipe que saiu): a mesma chave,
+// de novo, só tira bipe ATÉ aquele instante; o mais novo fica. Só na memória (é a proteção do aparelho com a tela antiga: o
+// aparelho atual manda a limpeza pela IDENTIDADE do bipe — `remocoes` — e para de mandar quando o servidor confirma).
+const limpoPorChave = new Map();
+function anotarLimpezaPorChave(k, ts) {
+  limpoPorChave.set(k, Math.max(limpoPorChave.get(k) || 0, Number(ts) || 0));
+  if (limpoPorChave.size > 5000) limpoPorChave.delete(limpoPorChave.keys().next().value);
+}
+
 app.post('/sync/scans', requireAuth, (req, res) => {
-  const { scans, removedKeys, retiradas } = req.body;
+  const { scans, removedKeys, retiradas, remocoes } = req.body;
   if(Array.isArray(scans)){
     // ── MERGE (união) em vez de substituição ──
     // Antes: sharedScans = scans → quem sincronizava por último APAGAVA os dados
@@ -2676,11 +2687,28 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // antiga apagava o bipe novo a cada sincronização — o servidor nunca ficava com ele, nem depois do lote fechado.
     // Então a remoção por chave NÃO apaga: o bipe que o próprio aparelho AINDA TEM neste envio; nem o que já tem
     // lote (lote fechado é registro — nenhuma remoção do app mira bipe de lote fechado).
-    const vivos = new Set();
-    scans.forEach(s => { if (s) vivos.add(scanKeyOf(s)); });
+    const vivos = new Set(), vivosId = new Set();
+    scans.forEach(s => { if (s) { vivos.add(scanKeyOf(s)); if (s.tipo !== 'lote') vivosId.add(scanIdOf(s)); } });
     if(Array.isArray(removedKeys)) removedKeys.forEach(k => {
       const cur = map.get(k);
       if (!cur || vivos.has(k) || cur.loteId || seguros.has(k)) return;
+      // (A203) a chave que já limpou um bipe não tira o bipe MAIS NOVO do mesmo minuto quando chega de novo
+      if (limpoPorChave.has(k) && (Number(cur.ts) || 0) > limpoPorChave.get(k)) return;
+      anotarLimpezaPorChave(k, cur.ts);
+      map.delete(k);
+    });
+    // (A203) a limpeza pela IDENTIDADE do bipe (chave + ts) — a do aparelho atual: tira ESSE bipe, e só ele. O bipe novo do
+    // mesmo pacote e minuto (outro ts) fica, em qualquer ordem de chegada. Continua sendo a limpeza de sempre (fechar ou
+    // trocar o card, coleta parada 25 min): NÃO é guardada como retirada — a cópia do bipe em outro aparelho pode voltar
+    // (AGENTS.md). Toda intenção válida é confirmada (`remocoes_atendidas`), tenha ou não o que tirar, pro aparelho parar de
+    // mandar; a que mira bipe com lote (registro) ou o bipe cuja retirada não gravou não tira nada.
+    const atendidas = [];
+    if (Array.isArray(remocoes)) remocoes.slice(0, 500).forEach(id => {
+      if (!idDeRetiradaValido(id)) return;
+      atendidas.push(id);
+      const k = id.slice(0, id.lastIndexOf('|'));
+      const cur = map.get(k);
+      if (!cur || cur.tipo === 'lote' || cur.loteId || seguros.has(k) || vivosId.has(id) || scanIdOf(cur) !== id) return;
       map.delete(k);
     });
     // Dedup re-bipagem: por etiqueta+date, prefere quem tem loteId, senão o mais recente
@@ -2708,7 +2736,7 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
     if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
-    if (comLoteBarrados.length) return res.json({ ok: true, recusados_no_lote: comLoteBarrados });
+    if (comLoteBarrados.length || atendidas.length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, atendidas.length ? { remocoes_atendidas: atendidas } : {}));
   }
   res.json({ ok: true });
 });
