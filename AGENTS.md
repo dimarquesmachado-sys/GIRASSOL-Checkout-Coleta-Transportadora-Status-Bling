@@ -229,6 +229,17 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   resto da carga entra como num envio comum, e remoção nenhuma é aplicada.
   Caminho novo que confirme com uma lista que não é a de Verificado inteira
   manda a marca.
+- **Resposta sem dados não é "lista vazia"** (19/12, A227): cada página da busca
+  geral é LIDA antes de valer (05 › `lerPaginaDoBling`): o corpo tem que ser a
+  lista (`data` é uma lista) e cada pedido tem que trazer `id` e `situacao.id`.
+  Página que não vale — erro HTTP, corpo ilegível, objeto de erro com 200, pedido
+  sem identificador — é **leitura incompleta**: o que veio inteiro entra, quem
+  não veio **não é removido**, nada vai como confirmado pelo Bling
+  (`syncToServer(false)`), e a tela avisa. Só `data: []` de verdade confirma que
+  não há pedido em Verificado; o teto de páginas continua sem confirmar. No
+  servidor, o proxy não troca mais o corpo ilegível de uma LEITURA por `{}` com o
+  status do Bling: sai **502** (`resposta_ilegivel`); o despacho (resposta sem
+  corpo) fica como era.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

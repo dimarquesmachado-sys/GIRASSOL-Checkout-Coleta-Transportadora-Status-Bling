@@ -30,8 +30,12 @@ const resposta = (status, corpo) => ({ ok: status >= 200 && status < 300, status
        get: null | <status> | 'rede' | 'torto' | 'ilegivel' | 'cru',  como responde a leitura de UM pedido (null = 200, com a situacao;
                                                 'torto' = 200 sem a situacao; 'ilegivel' = 200 com um corpo que nao e JSON (a leitura do
                                                 corpo falha); 'cru' = 200 com o pedido direto, sem o envelope `data`)
-       patch: null | <status>,                  como responde a mudanca de situacao (null = 200, e a situacao muda)
+       patch: null | <status> | 'sem_corpo',    como responde a mudanca de situacao (null = 200, e a situacao muda; 'sem_corpo' = a
+                                                situacao muda e a resposta e 204 SEM corpo, como o Bling de verdade responde)
        cancelados: null | <status>,             como responde a LISTA dos cancelados (null = 200, os pedidos na situacao 12)
+       lista: null | 'ok' | <status> | 'ilegivel' | 'erro200',  como responde a LISTA da busca do app (`idSituacao`, no singular — A227):
+                                                'ok' = 200, os pedidos naquela situacao; <status> = esse erro; 'ilegivel' = 200 com o JSON
+                                                cortado no meio; 'erro200' = 200 com um objeto de erro (sem `data`); null = como sempre foi
        situacoes: null | <status>,              como responde a descoberta das situacoes de cancelamento
        demora: { '<id>': <ms> } }               a leitura DESTE pedido demora isso pra responder — com o que o Bling tinha quando
                                                 ela CHEGOU (o que mudar durante a espera nao entra na resposta)
@@ -48,6 +52,13 @@ function blingDeMentira(pasta) {
     if (metodo === 'GET' && cam === '/situacoes/modulos') return st.situacoes ? resposta(st.situacoes, 'x') : resposta(200, { data: [{ id: 98310, nome: 'Vendas' }] });
     if (metodo === 'GET' && cam === '/situacoes/modulos/98310') return st.situacoes ? resposta(st.situacoes, 'x')
       : resposta(200, { data: [{ id: 6, nome: 'Em aberto' }, { id: 9, nome: 'Atendido' }, { id: 12, nome: 'Cancelado' }, { id: 24, nome: 'Verificado' }, { id: 743515, nome: 'Despachados' }] });
+    if (metodo === 'GET' && cam === '/pedidos/vendas' && st.lista && u.searchParams.get('idSituacao') != null) {
+      if (st.lista === 'ilegivel') return resposta(200, '{"data":[{"id":1,"situacao":{"id":2');   /* (200, o JSON cortado no meio: r.json() falha) */
+      if (st.lista === 'erro200') return resposta(200, { error: { type: 'UNKNOWN_ERROR', description: 'teste: erro com status 200' } });
+      if (st.lista !== 'ok') return resposta(st.lista, 'teste: a lista nao veio');
+      const s1 = Number(u.searchParams.get('idSituacao'));
+      return resposta(200, { data: Object.keys(st.pedidos).filter((id) => st.pedidos[id] === s1).map((id) => ({ id: Number(id), numero: 70000 + (Number(id) % 1000), situacao: { id: s1, valor: 1 } })) });
+    }
     if (metodo === 'GET' && cam === '/pedidos/vendas') {
       if (st.cancelados) return resposta(st.cancelados, 'teste: a lista nao veio');
       const sit = Number(u.searchParams.get('idsSituacoes'));
@@ -66,11 +77,12 @@ function blingDeMentira(pasta) {
     }
     m = /^\/pedidos\/vendas\/(\d+)\/situacoes\/(\d+)$/.exec(cam);
     if (m && metodo === 'PATCH') {
-      if (st.patch) return resposta(st.patch, 'teste: a mudanca nao foi');
+      if (st.patch && st.patch !== 'sem_corpo') return resposta(st.patch, 'teste: a mudanca nao foi');
       if (!(m[1] in st.pedidos)) return resposta(404, { error: { type: 'RESOURCE_NOT_FOUND' } });
       if (st.pedidos[m[1]] === Number(m[2])) return resposta(400, { error: { description: 'A venda possui a mesma situação' } });
       st.pedidos[m[1]] = Number(m[2]);
       gravar(arq, JSON.stringify(st));
+      if (st.patch === 'sem_corpo') return resposta(204, '');   /* (o Bling de verdade: 204, sem corpo — r.json() falha) */
       return resposta(200, {});
     }
     return resposta(503, 'teste: sem internet');
