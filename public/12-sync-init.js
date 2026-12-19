@@ -394,6 +394,9 @@ function loadFromServer(cb, completo){
         // fecha a janela de corrida em que o servidor ainda não processou a remoção.
         // (A203) pela IDENTIDADE do bipe: o bipe NOVO do mesmo pacote e minuto (outro ts) entra
         if(s.tipo!=='lote' && removedScanIds.indexOf(scanIdOf(s))!==-1) return false;
+        // (Codex A203) remoção antiga ainda sem confirmação do servidor (só a chave, sem ts): segura a cópia até ele confirmar;
+        // a lista esvazia na confirmação e nenhuma chave nova entra nela, então não barra bipagem nova
+        if(s.tipo!=='lote' && removedScanKeys.length && removedScanKeys.indexOf(scanKeyOf(s))!==-1) return false;
         return true;
       });
       if(novos.length>0){

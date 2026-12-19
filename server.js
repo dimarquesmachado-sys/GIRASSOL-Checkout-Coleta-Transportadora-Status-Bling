@@ -2220,7 +2220,7 @@ function gravarSeguro(arquivo, dados, rotulo) {
 // arrays inteiros (e writeFileSync trava o processo enquanto escreve), então um
 // POST de pacotes também regravava os 10 mil bipes, e vice-versa.
 function savePackagesToDisk() { return gravarSeguro(PACKAGES_FILE, sharedPackages, 'packages'); }
-function saveScansToDisk()    { gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }
+function saveScansToDisk()    { return gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }
 function saveSharedToDisk() { savePackagesToDisk(); saveScansToDisk(); }
 // Lê o arquivo e, se estiver corrompido, cai no .bak antes de desistir.
 function lerComBackup(arquivo, rotulo) {
@@ -2730,11 +2730,13 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     const ficam = new Set();
     if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
-    saveScansToDisk();      // só os scans mudaram
+    const scansGravou = saveScansToDisk();      // só os scans mudaram
     reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
+    // (Codex A203) a remoção só é confirmada com o arquivo dos bipes gravado: senão o aparelho esvaziaria a intenção e um restart traria o bipe de volta
+    if (!scansGravou && atendidas.length) return res.status(500).json({ ok: false, error: 'não consegui gravar os bipes — tente de novo' });
     if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
     if (comLoteBarrados.length || atendidas.length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, atendidas.length ? { remocoes_atendidas: atendidas } : {}));
   }
