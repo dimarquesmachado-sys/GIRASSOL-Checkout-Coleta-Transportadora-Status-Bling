@@ -408,6 +408,19 @@ const RITMO_URL = (process.env.BLING_RITMO_URL || '').replace(/\/$/, '');
 const RITMO_KEY = process.env.BLING_RITMO_KEY || '';
 const RITMO_CONTA = process.env.BLING_RITMO_CONTA || 'girassol';
 const RITMO_SERVICO = process.env.BLING_RITMO_SERVICO || 'expedicao';   // 13/10: nome no porteiro
+// ── ESTA EXPEDIÇÃO É DA GIRASSOL (18/12/2026 — auditoria do Codex de 14/12, A337) ─────────────────────────────
+// A conta acima é a ÚNICA chave de empresa deste serviço, e ela só troca a cota do Bling. O resto é da Girassol: o
+// mapa de lojas (public/01-constantes.js), o destino do despacho (Despachados = 743515, Verificado = 24), as filas e
+// leituras em /data e o que os aparelhos guardam neste endereço. Trocar a conta aqui misturaria tudo isso com os
+// registros dela. Uma segunda empresa precisa de instalação PRÓPRIA (serviço, disco e endereço) e de um perfil de
+// lojas e situações que ainda não existe — então outra conta não sobe. Os nomes da Girassol são os do contrato
+// (contrato-empresas.json do Mover-Pedidos: "girassol", "gira").
+const NOMES_GIRASSOL = ['girassol', 'gira'];
+if (NOMES_GIRASSOL.indexOf(String(RITMO_CONTA).trim().toLowerCase()) === -1) {
+  throw new Error('BLING_RITMO_CONTA="' + String(RITMO_CONTA).slice(0, 40) + '": esta Expedição é da Girassol — lojas, situações ' +
+    '(Despachados 743515) e as filas em /data são dela. Outra empresa precisa de instalação própria (serviço, disco e endereço) ' +
+    'e de um perfil de lojas e situações, que ainda não existe (auditoria do Codex, A337). Tire a variável ou volte pra girassol.');
+}
 const RITMO_ATIVO = !!(RITMO_URL && RITMO_KEY);
 const RITMO_TIMEOUT = 1000;      // falha aberto: não pode travar a operação
 let ritmoAvisado = false;        // loga a indisponibilidade uma vez, não a cada chamada
