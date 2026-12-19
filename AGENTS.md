@@ -209,6 +209,12 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (fica pra próxima rodada); o plano B responde 503 "tente de novo" pro que
   está com a fila ou com outro plano B — sem ler, sem registrar, sem mudar.
   Caminho novo que leia o pedido pra decidir o despacho entra na mesma trava.
+- **Toda lista do Bling é validada pedido a pedido** (19/12, A226): a busca do
+  cartão (05 › `pullFromBlingMkt`) só aceita o pedido que ESTÁ em Verificado
+  (`situacao.id` 24) e é da loja do cartão — o filtro da URL não basta (a venda
+  cancelada que vier na resposta não vira pacote). Os IDs mandados ao servidor
+  são os da resposta validada; a página que veio cheia não vai como lista
+  confirmada (`syncToServer(false)`); e erro na busca é dito na tela.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

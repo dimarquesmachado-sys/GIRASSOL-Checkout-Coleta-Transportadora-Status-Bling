@@ -565,17 +565,29 @@ function pullFromBlingMkt(mkt){
   toast('🔄 Verificando '+( MKT[mkt]||{n:mkt}).n+'...','warn');
   apiFetch('/bling/pedidos/vendas?idSituacao=24&idLoja='+lojaId+'&dataEmissaoInicial='+dateFrom30+'&pagina=1&limite=100')
   .then(function(r){
-    if(!r.ok) return;
+    // 19/12/2026 (auditoria do Codex A226 — "a busca por cartão aceita pedido fora de Verificado e para antes de atualizar a
+    // tela"): (1) a busca do cartão confiava no filtro da URL (loja e situação) e gravava como pendente o que viesse — uma
+    // venda cancelada (12) na resposta virava pacote pendente; (2) com pedido novo, a linha dos IDs usava `data.data` (a
+    // resposta aqui se chama `d`): dava erro, o erro era engolido, e o envio ao servidor, a tela e a busca do rastreio NÃO
+    // aconteciam — o pedido novo só aparecia no próximo ciclo; (3) erro do servidor saía calado.
+    // Agora: a MESMA validação da lista geral (só o que ESTÁ em Verificado) mais a loja do cartão; os IDs são os da resposta
+    // validada; a 1ª página CHEIA (a busca do cartão só pede uma) não vai como lista confirmada; e o erro aparece.
+    if(!r||!r.ok){ toast('⚠ Não consegui atualizar '+(MKT[mkt]||{n:mkt}).n+' (erro '+((r&&r.status)||'de rede')+') — tente de novo','err'); return; }
     return r.json().then(function(d){
-      var orders=d.data||[];
-      if(orders.length===0) return;
-      // Filtro de 30 dias no cliente (igual ao pullFromBling principal)
-      orders=orders.filter(function(o){
+      var brutos=(d&&d.data)||[];
+      if(brutos.length===0) return;
+      var paginaCheia=brutos.length>=100;   // pode haver mais do que esta página trouxe
+      // Filtro de 30 dias no cliente (igual ao pullFromBling principal) — e a situação e a loja de CADA pedido
+      var orders=brutos.filter(function(o){
+        if(!o||o.id==null) return false;
+        if(Number((o.situacao&&o.situacao.id)||0)!==24) return false;         // fora de Verificado (ou sem a situação): não é pra expedir
+        if(String((o.loja&&o.loja.id)||'')!==String(lojaId)) return false;    // de outra loja (ou sem a loja): não é deste cartão
         if(!o.data) return true;
         var d=new Date(o.data.substring(0,10)+'T12:00:00');
         var diffDias=(Date.now()-d.getTime())/(1000*60*60*24);
         return diffDias<=30;
       });
+      if(brutos.length!==orders.length) console.warn('⚠ busca do cartão '+mkt+': '+(brutos.length-orders.length)+' pedido(s) da resposta fora de Verificado, de outra loja ou antigos — ignorados');
       if(orders.length===0) return;
       var novos=0;
       orders.forEach(function(o){
@@ -624,9 +636,11 @@ function pullFromBlingMkt(mkt){
       sv('expv5_pkgs',packages);
       if(novos>0){
         // IDs que ESTA busca do marketplace devolveu — mesma lógica do pull geral.
-        ultimosIdsBling = (data.data||[]).map(function(o){return String(o.id);});
-        syncToServer(true);
-        toast(novos+' pedido(s) novo(s) em '+(MKT[mkt]||{n:mkt}).n+'!','ok');
+        // (A226) os da resposta VALIDADA (era `data.data`: a variável não existe aqui, e o erro parava tudo daqui pra baixo)
+        ultimosIdsBling = orders.map(function(o){return String(o.id);});
+        // (A226) a página veio cheia: pode haver mais pedidos — não vai como lista confirmada pelo Bling (como o teto do pull geral)
+        syncToServer(!paginaCheia);
+        toast(novos+' pedido(s) novo(s) em '+(MKT[mkt]||{n:mkt}).n+'!'+(paginaCheia?' Pode haver mais — use 🔄 Buscar':''),paginaCheia?'warn':'ok');
         renderMktGrid();
         renderPkgList();
       } else {
@@ -650,7 +664,11 @@ function pullFromBlingMkt(mkt){
       }
     });
   })
-  .catch(function(){});
+  .catch(function(e){
+    // (A226) a atualização do cartão falhou no meio: DIZ (antes o erro sumia e a pessoa ficava com o "Verificando…")
+    console.warn('⚠ busca do cartão '+mkt+':',e&&e.message);
+    toast('⚠ Não consegui atualizar '+(MKT[mkt]||{n:mkt}).n+' — tente de novo','err');
+  });
 }
 
 function pullFromBling(){
