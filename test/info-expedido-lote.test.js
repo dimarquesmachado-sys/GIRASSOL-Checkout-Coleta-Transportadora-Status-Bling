@@ -24,7 +24,9 @@ const T = require('./_servidor.js');
     const bipe = (etiqueta, numero, time, ts, extra) => Object.assign({ etiqueta, mkt: 'ml', date: hoje, time, ts, user: 'ana', numero }, extra || {});
     const id = (b) => 'S_' + b.etiqueta + '_' + b.date + '_' + b.time + '|' + b.ts;
     const de = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)];
-    const mandar = async (corpo) => { const r = await s.pedir('POST', '/sync/scans', corpo, A); assert.deepStrictEqual([r.st, r.j], [200, { ok: true }], JSON.stringify(r)); };
+    /* (19/12, A197) o envio que traz `retiradas` recebe o recibo de cada uma (test/retirada-recibo.test.js) */
+    const mandar = async (corpo) => { const r = await s.pedir('POST', '/sync/scans', corpo, A);
+      assert.deepStrictEqual([r.st, r.j], [200, Object.assign({ ok: true }, Array.isArray(corpo.retiradas) && corpo.retiradas.length ? { retiradas_recibo: corpo.retiradas.map((i) => ({ id: i, estado: 'retirada' })) } : {})], JSON.stringify(r)); };
     let r = await s.pedir('POST', '/sync/packages', { packages: [pacote(5001, '70001', 'ETQ-1'), pacote(5002, '70002', 'ETQ-2')], confirmado: true, idsBling: [5001, 5002] }, A);
     assert.strictEqual(r.st, 200);
 

@@ -39,10 +39,15 @@ const T = require('./_servidor.js');
     const expedido = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)].bipado;
     const dados = async (t) => (await s.pedir('GET', '/sync/data', undefined, t || A)).j;
     const noServidor = async () => (await dados()).scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '@' + x.time + '#' + x.ts + (x.loteId ? '+lote' : '')).sort();
-    const mandar = async (token, corpo) => { const r = await s.pedir('POST', '/sync/scans', corpo, token); r.comChaves = !!(corpo && Array.isArray(corpo.removedKeys) && corpo.removedKeys.length); return r; };
+    const mandar = async (token, corpo) => { const r = await s.pedir('POST', '/sync/scans', corpo, token); r.comChaves = !!(corpo && Array.isArray(corpo.removedKeys) && corpo.removedKeys.length); r.retiradas = corpo && corpo.retiradas; return r; };
+    /* (19/12, A197) O RECIBO DAS RETIRADAS: o envio que traz `retiradas` recebe, uma a uma, o que houve — 'retirada' (guardada: o
+       normal), 'fechado' (ESSE bipe ja estava fechado num lote aqui: com o lote) ou 'invalida' (nao e identidade de bipe). Sem
+       repetir a mesma, e sem recibo pro que nem texto e. */
+    const reciboPadrao = (l) => { const visto = new Set(), o = []; (Array.isArray(l) ? l : []).forEach((i) => { if (typeof i !== 'string' || visto.has(i)) return; visto.add(i); o.push({ id: i, estado: (i.length <= 300 && /^S_.+\|\d{1,16}$/.test(i)) ? 'retirada' : 'invalida' }); }); return o; };
     const guardada = async (i) => ((await s.pedir('GET', '/admin/backup?k=' + T.ADMIN_KEY)).j.scansRetirados || {})[i];
     /* (19/12, A203) o envio que traz a lista antiga (`removedKeys` com chave) recebe o recibo dela (`chaves_atendidas`) — e só esse */
-    const ok = (r) => { assert.deepStrictEqual([r.st, r.j], [200, r.comChaves ? { ok: true, chaves_atendidas: true } : { ok: true }], JSON.stringify(r)); return r; };
+    const ok = (r, recibo) => { const rr = recibo || reciboPadrao(r.retiradas);
+      assert.deepStrictEqual([r.st, r.j], [200, Object.assign({ ok: true }, r.comChaves ? { chaves_atendidas: true } : {}, rr.length ? { retiradas_recibo: rr } : {})], JSON.stringify(r)); return r; };
 
     ok(await s.pedir('POST', '/sync/packages', { packages: [pacote(5001, '70001', 'ETQ-1'), pacote(5002, '70002', 'ETQ-2'), pacote(5003, '70003', 'ETQ-3'), pacote(5004, '70004', 'ETQ-4'), pacote(5005, '70005', 'ETQ-5'), pacote(5006, '70006', 'ETQ-6'), pacote(5007, '70007', 'ETQ-7')], confirmado: true, idsBling: [5001, 5002, 5003, 5004, 5005, 5006, 5007] }, A)
       .then((r) => ({ st: r.st, j: { ok: r.j.ok } })));
@@ -125,8 +130,10 @@ const T = require('./_servidor.js');
     /* e a retirada de um bipe que ja FECHOU num lote no servidor nao apaga nada — e a copia dele com lote continua entrando (e o mesmo) */
     const Y2 = bipe('ETQ-2', '70002', '11:30', 4500, { loteId: 'lote_ml_1b' });
     ok(await mandar(B, { scans: [Y2], removedKeys: [] }));
-    ok(await mandar(A, { scans: [], removedKeys: [], retiradas: [id(Y2)] }));
+    /* (A197) …e o aparelho que mandou a retirada FICA SABENDO: 'fechado', com o lote — nao 'retirada' (nada foi tirado) */
+    ok(await mandar(A, { scans: [], removedKeys: [], retiradas: [id(Y2)] }), [{ id: id(Y2), estado: 'fechado', lote: 'lote_ml_1b' }]);
     assert.deepStrictEqual((await noServidor()).filter((x) => /ETQ-2/.test(x)), ['ETQ-2@11:30#4500+lote'], 'o bipe de lote fechado fica');
+    ok(await mandar(A, { scans: [], removedKeys: [], retiradas: [id(Y2)] }), [{ id: id(Y2), estado: 'fechado', lote: 'lote_ml_1b' }]);   /* (de novo: a mesma resposta) */
     ok(await mandar(B, { scans: [Y2], removedKeys: [] }));
     assert.deepStrictEqual([(await noServidor()).filter((x) => /ETQ-2/.test(x)), await expedido(5002)], [['ETQ-2@11:30#4500+lote'], true], 'a copia do bipe que ja fechou aqui continua entrando (nao e recusada)');
 

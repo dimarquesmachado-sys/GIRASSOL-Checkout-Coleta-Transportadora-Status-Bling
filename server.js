@@ -2646,8 +2646,23 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     // como sempre e o aparelho recebe erro, pra mandar a retirada de novo.
     let barrados = 0;
     const novas = new Set(), aTirar = [], comLoteBarrados = [];
+    // 19/12 (auditoria do Codex A197 — "Cancelar uma bipagem deixa uma janela de até um ciclo de sincronização"): O RECIBO DE
+    // CADA RETIRADA. O aparelho passou a mandar a retirada NA HORA do toque e a guardar a intenção até o recibo dela chegar
+    // (antes bastava o 200) — e mostra na tela o que houve com cada uma:
+    //   · 'retirada' — está guardada no disco (e o bipe, se estava aqui aberto, saiu): a cópia dele não fecha lote nenhum;
+    //   · 'fechado'  — ESSE bipe já estava fechado num lote aqui (outro aparelho fechou antes de a retirada chegar) ou fechou
+    //                  e o dedup o tirou da lista (fechadosFora): lote fechado é registro — NADA foi tirado; vai o lote, pro
+    //                  aparelho avisar a pessoa e voltar a ter o registro. (Codex #57) "fechado" NÃO quer dizer entregue: o
+    //                  pacote retido com problema também ganha o lote no fechamento — o aviso diz só "em lote fechado";
+    //   · 'invalida' — a identidade não tem o formato de um bipe: nunca vai valer, o aparelho para de mandar.
+    // O recibo só vai na resposta 200 — a retirada que o disco recusou responde 500 (abaixo) e o aparelho manda de novo.
+    // 'retirada' vale com a RETIRADA no disco, mesmo se a gravação dos bipes falhar logo depois: ao subir, o bipe aberto que
+    // tem retirada guardada sai de novo (a limpeza do boot) — diferente da remoção comum (`remocoes`), que não deixa rastro.
+    const reciboRetiradas = [], vistas = new Set();
     if (Array.isArray(retiradas)) retiradas.slice(0, 500).forEach(id => {
-      if (!idDeRetiradaValido(id)) return;
+      if (typeof id !== 'string' || vistas.has(id)) return;
+      vistas.add(id);
+      if (!idDeRetiradaValido(id)) { if (id.length <= 1000) reciboRetiradas.push({ id, estado: 'invalida' }); return; }
       const k = id.slice(0, id.lastIndexOf('|'));
       const cur = map.get(k);
       const eEsse = !!(cur && cur.tipo !== 'lote' && !cur.loteId && scanIdOf(cur) === id);
@@ -2656,6 +2671,8 @@ app.post('/sync/scans', requireAuth, (req, res) => {
         novas.add(id);
       }
       if (eEsse) aTirar.push({ id, k });
+      const loteDele = (cur && cur.tipo !== 'lote' && cur.loteId && scanIdOf(cur) === id) ? cur.loteId : (fechadosFora[id] ? (fechadosFora[id].lote || '') : null);
+      reciboRetiradas.push(loteDele !== null ? { id, estado: 'fechado', lote: String(loteDele).slice(0, 80) } : { id, estado: 'retirada' });
     });
     const retiradaNaoGravou = novas.size > 0 && !saveScansRetirados();
     if (retiradaNaoGravou) novas.forEach(id => { delete scansRetirados[id]; });
@@ -2744,6 +2761,9 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     if (scansGravados && atendidas.length) recibo.remocoes_atendidas = atendidas;
     if (scansGravados && Array.isArray(removedKeys) && removedKeys.length) recibo.chaves_atendidas = true;
     if (!scansGravados && (atendidas.length || (Array.isArray(removedKeys) && removedKeys.length))) console.warn('⚠ sync/scans: os bipes não foram pro disco — as remoções deste envio NÃO foram confirmadas (o aparelho manda de novo)');
+    if (reciboRetiradas.length) recibo.retiradas_recibo = reciboRetiradas;   // (A197) — a que o disco recusou já respondeu 500 acima
+    const tarde = reciboRetiradas.filter(x => x.estado === 'fechado').length;
+    if (tarde) console.log('🔄 sync/scans: ' + tarde + ' retirada(s) chegaram TARDE — o bipe já estava fechado num lote aqui (nada foi tirado; o aparelho avisa)');
     if (comLoteBarrados.length || Object.keys(recibo).length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, recibo));
   }
   res.json({ ok: true });

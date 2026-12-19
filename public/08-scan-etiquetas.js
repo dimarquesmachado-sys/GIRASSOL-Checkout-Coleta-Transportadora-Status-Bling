@@ -576,6 +576,10 @@ function cancelarScan(etiqueta){
     }
   }
   svScans();
+  // 19/12 (auditoria do Codex A197): a retirada vai pro servidor NA HORA (12 › publicarRetiradas) — antes só ia no envio de
+  // 30 s, e nesse meio outro aparelho ainda fechava o lote com o pacote (o servidor não sabia da retirada). A intenção já
+  // está guardada no aparelho (registrarRetiradaScan, acima): se o envio não chegar, ela vai de novo até o recibo.
+  if(typeof publicarRetiradas==='function') publicarRetiradas();
   document.getElementById('confirmArea').classList.remove('show');
   document.getElementById('desfazerBar').classList.remove('show');
   beepError();

@@ -40,6 +40,17 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   25 min, trocar ou fechar o card) **não** usa isso, de propósito: um aparelho
   atrasado não pode apagar de vez o que outro está bipando agora. Bipe com
   `loteId` nunca é barrado nem apagado por retirada: lote fechado é registro.
+  **A retirada vai NA HORA do toque** (19/12, A197): `publicarRetiradas` (12)
+  manda só as identidades (`{ scans: [], retiradas }`, `keepalive`), sem esperar
+  o envio de 30 s nem o download — não é a base do aparelho, é a retirada de UM
+  bipe. A intenção fica em `retiradasScan` até o **recibo dela**
+  (`retiradas_recibo`, um por identidade: `retirada` = guardada no disco;
+  `fechado` = ESSE bipe já estava fechado num lote aqui, nada foi tirado, vai o
+  lote; `invalida`): um 200 sem o recibo **não** larga a intenção, e ela vai de
+  novo quando a tela ou a rede voltam, ao abrir o app e a cada ciclo. No
+  `fechado` o aparelho desfaz a remoção dele (o registro volta pelo download) e
+  guarda o aviso até o "Entendi" (`retiradasFechadas`). A tela diz o estado na
+  etiqueta `retPend` do topo ("em envio", "confirmada", "já fechado").
 - Fotos de etiqueta vão para o Supabase e o base64 local é descartado depois;
   o upload tem retry — **não remover o retry**.
 - Nada de "limpar", "resetar" ou "normalizar" dados existentes.
