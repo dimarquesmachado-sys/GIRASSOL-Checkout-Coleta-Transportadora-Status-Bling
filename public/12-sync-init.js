@@ -207,9 +207,12 @@ function syncToServer(confirmadoPeloBling,listaParcial){
   // continuariam mandando sem a lista e a remoção se perderia.
   // A lista de fantasmas SÓ vai quando a busca foi confirmada — o servidor ignora
   // sem confirmação, e mandar assim fazia a fila local ser limpa à toa.
-  // (A226, Codex #62) a busca de UM cartão (listaParcial) só viu uma loja: o servidor remove os `removidos` que não estão em
-  // `idsBling`, então a fila global de fantasmas NÃO vai nela — fica pra uma busca geral completa.
-  var removidosEnviados = (confirmadoPeloBling && !listaParcial) ? pkgsRemovidos.slice(0, 500) : [];
+  // (A226, Codex #62) a busca de UM cartão — ou de UM pedido (listaParcial) — só viu uma parte: o servidor remove os
+  // `removidos` que não estão em `idsBling`, então a fila global de fantasmas NÃO vai nela — fica pra uma busca geral
+  // completa. E o envio DIZ que a lista é parcial (`parcial`): o servidor só trata como "confirmado pelo Bling" os pedidos
+  // que ela trouxe (`idsBling`) — o resto da carga entra como num envio comum.
+  var parcial = !!(confirmadoPeloBling && listaParcial);
+  var removidosEnviados = (confirmadoPeloBling && !parcial) ? pkgsRemovidos.slice(0, 500) : [];
   // Envia só os bipes recentes — o servidor mescla e nunca apaga o que não veio,
   // então mandar os 10 mil de todo o histórico a cada 30s era peso puro (mesma
   // causa do incidente de 13/08, que eu tinha corrigido só do lado dos pedidos).
@@ -232,7 +235,7 @@ function syncToServer(confirmadoPeloBling,listaParcial){
 
   apiFetch('/sync/packages', {
     method: 'POST',
-    body: JSON.stringify({ packages: pkgHoje, confirmado: !!confirmadoPeloBling,
+    body: JSON.stringify({ packages: pkgHoje, confirmado: !!confirmadoPeloBling, parcial: parcial,
                            removidos: removidosEnviados, idsBling: ultimosIdsBling })
   }).then(function(r){
     // Só tira da lista o que o servidor confirmou ter recebido. Se a rede falhar,

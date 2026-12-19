@@ -221,6 +221,14 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   cancelada que vier na resposta não vira pacote). Os IDs mandados ao servidor
   são os da resposta validada; a página que veio cheia não vai como lista
   confirmada (`syncToServer(false)`); e erro na busca é dito na tela.
+  **A confirmação é do tamanho da lista** (Codex #62): a busca de UM cartão e o
+  "adicionar" de UM pedido vão como lista **parcial** (`syncToServer(true, true)`
+  → `parcial: true` no envio): sem a fila global de remoções (`pkgsRemovidos`
+  fica guardada pra busca geral completa), e o servidor (`/sync/packages`) só
+  trata como confirmado pelo Bling os pedidos que ela trouxe (`idsBling`) — o
+  resto da carga entra como num envio comum, e remoção nenhuma é aplicada.
+  Caminho novo que confirme com uma lista que não é a de Verificado inteira
+  manda a marca.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

@@ -2508,6 +2508,15 @@ app.post('/sync/packages', requireAuth, exigirRetiradas, (req, res) => {
     // usá-la deixaria um aparelho antigo ressuscitar o fantasma.
     const doBling = new Set(Array.isArray(req.body.idsBling) ? req.body.idsBling.map(String) : []);
     const voltouDeVerdade = (k) => !!confirmado && doBling.has(k);
+    // 19/12 (A226 — Codex #62: "não confirme remoções globais com a lista de um único cartão"): a busca de UM cartão (ou de
+    // UM pedido) manda `confirmado` com os IDs só da loja consultada — e o `confirmado` valia pra carga inteira: as remoções
+    // pendentes de uma busca geral anterior eram aplicadas (o pedido que tinha voltado a Verificado em OUTRA loja não está
+    // nos IDs deste cartão, e era excluído), e todo pacote da carga era mesclado como "confirmado pelo Bling" (troca de
+    // ciclo, FLEX rebaixado). O aparelho agora DIZ que a lista é parcial (`parcial`): a confirmação vale só pros pedidos
+    // que ela trouxe (`idsBling`); o resto da carga entra como num envio comum, e remoção nenhuma é aplicada — isso é da
+    // busca geral completa. Sem a marca (a busca geral; o aparelho com a tela antiga) é como sempre foi.
+    const parcial = req.body.parcial === true;
+    const confirmadoPra = (k) => !!confirmado && (!parcial || doBling.has(k));
 
     let novos = 0, atualizados = 0, bloqueados = 0;
     const coletaRecusada = [], coletaEsperando = [], adiadasAntes = new Map();
@@ -2541,7 +2550,7 @@ app.post('/sync/packages', requireAuth, exigirRetiradas, (req, res) => {
         if (pacotesSaidos[k]) { delete pacotesSaidos[k]; saveSaidos(); }
       }
       const atual = idx.get(k);
-      if (atual) { idx.set(k, mesclarPacote(atual, p, !!confirmado)); atualizados++; }
+      if (atual) { idx.set(k, mesclarPacote(atual, p, confirmadoPra(k))); atualizados++; }
       else { idx.set(k, p); novos++; }
     });
 
@@ -2554,7 +2563,7 @@ app.post('/sync/packages', requireAuth, exigirRetiradas, (req, res) => {
     // Remoção SÓ com lista explícita e busca confirmada pelo Bling.
     let removidosOk = 0;
     const remocaoRecusada = [];
-    if (confirmado && Array.isArray(removidos)) {
+    if (confirmado && !parcial && Array.isArray(removidos)) {   // (A226, Codex #62) a lista parcial não confirma remoção nenhuma
       removidos.forEach(id => {
         const k = String(id);
         if (doBling.has(k)) return;          // o Bling devolveu o pedido: não remove

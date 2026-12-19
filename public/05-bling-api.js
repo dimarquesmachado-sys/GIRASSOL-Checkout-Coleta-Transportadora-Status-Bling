@@ -509,7 +509,7 @@ function adicionarPedidoBling(blingId){
   // O Bling devolveu ESTE pedido agora: autoriza o servidor a aceitá-lo mesmo se
   // ele tiver lápide (foi removido antes e voltou).
   ultimosIdsBling = [String(o.id)];
-  syncToServer(true);
+  syncToServer(true,true);   // (A226, Codex #62) o Bling confirmou UM pedido: a confirmação vale pra ele, e a fila global de remoções não vai junto
   renderMktGrid();
   fecharModal();
   toast('✅ Pedido '+o.numero+' adicionado!','ok');
