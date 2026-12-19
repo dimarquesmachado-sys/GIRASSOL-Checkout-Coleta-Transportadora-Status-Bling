@@ -190,6 +190,7 @@ var packagesHistorico = [];
 function syncToServer(confirmadoPeloBling){
   if(!baseConfiavel){
     console.warn('⚠ syncToServer ignorado: ainda não houve download bem-sucedido do servidor');
+    publicarRetiradas();   // (19/12, A197) a base não vai — mas a retirada feita por uma pessoa vai mesmo assim, sozinha (abaixo)
     return;
   }
   // ENVIA SÓ OS PACOTES RECENTES (13/08). Antes ia a lista inteira + o histórico
@@ -242,6 +243,8 @@ function syncToServer(confirmadoPeloBling){
 
   // 13/12 — as retiradas feitas por uma pessoa neste aparelho (03-storage-helpers-som.js): vão até o servidor
   // confirmar que guardou; o que não foi confirmado vai de novo no próximo envio.
+  // 19/12 (A197): elas também vão sozinhas, na hora do toque (publicarRetiradas, abaixo); aqui continuam indo junto com os
+  // bipes (o servidor guarda a retirada ANTES de juntar o envio, com o resumo do bipe), e só saem da lista com o RECIBO.
   var retiradasEnviadas = retiradasScan.slice();
   // 19/12 (A203): as remoções vão pela identidade do bipe (`remocoes`) e saem da lista quando o servidor confirma; as chaves
   // antigas (`removedKeys`) vão até o servidor confirmar que aplicou E gravou (`chaves_atendidas`) — aí a lista delas esvazia
@@ -266,12 +269,10 @@ function syncToServer(confirmadoPeloBling){
         removedScanKeys = removedScanKeys.filter(function(k){ return chavesEnviadas.indexOf(k) === -1; });
         sv('expv5_removed_keys', removedScanKeys);
       }
+      // (A197) o recibo das retiradas: sai da lista só a que o servidor respondeu — e a tela mostra o que houve
+      if(d) tratarReciboRetiradas(d.retiradas_recibo);
     }).catch(function(){});
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
-    if(retiradasEnviadas.length){
-      retiradasScan = retiradasScan.filter(function(id){ return retiradasEnviadas.indexOf(id) === -1; });
-      sv('expv5_retiradas', retiradasScan);
-    }
   }).catch(function(){});
 
   if(activeState){
@@ -289,6 +290,101 @@ function syncToServer(confirmadoPeloBling){
       })
     }).catch(function(){});
   }
+}
+
+// ═══ A RETIRADA VAI NA HORA (19/12/2026 — auditoria do Codex A197: "Cancelar uma bipagem deixa uma janela de até um ciclo
+// de sincronização") ═══
+// O caso: o X (ou o Desfazer) tirava o pacote da tela e guardava a intenção no aparelho — mas ela só ia pro servidor no
+// envio de 30 s. Nesse meio o servidor não sabia da retirada, e outro aparelho fechava o lote COM o pacote.
+// Agora:
+//   · publicarRetiradas — manda SÓ as identidades das retiradas pendentes, na hora do toque (08 › cancelarScan). É um envio
+//     pequeno e `keepalive` (o navegador termina de mandar mesmo se a tela apagar logo depois do toque). Não publica a base
+//     deste aparelho (bipes e pacotes continuam esperando o download — `baseConfiavel`): só a retirada, que é de UM bipe;
+//   · a intenção fica guardada até o RECIBO dela (03 › aplicarReciboRetiradas); sem recibo vai de novo: quando a tela
+//     volta, quando a rede volta, ao abrir o app e em cada ciclo de sincronização;
+//   · a tela diz em que pé está (a etiqueta `retPend`, no topo, e o aviso que passa embaixo): "em envio", "confirmada" e,
+//     quando o pacote já tinha sido fechado num lote em outro aparelho antes de a retirada chegar, "já fechado" — com o
+//     aviso que fica até a pessoa tocar em "Entendi" (o pacote consta como ENTREGUE naquele lote).
+var _retiradaIndo=false, _retiradaDeNovo=false, _retiradaConfirmadaAte=0;
+function publicarRetiradas(){
+  if(!retiradasScan.length||!sessionToken){ mostrarRetiradas(); return; }   // (sem sessão — a tela de login: vai ao entrar)
+  if(_retiradaIndo){ _retiradaDeNovo=true; return; }   // um envio por vez; o que entrou no meio vai no seguinte
+  _retiradaIndo=true;
+  var corpo=JSON.stringify({ scans: [], retiradas: retiradasScan.slice() });
+  var fim=function(){ _retiradaIndo=false; if(_retiradaDeNovo){ _retiradaDeNovo=false; publicarRetiradas(); } };
+  mostrarRetiradas();
+  // (o corpo de um pedido keepalive tem teto de 64 KB no navegador: a lista inteira de 300 não chega perto)
+  apiFetch('/sync/scans', { method: 'POST', keepalive: corpo.length < 60000, body: corpo })
+  .then(function(r){ return (r && r.ok && typeof r.json==='function') ? r.json() : null; })
+  .then(function(d){ if(d) tratarReciboRetiradas(d.retiradas_recibo); fim(); })
+  .catch(function(){ fim(); });
+}
+// o recibo (de qualquer um dos dois envios): acerta as listas (03) e diz na tela o que houve
+function tratarReciboRetiradas(lista){
+  var r=aplicarReciboRetiradas(lista);
+  if(r.confirmadas){
+    _retiradaConfirmadaAte=Date.now()+8000;
+    setTimeout(mostrarRetiradas,8200);
+    if(typeof toast==='function') toast('✓ '+(r.confirmadas>1?r.confirmadas+' retiradas confirmadas':'Retirada confirmada')+' no servidor','ok');
+  }
+  if(r.fechadas.length){
+    if(typeof beepError==='function') beepError();
+    if(typeof toast==='function') toast('⚠ '+r.fechadas.map(function(a){ return a.numero; }).join(', ')+': JÁ ESTAVA FECHADO em lote em outro aparelho — NÃO foi retirado','err');
+    verRetiradasFechadas();
+    // o registro do lote e o pacote como o servidor tem (coletado) voltam pra cá
+    loadFromServer(function(){ if(typeof renderMktGrid==='function') renderMktGrid(); if(typeof updateBadge==='function') updateBadge(); if(activeMkt&&typeof renderPkgList==='function') renderPkgList(); });
+  }
+  mostrarRetiradas();
+}
+function mostrarRetiradas(){
+  if(typeof document==='undefined') return;
+  var el=document.getElementById('retPend'); if(!el||!el.style) return;
+  // UMA coisa por vez, a mais grave na frente, em poucas letras (o topo do celular não tem espaço — "sem exagero de espaço"):
+  // o "já fechado" (pede o toque) > o "em envio" > o "confirmada" (some sozinho). O texto inteiro vai no aviso e no title.
+  var nF=retiradasFechadas.length, nE=retiradasScan.length;
+  var txt=nF?'⚠ '+nF+' já fechado'+(nF>1?'s':''):(nE?'↩ '+nE+' em envio':(Date.now()<_retiradaConfirmadaAte?'✓ confirmada':''));
+  var cor=nF?'rd':(nE?'am':'gr');
+  el.style.display=txt?'inline-block':'none';
+  el.textContent=txt;
+  el.style.background='var(--'+cor+'2)'; el.style.color='var(--'+cor+')'; el.style.borderColor='var(--'+cor+'3)';
+  el.style.cursor=nF?'pointer':'default';
+  el.title=nF?'Toque pra ver: '+nF+' pacote(s) que já estavam fechados em lote em outro aparelho quando a sua retirada chegou'+(nE?' (e '+nE+' retirada(s) ainda em envio)':'')
+    :(nE?nE+' retirada(s) de bipe em envio: esperando o servidor confirmar':(txt?'Retirada confirmada: o servidor guardou':''));
+}
+function horaDoLote(lote){   // 'lote_<mkt>_<ms>' → "HH:MM" (o que não tem a hora: '')
+  var t=String(lote||''), ms=Number(t.slice(t.lastIndexOf('_')+1));
+  if(!(ms>0)) return '';
+  try{ return new Date(ms).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'}); }catch(e){ return ''; }
+}
+function verRetiradasFechadas(){
+  if(!retiradasFechadas.length||typeof openModal!=='function') return;
+  if(document.querySelector&&document.querySelector('[data-retiradas-fechadas]')) return;   // o aviso já está aberto (o que chegou depois fica na etiqueta)
+  var ate=Date.now();   // o "Entendi" vale pro que ESTE aviso mostrou — o que chegar depois continua avisando
+  var esc=function(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+  var n=retiradasFechadas.length;
+  // (o quadro é estreito também no notebook, e o botão é do tamanho do texto: "sem exagero de espaço")
+  openModal('<div style="padding:20px;max-width:440px;margin:0 auto" data-retiradas-fechadas="1">'+
+    '<div style="font-size:16px;font-weight:800;color:var(--rd);margin-bottom:8px">⚠ '+n+(n>1?' pacotes NÃO retirados':' pacote NÃO retirado')+'</div>'+
+    '<div style="font-size:13px;color:var(--tm);margin-bottom:10px">Quando a sua retirada chegou, o lote já tinha sido <b>fechado em outro aparelho</b> com '+(n>1?'eles. Constam':'ele. Consta')+' como <b>ENTREGUE</b>:</div>'+
+    retiradasFechadas.map(function(a){ var h=horaDoLote(a.lote); return '<div style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--rd);padding:6px 0;border-bottom:1px solid var(--b1)">• '+esc(a.numero)+(h?' <span style="font-size:11px;font-weight:400;color:var(--tm)">lote fechado às '+esc(h)+'</span>':'')+'</div>'; }).join('')+
+    '<div style="font-size:12px;color:var(--tm);margin-top:10px">Se o pacote NÃO foi no carro, avise o responsável.</div>'+
+    '<div style="text-align:right;margin-top:14px"><button onclick="entendiRetiradasFechadas('+ate+')" style="padding:10px 26px;background:var(--rd);color:#fff;border:none;border-radius:8px;font-weight:800;font-size:14px;cursor:pointer">Entendi</button></div>'+
+    '</div>');
+}
+function entendiRetiradasFechadas(ate){
+  retiradasFechadas=retiradasFechadas.filter(function(a){ return Number(a&&a.em)>Number(ate); });   // fica só o que chegou depois
+  sv('expv5_retiradas_fechadas',retiradasFechadas);
+  if(typeof closeTopModal==='function') closeTopModal();
+  mostrarRetiradas();
+}
+// O celular suspenso logo depois do toque: o envio da hora é keepalive (sai mesmo com a tela apagada); e se não saiu (sem
+// rede, o sistema congelou a página antes), a intenção guardada vai assim que a tela ou a rede voltam — sem esperar o ciclo
+// de 30 s, que o navegador atrasa (ou para) com a tela apagada.
+if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('visibilitychange',function(){ publicarRetiradas(); });
+if(typeof window!=='undefined'&&window.addEventListener){
+  window.addEventListener('pagehide',function(){ publicarRetiradas(); });
+  window.addEventListener('pageshow',function(){ publicarRetiradas(); });
+  window.addEventListener('online',function(){ publicarRetiradas(); });
 }
 
 // 16/12/2026 (auditoria do Codex A218: "O aparelho dá por confiável uma resposta HTTP de erro"): só é download a resposta 200
@@ -593,6 +689,7 @@ function initApp(){
   if(cleaned){sv('expv5_pkgs',packages); console.log('🧹 localStorage limpo');}
   document.getElementById('userChip').textContent='👤 '+currentUser;
   if(typeof mostrarDespachosPendentes==='function') mostrarDespachosPendentes();   // (A220) o despacho guardado aparece mesmo sem rede
+  publicarRetiradas();   // (A197) a retirada guardada sem recibo (o app fechou ou a tela apagou antes): vai agora, e a tela diz
   enviarFotosPendentes();   // (A221) as fotos guardadas no aparelho (até de antes de recarregar)
   renderMktGrid(); updateBadge();
   // 1. BAIXA o servidor PRIMEIRO e faz o merge (ordem corrigida em 11/08).
