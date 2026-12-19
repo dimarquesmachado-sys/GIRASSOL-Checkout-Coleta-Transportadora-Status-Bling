@@ -304,7 +304,7 @@ function syncToServer(confirmadoPeloBling){
 //     volta, quando a rede volta, ao abrir o app e em cada ciclo de sincronização;
 //   · a tela diz em que pé está (a etiqueta `retPend`, no topo, e o aviso que passa embaixo): "em envio", "confirmada" e,
 //     quando o pacote já tinha sido fechado num lote em outro aparelho antes de a retirada chegar, "já fechado" — com o
-//     aviso que fica até a pessoa tocar em "Entendi" (o pacote consta como ENTREGUE naquele lote).
+//     aviso que fica até a pessoa tocar em "Entendi" (o pacote consta em lote fechado, sem afirmar entrega: pode ser problema/retido).
 var _retiradaIndo=false, _retiradaDeNovo=false, _retiradaConfirmadaAte=0;
 function publicarRetiradas(){
   if(!retiradasScan.length||!sessionToken){ mostrarRetiradas(); return; }   // (sem sessão — a tela de login: vai ao entrar)
@@ -365,7 +365,7 @@ function verRetiradasFechadas(){
   // (o quadro é estreito também no notebook, e o botão é do tamanho do texto: "sem exagero de espaço")
   openModal('<div style="padding:20px;max-width:440px;margin:0 auto" data-retiradas-fechadas="1">'+
     '<div style="font-size:16px;font-weight:800;color:var(--rd);margin-bottom:8px">⚠ '+n+(n>1?' pacotes NÃO retirados':' pacote NÃO retirado')+'</div>'+
-    '<div style="font-size:13px;color:var(--tm);margin-bottom:10px">Quando a sua retirada chegou, o lote já tinha sido <b>fechado em outro aparelho</b> com '+(n>1?'eles. Constam':'ele. Consta')+' como <b>ENTREGUE</b>:</div>'+
+    '<div style="font-size:13px;color:var(--tm);margin-bottom:10px">Quando a sua retirada chegou, o lote já tinha sido <b>fechado em outro aparelho</b> com '+(n>1?'eles. Constam':'ele. Consta')+' em <b>lote fechado</b> (confira no Bling se foi despachado):</div>'+
     retiradasFechadas.map(function(a){ var h=horaDoLote(a.lote); return '<div style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--rd);padding:6px 0;border-bottom:1px solid var(--b1)">• '+esc(a.numero)+(h?' <span style="font-size:11px;font-weight:400;color:var(--tm)">lote fechado às '+esc(h)+'</span>':'')+'</div>'; }).join('')+
     '<div style="font-size:12px;color:var(--tm);margin-top:10px">Se o pacote NÃO foi no carro, avise o responsável.</div>'+
     '<div style="text-align:right;margin-top:14px"><button onclick="entendiRetiradasFechadas('+ate+')" style="padding:10px 26px;background:var(--rd);color:#fff;border:none;border-radius:8px;font-weight:800;font-size:14px;cursor:pointer">Entendi</button></div>'+

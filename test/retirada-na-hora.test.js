@@ -171,7 +171,7 @@ function tela(jaGuardado) {
   assert.deepStrictEqual([av.length, av[0].id, av[0].etiqueta, av[0].numero, av[0].lote, t.salvo('expv5_retiradas_fechadas').length], [1, id(B1), 'E1', '70001', LOTE, 1], 'o aviso fica guardado no aparelho, com o número do pedido e o lote');
   assert.deepStrictEqual([t.pill(), t.baixou.length], [{ texto: '⚠ 1 já fechado', mostra: 'inline-block', fundo: 'var(--rd2)', cursor: 'pointer' }, 1], 'a tela diz "já fechado" (em vermelho, tocável) e o app baixa o que o servidor tem');
   assert.ok(t.avisos.some((a) => a[1] === 'err' && /70001/.test(a[0]) && /JÁ ESTAVA FECHADO/.test(a[0])), 'e avisa na hora: ' + JSON.stringify(t.avisos));
-  assert.ok(t.modais.length === 1 && /70001/.test(t.modais[0].html) && /1 pacote NÃO retirado</.test(t.modais[0].html) && /fechado em outro aparelho/.test(t.modais[0].html) && /lote fechado às 14:05/.test(t.modais[0].html) && /ENTREGUE/.test(t.modais[0].html),
+  assert.ok(t.modais.length === 1 && /70001/.test(t.modais[0].html) && /1 pacote NÃO retirado</.test(t.modais[0].html) && /fechado em outro aparelho/.test(t.modais[0].html) && /lote fechado às 14:05/.test(t.modais[0].html) && /confira no Bling/.test(t.modais[0].html) && !/ENTREGUE/.test(t.modais[0].html),
     'o aviso abre sozinho, com o pedido, a hora do lote e o que significa: ' + (t.modais[0] && t.modais[0].html));
   /* outro "já fechado" chega com o aviso aberto: entra na etiqueta, sem abrir outro aviso por cima */
   t.responde(() => resp(200, { ok: true, retiradas_recibo: [{ id: id(B2), estado: 'fechado', lote: LOTE }] }));
