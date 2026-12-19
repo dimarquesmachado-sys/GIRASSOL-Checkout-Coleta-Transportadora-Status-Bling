@@ -224,6 +224,10 @@ const T = require('./_servidor.js');
     await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(X14)] }, A);
     assert.ok(await esperar(async () => (await fila()).indexOf('9814') === -1, 10000), 'a fila largou o 9814');
     assert.deepStrictEqual([patchesDe(9814), situacao(9814)], [0, 24], 'a fila: a retirada chegou durante a leitura — o PATCH não saiu (o achado do Codex)');
+    /* (18/12, auditoria A346) e saiu NESTE processamento, como desfecho — não como "falha temporária" que a rodada seguinte
+       (5 min) limparia: o servidor diz que largou durante a leitura e nunca contou tentativa pra ele */
+    assert.ok(/Despacho do #9814 largado da fila: o bipe dele foi retirado em outro aparelho durante a leitura do pedido/.test(s.saida()), 'a entrada saiu no mesmo processamento em que o PATCH foi vetado');
+    assert.ok(!/Falha despacho #9814/.test(s.saida()), 'a retirada não é contada como falha temporária do despacho');
     /* o plano B: o PATCH pelo proxy lê o pedido (no veto) — e a retirada chega durante a leitura */
     const planoB = s.pedir('PATCH', '/bling/pedidos/vendas/9815/situacoes/743515?lote=lote_ml_801&bipe=' + encodeURIComponent(id(X15)), undefined, B);
     assert.ok(await lendo(9815), 'o plano B está lendo o 9815 no Bling');

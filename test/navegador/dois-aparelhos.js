@@ -17,7 +17,9 @@
      8. (14/12, revisao do Codex de 14/12) o LOTE FECHADO SOBRE A COPIA VELHA: o 2o celular, sem saber da retirada (o download
         falha), fecha o lote — o servidor diz que o pacote foi tirado e o lote NAO fecha; fechado de novo, vai sem ele. E quando
         nem a conferencia responde (fecha sem ela), o servidor recusa o bipe com lote e o despacho, e o celular devolve o pacote
-        pra pendente. Em nenhum dos dois o pedido aparece como expedido.
+        pra pendente. Em nenhum dos dois o pedido aparece como expedido. (18/12, A347: com os dados só dele — a Eva);
+     9. (18/12, auditoria do Codex A347) a restauracao com pendencia antiga, a parte: o celular novo retoma o pacote que ficou
+        no lote em andamento, o app diz o que retomou, e o fechamento o leva.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -174,19 +176,25 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
       'o 2º celular ficou com o bipe NOVO (o antigo saiu) e o pacote continua no lote em andamento dele');
     await C.abrir(); await C.p.waitForTimeout(2500);
     assert.deepStrictEqual([await doPacote(C), (await C.estado()).sessao], [[T1 + 20000], ['ETQ-2']], 'e reiniciando, também');
-    /* ═══ 8 — (14/12, revisão do Codex de 14/12) O LOTE FECHADO SOBRE A CÓPIA VELHA. Dois celulares da Ana: o E bipa três; o F restaura
-       a coleta com os três; o E tira o 5011; o F volta com o download falhando e fecha o lote ═══ */
+    /* ═══ 8 — (14/12, revisão do Codex de 14/12) O LOTE FECHADO SOBRE A CÓPIA VELHA. Dois celulares da MESMA pessoa: o E bipa três; o F
+       restaura a coleta com os três; o E tira o 5011; o F volta com o download falhando e fecha o lote.
+       (18/12, auditoria do Codex A347) A pessoa aqui é a EVA, que não tem nada em andamento: o cenário 7 termina com o pacote 5002
+       no lote da Ana (de propósito), e um celular novo da Ana o restaurava — o fechamento levava o 5002 junto com o 5012 e o 5013,
+       e o teste comparava só as etiquetas novas. Agora o cenário tem os dados dele, e compara a coleta INTEIRA antes de fechar.
+       A restauração com pendência antiga é o cenário 9, à parte ═══ */
+    const tEva = await s.entrar('eva');
     await s.pedir('POST', '/sync/packages', { packages: [pac(5011, '70011', 'ETQ-11', 'Rui Alves'), pac(5012, '70012', 'ETQ-12', 'Lia Rocha'), pac(5013, '70013', 'ETQ-13', 'Davi Neri')], confirmado: true, idsBling: [5011, 5012, 5013] }, tAna);
     const info = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)];
-    const E = await aparelho('ana', tAna);
-    await E.p.waitForTimeout(2500);   /* (a restauração da coleta da Ana — 300 ms + o reaplicar de 1,5 s — antes de mexer) */
-    await E.p.evaluate(() => { if (activeMkt) closeColeta(); lastCode = ''; });
+    const E = await aparelho('eva', tEva);
+    await E.p.waitForTimeout(2500);   /* (o tempo da restauração — 300 ms + o reaplicar de 1,5 s — antes de mexer) */
+    assert.deepStrictEqual([(await E.estado()).sessao, (await E.estado()).mkt || ''], [[], ''], 'a Eva começa sem coleta nenhuma em andamento (nada herdado dos cenários de antes)');
+    await E.p.evaluate(() => { lastCode = ''; });
     await E.card('ml'); await E.p.waitForTimeout(300);
     for (const c of ['ETQ-11', 'ETQ-12', 'ETQ-13']) { await E.p.evaluate(() => { lastCode = ''; }); await E.bipar(c); await E.p.waitForTimeout(300); }
     await E.sincronizar();
-    const F = await aparelho('ana', tAna);
+    const F = await aparelho('eva', tEva);
     await F.p.waitForTimeout(2500);
-    assert.deepStrictEqual((await F.estado()).sessao.filter((x) => /ETQ-1\d/.test(x)).sort(), ['ETQ-11', 'ETQ-12', 'ETQ-13'], 'o F restaurou a coleta com os três');
+    assert.deepStrictEqual((await F.estado()).sessao.slice().sort(), ['ETQ-11', 'ETQ-12', 'ETQ-13'], 'o F restaurou a coleta com os três — e só eles (a coleta inteira)');
     await F.ctx.setOffline(true);
     await E.p.evaluate(() => cancelarScan('ETQ-11')); await E.sincronizar();
     assert.strictEqual((await info(5011)).bipado, false, 'o E tirou o 5011');
@@ -199,7 +207,7 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     const nLotes = await lotesF();
     await fechar(); await F.p.waitForTimeout(800);
     const avisoF = await F.p.evaluate(() => Array.from(document.querySelectorAll('#toasts .toast')).map((t) => t.textContent).join(' | '));
-    assert.deepStrictEqual([await lotesF(), despachos.length, (await F.estado()).sessao.filter((x) => /ETQ-1\d/.test(x)).sort(), /Lote NÃO fechado/.test(avisoF)], [nLotes, 0, ['ETQ-12', 'ETQ-13'], true],
+    assert.deepStrictEqual([await lotesF(), despachos.length, (await F.estado()).sessao.slice().sort(), /Lote NÃO fechado/.test(avisoF)], [nLotes, 0, ['ETQ-12', 'ETQ-13'], true],
       'o lote NÃO fechou sobre o pacote tirado: ele saiu do lote do F, com o aviso — ' + avisoF);
     if (OUT) await F.p.screenshot({ path: path.join(OUT, '8-lote-nao-fechou.png') });
     await fechar(); await F.p.waitForTimeout(1200);
@@ -226,6 +234,23 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     assert.deepStrictEqual([p14, (await info(5014)).coletado, (await info(5014)).bipado], [{ status: 'pendente', bipes: 0 }, false, false],
       'sem a conferência o lote fechou — e o servidor recusou o bipe com lote: o F devolveu o 5014 pra pendente, largou o bipe velho, e ele não aparece como expedido');
     if (OUT) await F.p.screenshot({ path: path.join(OUT, '8b-recusado-volta.png') });
+
+    /* ═══ 9 — (18/12, auditoria do Codex A347) A RESTAURAÇÃO COM PENDÊNCIA ANTIGA, à parte: o pacote 5002 ficou no lote em andamento
+       da Ana no cenário 7 (bipado, sem fechar). Um celular NOVO dela abre o app: a coleta volta com ele, o app DIZ o que está
+       retomando, e o fechamento leva esse pacote — é a regra do galpão (a limpeza automática não é retirada: AGENTS.md) ═══ */
+    assert.deepStrictEqual([await noServidor().then((l) => l.filter((x) => x === 'ETQ-2/ana')), await expedido(5002)], [['ETQ-2/ana'], true], 'o 5002 segue bipado e aberto no servidor, da Ana');
+    const G = await aparelho('ana', tAna);
+    const avisosG = () => G.p.evaluate(() => Array.from(document.querySelectorAll('#toasts .toast')).map((t) => t.textContent).join(' | '));
+    let avisoG = await avisosG();
+    await G.p.waitForTimeout(2500);
+    avisoG += ' | ' + await avisosG();
+    assert.deepStrictEqual([(await G.estado()).sessao, (await G.estado()).mkt], [['ETQ-2'], 'ml'], 'o celular novo da Ana retomou a coleta em andamento, com o pacote que estava nela');
+    assert.ok(/Coleta restaurada: 1 pacotes bipados/.test(avisoG), 'o app diz o que está retomando: ' + avisoG);
+    const despachosG = [];
+    G.p.on('request', (rq) => { if (/\/despachar$/.test(rq.url())) despachosG.push(JSON.parse(rq.postData() || '{}')); });
+    await G.p.evaluate(() => { encerrandoParcial = true; fotosVeiculo = ['f1', 'f2', 'f3']; finalizeColeta(); });
+    await G.p.waitForTimeout(1500);
+    assert.deepStrictEqual(despachosG.map((d) => d.blingIds.map(String).sort()), [['5002']], 'e o fechamento leva o pacote retomado — e só ele');
 
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
     console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular; (14/12) o lote não fecha sobre a cópia velha, e o fechado sem a conferência é recusado e volta pra pendente');

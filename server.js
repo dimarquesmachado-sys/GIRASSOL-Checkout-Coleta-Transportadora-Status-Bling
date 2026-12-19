@@ -1519,8 +1519,21 @@ async function processarFilaDespacho() {
           // 429/408/5xx = instabilidade. Nenhum deles é motivo pra desistir do pedido.
           else if (r.status === 401 || r.status === 429 || r.status === 408 || r.status >= 500) transitorio = true;
         }
-      } catch (e) { erro = e.message; transitorio = true; } // rede/timeout = temporário (e o bipe retirado na espera: o PATCH não
-                                                             // saiu, e a próxima rodada larga a entrada sem ler — acima)
+      } catch (e) {
+        // (18/12, auditoria do Codex A346) o bipe retirado DURANTE a leitura não é falha de rede: é o desfecho desta operação.
+        // Antes ele caía como "temporário" e a entrada ficava na fila até a rodada seguinte (normalmente 5 min) largá-la — o
+        // teste que esperava 10 s falhava de vez em quando, e a fila mostrava como pendente o que já não ia sair. Agora sai
+        // NESTE processamento, sem PATCH e sem contar tentativa. Conferido de novo com a entrada como está agora: se ela ganhou
+        // o bipe de uma coleta nova nesse meio, não é mais "só retirado" — fica, e a próxima rodada a despacha.
+        if (e && e.bipeRetirado && entradaDeBipeRetirado(despachoFila.find(x => x.id === item.id) || item)) {
+          despachoFila = despachoFila.filter(x => x.id !== item.id);
+          console.warn('↩ Despacho do #' + item.id + ' largado da fila: o bipe dele foi retirado em outro aparelho durante a leitura do pedido');
+          saveDespachoFila();
+          await soltaEEspera();
+          continue;
+        }
+        erro = e.message; transitorio = true;   // rede/timeout = temporário
+      }
 
       if (sucesso) {
         // (15/12, A202) o recibo da operação: os lotes e os bipes da entrada como está agora

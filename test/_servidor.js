@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const RAIZ = path.join(__dirname, '..');
-const USERS = 'ana:senha-da-ana,bia:senha-da-bia';
+const USERS = 'ana:senha-da-ana,bia:senha-da-bia,eva:senha-da-eva';   /* (18/12, A347) a Eva: um usuário só dela, pra cenário que não pode herdar a coleta em andamento de outro */
 const ADMIN_KEY = 'chave-do-teste';
 
 function portaLivre() {
