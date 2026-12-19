@@ -240,6 +240,16 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   servidor, o proxy não troca mais o corpo ilegível de uma LEITURA por `{}` com o
   status do Bling: sai **502** (`resposta_ilegivel`); o despacho (resposta sem
   corpo) fica como era.
+- **A confirmação e os IDs vêm da mesma consulta** (19/12, A228): quem confirma
+  entrega a lista que o Bling devolveu NAQUELA consulta —
+  `syncToServer(confirmado, parcial, idsDaConsulta)` (12). Não há mais a variável
+  solta (`ultimosIdsBling`): a busca que vinha vazia de verdade mandava a remoção
+  do último pendente junto com os IDs da busca anterior, o servidor ficava com a
+  confirmação e o download trazia o pedido de volta. A lista vazia vai como
+  `[]`; confirmação sem a lista **não é confirmação** (vai como envio comum, sem
+  remoção); o envio comum não leva lista. A busca vazia concluída também leva a
+  remoção que ainda está na fila (o envio dela falhou). Caminho novo que
+  confirme passa a lista da consulta dele.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

@@ -508,8 +508,9 @@ function adicionarPedidoBling(blingId){
   sv('expv5_pkgs',packages);
   // O Bling devolveu ESTE pedido agora: autoriza o servidor a aceitá-lo mesmo se
   // ele tiver lápide (foi removido antes e voltou).
-  ultimosIdsBling = [String(o.id)];
-  syncToServer(true,true);   // (A226, Codex #62) o Bling confirmou UM pedido: a confirmação vale pra ele, e a fila global de remoções não vai junto
+  // (A226, Codex #62) o Bling confirmou UM pedido: a confirmação vale pra ele, e a fila global de remoções não vai junto
+  // (A228) …e a lista da consulta vai NO envio (era uma variável solta)
+  syncToServer(true,true,[String(o.id)]);
   renderMktGrid();
   fecharModal();
   toast('✅ Pedido '+o.numero+' adicionado!','ok');
@@ -637,9 +638,9 @@ function pullFromBlingMkt(mkt){
       if(novos>0){
         // IDs que ESTA busca do marketplace devolveu — mesma lógica do pull geral.
         // (A226) os da resposta VALIDADA (era `data.data`: a variável não existe aqui, e o erro parava tudo daqui pra baixo)
-        ultimosIdsBling = orders.map(function(o){return String(o.id);});
         // (A226) a página veio cheia: pode haver mais pedidos — não vai como lista confirmada pelo Bling (como o teto do pull geral)
-        syncToServer(!paginaCheia,true);   // (Codex #62) lista de UMA loja: não leva a fila global de remoções
+        // (Codex #62) lista de UMA loja: não leva a fila global de remoções · (A228) os IDs vão NO envio, com a confirmação
+        syncToServer(!paginaCheia,true,orders.map(function(o){return String(o.id);}));
         toast(novos+' pedido(s) novo(s) em '+(MKT[mkt]||{n:mkt}).n+'!'+(paginaCheia?' Pode haver mais — use 🔄 Buscar':''),paginaCheia?'warn':'ok');
         renderMktGrid();
         renderPkgList();
@@ -747,12 +748,16 @@ function pullFromBling(){
         });
         sv('expv5_pkgs_removidos', pkgsRemovidos);
         packages=packages.filter(function(p){return !(p.status==='pendente'&&p.date===todayStr());});
-        if(packages.length!==antesF){
-          sv('expv5_pkgs',packages);
+        // (A228) …ou há remoção que ainda não chegou no servidor (o envio dela falhou): esta consulta, vazia e concluída,
+        // também a confirma — sem isto ela só ia de novo numa busca que trouxesse pedido
+        if(packages.length!==antesF || pkgsRemovidos.length){
+          if(packages.length!==antesF) sv('expv5_pkgs',packages);
           // Também é remoção CONFIRMADA pelo Bling (buscaOk já é true aqui):
           // avisa o servidor pra não aplicar o freio anti-apagamento.
-          syncToServer(true);
-          console.log('🧹 '+(antesF-packages.length)+' pendente(s) fantasma removido(s) — não estavam mais em Verificado no Bling');
+          // (A228) a lista DESTA consulta é vazia — e é ela que vai: antes iam os IDs da busca anterior (o pedido removido
+          // ia também como "o Bling devolveu", o servidor não o removia, e o download o trazia de volta)
+          syncToServer(true,false,[]);
+          if(packages.length!==antesF) console.log('🧹 '+(antesF-packages.length)+' pendente(s) fantasma removido(s) — não estavam mais em Verificado no Bling');
         }
       }
       var temHoje=packages.filter(function(p){return p.date===todayStr();}).length>0;
@@ -1009,8 +1014,8 @@ function pullFromBling(){
     // legítima de fantasma. Marca confirmado p/ o servidor não aplicar o freio.
     // Manda também os IDs que o BLING devolveu: é isso que autoriza o servidor a
     // considerar um pedido "de volta" (a carga do celular inclui cache/histórico).
-    if(buscaOk===true) ultimosIdsBling = newPkgs.map(function(p){return String(p.blingId);});
-    syncToServer(buscaOk === true); // sincroniza packages para outros dispositivos (desktop)
+    // (A228) os IDs vão NO envio, junto com a confirmação — da mesma consulta
+    syncToServer(buscaOk === true, false, newPkgs.map(function(p){return String(p.blingId);})); // sincroniza packages para outros dispositivos (desktop)
     toast(newPkgs.length+' pedidos carregados','ok');
     // (A227) o Bling parou no meio (erro ou resposta fora do formato numa página): o que veio entrou, e a tela DIZ que pode faltar
     if(leituraIncompleta) flash('O Bling respondeu pela metade — pode faltar pedido. Toque em Buscar de novo','warn');

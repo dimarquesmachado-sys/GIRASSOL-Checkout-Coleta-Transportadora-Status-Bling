@@ -149,24 +149,24 @@ const T = require('./_servidor.js');
       const Y1 = bipe('F1', 9001, '09:00', 5000), Y2 = Object.assign(bipe('F2', 9002, '09:01', 6000), { date: velho });
       rodar('currentUser="ana"; sessionToken="tok"; activeMkt=null; baseConfiavel=true;'
         + 'packages=' + JSON.stringify([pacote(9001, 'F1')]) + '; scans=' + JSON.stringify([Y1, Y2]) + ';'
-        + 'pkgsRemovidos=["7777"]; ultimosIdsBling=["9001"]; removedScanKeys=["S_velha"]; remocoesPend=["' + id(Y1).replace('|5000', '|4000') + '"]; retiradasScan=["' + id(Y2).replace('|6000', '|5500') + '"]; true;');
+        + 'pkgsRemovidos=["7777"]; removedScanKeys=["S_velha"]; remocoesPend=["' + id(Y1).replace('|5000', '|4000') + '"]; retiradasScan=["' + id(Y2).replace('|6000', '|5500') + '"]; true;');
       const estado = () => rodar('({ confirmados: scans.filter(function(b){ return b._sv; }).length, saidos: pkgsRemovidos.slice(), chaves: removedScanKeys.slice(), remocoes: remocoesPend.length, retiradas: retiradasScan.length })');
       const antes = estado();
       assert.deepStrictEqual(antes, { confirmados: 0, saidos: ['7777'], chaves: ['S_velha'], remocoes: 1, retiradas: 1 });
       /* o servidor responde o ERRO do disco, nas duas rotas */
       responder = () => ({ ok: false, status: 500, json: async () => ({ ok: false, erro: 'não consegui gravar os pacotes — tente de novo' }) });
-      x.syncToServer(true); await vazar();
+      x.syncToServer(true, false, ['9001']); await vazar();
       assert.ok(chamadas.indexOf('/sync/packages') !== -1 && chamadas.indexOf('/sync/scans') !== -1, '(o envio foi feito nas duas rotas)');
       assert.deepStrictEqual(estado(), antes, 'com o ERRO do servidor o aparelho não confirma NADA: nenhum bipe marcado como recebido, e as filas (pacotes saídos, remoções, chaves, retiradas) ficam como estavam — vai tudo de novo');
       /* e o bipe antigo sem a marca continua indo no próximo envio */
       let corpo = null;
       x.apiFetch = (c, o) => { if (c === '/sync/scans') corpo = JSON.parse(o.body); return Promise.resolve().then(() => responder(c, o)); };
-      x.syncToServer(true); await vazar();
+      x.syncToServer(true, false, ['9001']); await vazar();
       assert.deepStrictEqual(corpo.scans.map((b) => b.etiqueta).sort(), ['F1', 'F2'], 'o bipe antigo que o servidor não confirmou vai de novo');
       /* o 200 com os recibos: aí sim confirma e esvazia */
       responder = (c) => ({ ok: true, status: 200, json: async () => (c === '/sync/scans'
         ? { ok: true, remocoes_atendidas: rodar('remocoesPend.slice()'), chaves_atendidas: true, retiradas_recibo: rodar('retiradasScan.slice()').map((i) => ({ id: i, estado: 'retirada' })) } : { ok: true, total: 1, removidos: 1 }) });
-      x.syncToServer(true); await vazar();
+      x.syncToServer(true, false, ['9001']); await vazar();
       assert.deepStrictEqual(estado(), { confirmados: 2, saidos: [], chaves: [], remocoes: 0, retiradas: 0 }, 'com o 200 (e os recibos) o aparelho confirma os bipes e esvazia as filas');
     }
 

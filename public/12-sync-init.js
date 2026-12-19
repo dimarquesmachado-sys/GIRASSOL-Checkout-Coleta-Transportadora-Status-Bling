@@ -183,11 +183,21 @@ function marcarSincronizados(lista){
 // Pedidos que o Bling confirmou que saíram (fantasmas). O servidor só remove o
 // que estiver nesta lista — ausência na lista enviada não apaga mais nada.
 var pkgsRemovidos = ld('expv5_pkgs_removidos',[]);   // sobrevive ao recarregar
-var ultimosIdsBling = [];   // IDs que a última busca no Bling devolveu
+// 19/12/2026 (auditoria do Codex A228 — "lista realmente vazia conserva os IDs da busca anterior"): os IDs que o Bling
+// devolveu ficavam numa variável solta (`ultimosIdsBling`), que cada busca tinha que lembrar de trocar — e a busca que vinha
+// VAZIA de verdade não trocava: mandava a remoção do último pendente JUNTO com os IDs da busca anterior (o mesmo pedido nas
+// duas listas). O servidor ficava com a confirmação ("o Bling devolveu: não remove"), o aparelho tirava a remoção da fila
+// com o 200, e o download seguinte trazia o pendente de volta. Agora a confirmação e os IDs vêm da MESMA consulta: quem
+// confirma ENTREGA a lista que o Bling devolveu naquela consulta (`idsDaConsulta` — vazia, se veio vazia), e confirmação
+// sem a lista não é confirmação. O envio comum (o de 30 s, o do bipe) não leva lista nenhuma.
 // (obsoleto desde o merge por pedido no servidor — mantido vazio só para não
 // quebrar referências antigas; nada mais o preenche nem o envia)
 var packagesHistorico = [];
-function syncToServer(confirmadoPeloBling,listaParcial){
+function syncToServer(confirmadoPeloBling,listaParcial,idsDaConsulta){
+  // (A228) só é "confirmado pelo Bling" o envio que traz a lista da consulta que confirmou
+  var idsConfirmados = (confirmadoPeloBling && Array.isArray(idsDaConsulta)) ? idsDaConsulta.map(String) : null;
+  if(confirmadoPeloBling && !idsConfirmados) console.warn('⚠ syncToServer: confirmação sem a lista da consulta — vai como envio comum (nada confirmado, nada removido)');
+  confirmadoPeloBling = !!idsConfirmados;
   if(!baseConfiavel){
     console.warn('⚠ syncToServer ignorado: ainda não houve download bem-sucedido do servidor');
     publicarRetiradas();   // (19/12, A197) a base não vai — mas a retirada feita por uma pessoa vai mesmo assim, sozinha (abaixo)
@@ -236,7 +246,7 @@ function syncToServer(confirmadoPeloBling,listaParcial){
   apiFetch('/sync/packages', {
     method: 'POST',
     body: JSON.stringify({ packages: pkgHoje, confirmado: !!confirmadoPeloBling, parcial: parcial,
-                           removidos: removidosEnviados, idsBling: ultimosIdsBling })
+                           removidos: removidosEnviados, idsBling: idsConfirmados || [] })
   }).then(function(r){
     // Só tira da lista o que o servidor confirmou ter recebido. Se a rede falhar,
     // os fantasmas continuam pendentes e vão junto no próximo envio.

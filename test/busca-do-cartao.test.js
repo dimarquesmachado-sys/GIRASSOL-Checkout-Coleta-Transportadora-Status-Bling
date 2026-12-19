@@ -46,8 +46,8 @@ function aparelho() {
   vm.createContext(mundo);
   for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '05-bling-api.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
   /* (depois de carregar o 05: o envio ao servidor e a busca do rastreio são os de mentira, pra ver o que a busca do cartão pede) */
-  vm.runInContext('var pkgsRemovidos=[], canceladosIds={}, ultimosIdsBling=["velho"];', mundo);
-  mundo.syncToServer = (confirmado) => sincs.push({ confirmado, ids: JSON.parse(JSON.stringify(vm.runInContext('ultimosIdsBling', mundo))) });
+  vm.runInContext('var pkgsRemovidos=[], canceladosIds={};', mundo);
+  mundo.syncToServer = (confirmado, parcial, ids) => sincs.push({ confirmado, ids: Array.from(ids || [], String) });   /* (A228) a lista da consulta vai NO envio */
   mundo.detectTrackingPkgs = (lista) => rastreios.push(Array.from(lista, (p) => p.blingId));   /* (Array.from: a lista é do outro contexto) */
   const rodar = (codigo) => { const v = vm.runInContext(codigo, mundo); return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); };
   return { mundo, chamadas, relogio, avisos, sincs, telas, rastreios, rodar, responde: (f) => { responder = f; },
