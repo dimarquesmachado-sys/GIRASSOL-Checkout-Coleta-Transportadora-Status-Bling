@@ -832,8 +832,12 @@ function pullFromBling(){
         toast('↩ '+p.numero+' voltou para expedição','warn');
       } else if(ex.date===today){
         // Mesmo dia: mantém status local
+        // (19/12, A219) …e o INSTANTE dele (colTs), junto: a lista do Bling monta o pacote de novo, e sem isto o pacote
+        // devolvido a pendente (colTs = a hora da volta) perdia o instante a cada busca — o download seguinte, com a coleta
+        // antiga do servidor, o trazia de volta pra coletado. Estado, hora, instante e observação andam juntos.
         p.status=ex.status;
         p.colT=ex.colT;
+        if(ex.colTs!=null) p.colTs=ex.colTs;
         p.obs=ex.obs;
       } else if(ex.status==='pendente' && p.blingStatus===24){
         // ⚠ PEDIDO ANTIGO AINDA PENDENTE: estava pendente em dia anterior e ainda está VERIFICADO

@@ -402,6 +402,32 @@ function respostaSyncValida(d){
 function adotarMarcaProtecao(lp,sp){
   if(sp&&sp.protegidoDespacho) lp.protegidoDespacho=sp.protegidoDespacho; else delete lp.protegidoDespacho;
 }
+// ═══ A VERSÃO DO PACOTE QUE VALE — UMA DECISÃO SÓ (19/12/2026 — auditoria do Codex A219: "um download atrasado troca o estado
+// mais recente e herda a hora dele") ═══
+// O download decidia o estado do pacote em DUAS passagens: a 1ª promovia o pendente daqui a coletado/problema (o estado e a
+// hora de exibição do servidor — sem o instante `colTs`, e sem olhar o dia); a 2ª comparava os instantes com o estado já
+// trocado. O pacote ficava com o estado de uma versão e a hora de outra, e o envio seguinte levava a decisão ANTIGA com o
+// instante NOVO — que ganhava o desempate no servidor. E o pendente de HOJE (o pedido voltou pra Verificado: ciclo novo)
+// virava "coletado" pela coleta de ONTEM que o servidor ainda tinha: sumia da lista de quem ia despachar.
+// Agora a versão é resolvida UMA vez, com a mesma régua do servidor (server.js › mesclarPacote), e o que vale é copiado
+// INTEIRO — estado, dia, hora, instante e observação:
+//   · dias diferentes = ciclos diferentes: vale o mais novo (o de hoje não é desfeito pela coleta de ontem);
+//   · mesmo dia: a transição mais RECENTE (`colTs`) — o pacote devolvido a pendente depois da coleta continua pendente;
+//   · sem instante (ou no empate): pendente < problema < coletado.
+// → true = vale a versão do servidor
+function versaoDoServidorVale(lp,sp){
+  var dL=lp.date||'', dS=sp.date||'';
+  if(dL&&dS&&dL!==dS) return dS>dL;
+  var tL=Number(lp.colTs)||0, tS=Number(sp.colTs)||0;
+  if(tL!==tS) return tS>tL;
+  var ordem={pendente:0,problema:1,coletado:2};
+  return (ordem[sp.status]||0)>(ordem[lp.status]||0);
+}
+function adotarVersaoDoServidor(lp,sp){
+  lp.status=sp.status; if(sp.date) lp.date=sp.date;
+  lp.colT=sp.colT||null; lp.colTs=sp.colTs||0; lp.obs=sp.obs||'';
+  adotarMarcaProtecao(lp,sp);
+}
 function loadFromServer(cb, completo){
   // Por padrão baixa só a janela recente. O histórico inteiro só vem quando a tela
   // de Histórico pede (completo=true) — antes vinha em TODO ciclo de 30s.
@@ -411,7 +437,6 @@ function loadFromServer(cb, completo){
     if(!respostaSyncValida(d)) throw new Error('sync/data: resposta sem as listas do servidor');
     var serverPkgs=d.packages||[];
     var serverScans=d.scans||[];
-    var today=todayStr();
     var _lim=new Date(); _lim.setDate(_lim.getDate()-SYNC_DIAS);
     var limiteHistorico=_lim.toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
 
@@ -430,20 +455,9 @@ function loadFromServer(cb, completo){
              pode depender de este aparelho consultar o Bling de novo */
           if(sp.qtdVolumes>1&&!(localMap[sp.blingId].qtdVolumes>1)){ localMap[sp.blingId].qtdVolumes=sp.qtdVolumes; localMap[sp.blingId].volumes=Array.isArray(sp.volumes)?sp.volumes:[]; }
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
-          // Servidor diz coletado e local diz pendente: atualiza local — (PR #49, Codex) menos quando o pendente daqui é MAIS
-          // RECENTE (a liberação da proteção / a recusa voltam pra pendente com o colTs da hora): a mesma regra do servidor
-          var pendMaisNovo=(Number(localMap[sp.blingId].colTs)||0)>(Number(sp.colTs)||0);
-          if(sp.status==='coletado'&&localMap[sp.blingId].status==='pendente'&&!pendMaisNovo){
-            localMap[sp.blingId].status=sp.status;
-            localMap[sp.blingId].colT=sp.colT;
-            localMap[sp.blingId].obs=sp.obs;
-          }
-          // Servidor diz problema e local diz pendente: atualiza local
-          if(sp.status==='problema'&&localMap[sp.blingId].status==='pendente'&&!pendMaisNovo){
-            localMap[sp.blingId].status=sp.status;
-            localMap[sp.blingId].colT=sp.colT;
-            localMap[sp.blingId].obs=sp.obs;
-          }
+          // (19/12, A219) o ESTADO não é decidido aqui: esta passagem só completa os campos de identificação (NF, rastreio,
+          // volumes). Quem decide estado, dia, hora e observação é a passagem única lá embaixo (versaoDoServidorVale) —
+          // completar o rastreio ou a NF não pode desfazer a volta do pacote pra pendente.
         } else if(!completo && sp.date && sp.date < limiteHistorico){
           // Mais antigo que a janela: IGNORA. O servidor guarda o histórico e não
           // apaga o que não veio (merge por pedido), então o celular não precisa
@@ -532,35 +546,17 @@ function loadFromServer(cb, completo){
       }
       svScans();
     }
-    // Merge packages: atualiza status dos pacotes que foram coletados em outro dispositivo
+    // Merge packages: o estado de cada pacote que existe aqui e no servidor — a versão que vale, resolvida UMA vez e copiada
+    // inteira (versaoDoServidorVale / adotarVersaoDoServidor, acima — A219). Vale pra qualquer dia (antes, a comparação dos
+    // instantes só olhava os pacotes de hoje, e o resto ficava com a promoção cega da 1ª passagem).
     if(serverPkgs.length>0){
-      var today=todayStr();
       var localPkgMap={};
       packages.forEach(function(p){localPkgMap[p.blingId]=p;});
       serverPkgs.forEach(function(sp){
-        if(localPkgMap[sp.blingId]&&sp.date===today){
-          var lp=localPkgMap[sp.blingId];
-          // Ciclo NOVO (o servidor tem data mais recente): adota por inteiro. Sem
-          // isso o colTs da coleta antiga daqui segurava o pedido como coletado.
-          if(sp.date && lp.date && sp.date > lp.date){
-            lp.status=sp.status; lp.date=sp.date; lp.colT=sp.colT||null;
-            lp.colTs=sp.colTs||0; lp.obs=sp.obs||'';
-            adotarMarcaProtecao(lp,sp);
-            if(sp.urgente===true) lp.urgente=true;
-            return;
-          }
-          // Quem tem a coleta mais RECENTE vence (mesma regra do servidor). O
-          // ranking fixo antigo fazia 'coletado' ganhar sempre de 'problema',
-          // então uma correção feita em outro celular nunca chegava aqui.
-          var tL=lp.colTs||0, tS=sp.colTs||0;
-          if(tL||tS){
-            if(tS>tL){ lp.status=sp.status; lp.colT=sp.colT; lp.colTs=sp.colTs; lp.obs=sp.obs||''; adotarMarcaProtecao(lp,sp); }
-          } else {
-            var ordem={pendente:0,problema:1,coletado:2};
-            if((ordem[sp.status]||0)>(ordem[lp.status]||0)){ lp.status=sp.status; lp.colT=sp.colT; adotarMarcaProtecao(lp,sp); }
-          }
-          if(sp.urgente===true) lp.urgente=true;   // FLEX detectado por outro aparelho
-        }
+        var lp=localPkgMap[sp.blingId];
+        if(!lp) return;
+        if(versaoDoServidorVale(lp,sp)) adotarVersaoDoServidor(lp,sp);
+        if(sp.urgente===true) lp.urgente=true;   // FLEX detectado por outro aparelho
       });
       sv('expv5_pkgs',packages);
     }
