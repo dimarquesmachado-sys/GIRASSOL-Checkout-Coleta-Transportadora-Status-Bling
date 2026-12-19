@@ -639,7 +639,7 @@ function pullFromBlingMkt(mkt){
         // (A226) os da resposta VALIDADA (era `data.data`: a variável não existe aqui, e o erro parava tudo daqui pra baixo)
         ultimosIdsBling = orders.map(function(o){return String(o.id);});
         // (A226) a página veio cheia: pode haver mais pedidos — não vai como lista confirmada pelo Bling (como o teto do pull geral)
-        syncToServer(!paginaCheia);
+        syncToServer(!paginaCheia,true);   // (Codex #62) lista de UMA loja: não leva a fila global de remoções
         toast(novos+' pedido(s) novo(s) em '+(MKT[mkt]||{n:mkt}).n+'!'+(paginaCheia?' Pode haver mais — use 🔄 Buscar':''),paginaCheia?'warn':'ok');
         renderMktGrid();
         renderPkgList();
