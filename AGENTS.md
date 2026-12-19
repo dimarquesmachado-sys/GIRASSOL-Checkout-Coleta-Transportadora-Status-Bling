@@ -86,6 +86,15 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 4. **Datas.** `colT` é texto de exibição `"HH:MM"` — **nunca** usar em conta de
    tempo (`new Date(colT)` = Invalid Date). Para cálculo existe `colTs` (ms).
    Esse bug já derrubou os "Expedidos" do Resumo do Dia uma vez.
+   **O estado do pacote anda junto (19/12, A219):** `status`, `date`, `colT`,
+   `colTs` e `obs` são UMA versão — quem copia um, copia todos (a lista do Bling
+   que remonta o pacote leva o `colTs` junto). No download, a versão que vale é
+   decidida **uma vez** (12 › `versaoDoServidorVale`, a mesma régua do
+   `mesclarPacote` do servidor: o dia mais novo; no mesmo dia o `colTs` mais
+   novo; sem instante ou no empate, pendente < problema < coletado) e adotada
+   inteira (`adotarVersaoDoServidor`). Completar NF, rastreio ou volumes nunca
+   mexe no estado: o pacote devolvido a pendente não volta a coletado por uma
+   resposta atrasada, e o pendente de hoje não vira coletado pela coleta de ontem.
 5. **Casamento de código bipado é exato.** Nada de comparação por "contém" /
    substring entre números de pedido, NF, chave da DANFE ou nº de envio: dois
    pedidos diferentes podem casar e o pacote errado sai como despachado.
