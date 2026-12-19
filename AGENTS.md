@@ -26,6 +26,17 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   na memória. O aparelho só confirma com o 200 (marca `_sv`, esvazia as filas):
   com o erro manda tudo de novo, e repetir o envio não duplica. Caminho novo que
   grave essas listas segue a mesma regra: grava, e só então vale e responde ok.
+- **Retiradas que não deram pra ler não são "nenhuma retirada"** (19/12, A216):
+  arquivo que **não existe** = primeira execução (tabela vazia); arquivo que
+  **existe e não se lê** (erro de leitura, conteúdo que não é a tabela) deixa as
+  retiradas **indisponíveis** (`retiradasFalha`): nada é gravado por cima dele, e
+  tudo que depende delas **espera com 503** (`exigirRetiradas`: `/sync/data`,
+  `/sync/packages`, `/sync/scans`, `/lote/validar`, `/despachar`; o plano B, a
+  fila do despacho e o `/info/expedido` conferem `retiradasDisponiveis()`). A
+  leitura é tentada de novo a cada pedido (uma vez por segundo no máximo): voltou,
+  volta tudo sozinho e o bipe aberto com retirada guardada sai da memória. O
+  `/health` diz (`retiradas_indisponiveis`) e o backup leva `null` + o aviso.
+  Rota nova que decida algo pelas retiradas entra no mesmo portão.
 - Remoção de um scan só é válida se for **registrada** (`registrarRemocaoScan`),
   senão o sync o ressuscita. Ela é da **identidade do bipe** (chave + `ts`), não
   da chave: vai no envio em `remocoes` até o servidor confirmar

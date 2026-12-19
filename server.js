@@ -629,6 +629,7 @@ app.get('/health', (req, res) => {
     usuarios_configurados: parseUsers().length,
     pacotes: sharedPackages.length,
     scans: sharedScans.length,
+    retiradas_indisponiveis: retiradasFalha ? { desde: new Date(retiradasFalha.desde).toISOString(), motivo: retiradasFalha.motivo } : false,   // (A216) o arquivo existe e não deu pra ler: a sincronização e o despacho esperam
     despacho_pendente: despachoFila.length,
     bling_em_pausa: blingPausado() ? blingSegundosRestantes() + 's' : false,
     porteiro_ritmo: RITMO_ATIVO ? RITMO_URL : 'desligado (sem BLING_RITMO_URL/KEY)',
@@ -915,6 +916,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   const ctxDespacho = {};   // (15/12) o lote e o bipe da operação, como o veto os resolveu — vão pro recibo
   if (ehDespacho) {
     if (!idDespacho) return res.status(403).json({ error: 'operação não permitida por este caminho' });
+    // (19/12, A216) sem as retiradas lidas não dá pra saber se o bipe deste pedido foi retirado: o despacho espera
+    if (!retiradasDisponiveis()) return res.status(503).json({ error: 'o servidor não conseguiu ler as retiradas de bipe guardadas — o despacho espera até voltar; tente de novo', retiradas_indisponiveis: true, pendente: true });
     // (Codex #41, 4ª revisão) um caminho por vez em cada pedido: a fila (ou outro plano B) está com ele agora — não
     // leio, não registro, não mudo: o app tenta de novo pela tabela de esperas dele
     if (despachoNaFila === idDespacho || despachoNoProxy.has(idDespacho)) return res.status(503).json({ error: 'este pedido está sendo despachado agora por outro caminho — tente de novo', pendente: true });
@@ -1416,6 +1419,8 @@ function recusarNaFilaPorCancelamento(item, sitId) {
 }
 async function processarFilaDespacho() {
   if (despachoRodando || despachoFila.length === 0) return;
+  // (19/12, A216) sem as retiradas lidas a fila não decide nada (cada entrada é conferida contra elas): fica pra próxima rodada
+  if (!retiradasDisponiveis()) { console.warn('⏸ Fila de despacho adiada: as retiradas de bipe não puderam ser lidas — ' + despachoFila.length + ' pendente(s)'); return; }
   if (despachoFila.every(x => x && x.duvidosa)) return;   // (15/12, A217) só duvidosas: nada a despachar — nem a lista de cancelados é lida
   // Pausa global ativa: pula a rodada inteira sem gastar tentativa. Antes, cada
   // um dos pedidos da fila queimava 3 chamadas recusadas a cada 5 minutos.
@@ -1611,7 +1616,7 @@ async function processarFilaDespacho() {
   if (reprocessar) setTimeout(processarFilaDespacho, 100);
 }
 
-app.post('/despachar', requireAuth, (req, res) => {
+app.post('/despachar', requireAuth, exigirRetiradas, (req, res) => {
   const { blingIds, reconciliacao } = req.body;
   if (!Array.isArray(blingIds) || blingIds.length === 0) return res.status(400).json({ error: 'blingIds obrigatório' });
   let ids = [...new Set(blingIds.filter(Boolean).map(String))]; // sem duplicatas/vazios
@@ -1995,13 +2000,56 @@ function podarScansRetirados() {
     ks.sort((a, b) => quandoRetirou(scansRetirados[a]) - quandoRetirou(scansRetirados[b])).slice(0, ks.length - SCANS_RETIRADOS_MAX).forEach(k => { delete scansRetirados[k]; });
   }
 }
+// 19/12 (auditoria do Codex A216 — "um erro ao ler as retiradas desativa a proteção contra cópia antiga"): se o arquivo EXISTE
+// mas a leitura falhava ao subir, a tabela virava VAZIA em silêncio — o aparelho antigo reenviava o bipe retirado (nada o
+// barrava), e a próxima retirada gravava uma tabela NOVA por cima do arquivo que ainda dava pra recuperar. Agora:
+//   · arquivo que não existe = primeira execução: tabela vazia, tudo normal;
+//   · arquivo que existe e não dá pra ler (erro de leitura, conteúdo que não é a tabela) = INDISPONÍVEL (`retiradasFalha`):
+//     NADA é gravado por cima dele, e o que depende das retiradas ESPERA (o download e os envios dos aparelhos, o "esse bipe
+//     foi retirado?" antes de fechar o lote e o despacho — `exigirRetiradas`, e a fila do despacho): respondem 503 e os
+//     aparelhos guardam e mandam de novo, como em qualquer queda do servidor. Nenhum bipe entra sem a conferência;
+//   · a leitura é tentada de novo a cada pedido que depende dela (no máximo uma vez por segundo) e pela fila do despacho:
+//     voltou a ler, volta tudo sozinho — e os bipes abertos que têm retirada guardada saem da memória (a limpeza de quando
+//     o servidor sobe, que não tinha como rodar sem a tabela).
+// O /health diz (`retiradas_indisponiveis`), e o log repete o motivo.
+let retiradasFalha = null;   // null = lidas (ou primeira execução) · { desde, ultima, motivo } = o arquivo existe e não deu pra ler
 function loadScansRetirados() {
-  try { if (fs.existsSync(SCANS_RETIRADOS_FILE)) scansRetirados = JSON.parse(fs.readFileSync(SCANS_RETIRADOS_FILE, 'utf8')) || {}; }
-  catch (e) { console.warn('⚠ Erro ao ler as retiradas de bipe:', e.message); scansRetirados = {}; }
-  if (!scansRetirados || typeof scansRetirados !== 'object' || Array.isArray(scansRetirados)) scansRetirados = {};
-  podarScansRetirados();
+  let lido = null, motivo = null;
+  try {
+    let existe = true;
+    try { fs.statSync(SCANS_RETIRADOS_FILE); } catch (e) { if (e && e.code === 'ENOENT') existe = false; else throw e; }
+    if (!existe) lido = {};   // primeira execução (ou disco novo): não há o que proteger ainda
+    else {
+      const o = JSON.parse(fs.readFileSync(SCANS_RETIRADOS_FILE, 'utf8'));
+      if (o && typeof o === 'object' && !Array.isArray(o)) lido = o; else motivo = 'o conteúdo não é a tabela de retiradas';
+    }
+  } catch (e) { motivo = String((e && e.message) || e).slice(0, 200); }
+  if (lido) {
+    const voltou = !!retiradasFalha;
+    scansRetirados = lido; retiradasFalha = null;
+    podarScansRetirados();
+    if (voltou) { console.log('♻ As retiradas de bipe voltaram a ser lidas (' + Object.keys(scansRetirados).length + ') — a sincronização e o despacho seguem'); tirarBipesRetiradosDaMemoria(); }
+    return true;
+  }
+  if (!retiradasFalha) {
+    retiradasFalha = { desde: Date.now(), ultima: Date.now(), motivo };
+    console.error('❌ As retiradas de bipe EXISTEM no disco e não puderam ser lidas (' + motivo + ') — o arquivo fica como está (nada é gravado por cima) e a sincronização e o despacho ESPERAM até ele ser lido de novo');
+  } else { retiradasFalha.ultima = Date.now(); retiradasFalha.motivo = motivo; }
+  return false;
+}
+// as retiradas estão lidas? (se não estavam, tenta ler de novo — no máximo uma vez por segundo)
+function retiradasDisponiveis() {
+  if (!retiradasFalha) return true;
+  if (Date.now() - retiradasFalha.ultima >= 1000) loadScansRetirados();
+  return !retiradasFalha;
+}
+// (A216) o que DEPENDE das retiradas espera por elas: 503, sem ler, sem gravar, sem decidir — o aparelho manda de novo
+function exigirRetiradas(req, res, next) {
+  if (retiradasDisponiveis()) return next();
+  res.status(503).json({ ok: false, error: 'o servidor não conseguiu ler as retiradas de bipe guardadas — a sincronização e o despacho esperam até voltar (o aparelho tenta de novo sozinho)', retiradas_indisponiveis: true, pendente: true });
 }
 function saveScansRetirados() {
+  if (retiradasFalha) return false;   // (A216) a tabela não foi lida: gravar agora apagaria as retiradas que estão no arquivo
   podarScansRetirados();
   const tmp = SCANS_RETIRADOS_FILE + '.tmp';
   try { fs.writeFileSync(tmp, JSON.stringify(scansRetirados)); fs.renameSync(tmp, SCANS_RETIRADOS_FILE); return true; }
@@ -2179,15 +2227,18 @@ function despachoDeBipeRetirado(id, bipe, indice) {
 function loadSharedFromDisk() {
   sharedPackages = lerComBackup(PACKAGES_FILE, 'packages');
   sharedScans    = lerComBackup(SCANS_FILE, 'scans');
-  // 13/12: a retirada guardada vale mesmo se o scans.json não chegou a ser regravado (a gravação falhou
-  // depois de a lápide ir pro disco): o bipe retirado recuperado do disco sai da memória. Só em memória;
-  // o que tem loteId (lote fechado é registro) nunca sai.
-  if (Array.isArray(sharedScans) && Object.keys(scansRetirados).length) {
-    const antesR = sharedScans.length;
-    sharedScans = sharedScans.filter(s => !(s && s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]));
-    if (sharedScans.length !== antesR) console.log('↩ ' + (antesR - sharedScans.length) + ' bipe(s) retirado(s) recuperados do disco foram descartados da memória');
-  }
+  tirarBipesRetiradosDaMemoria();
   console.log('💾 Disco: ' + sharedPackages.length + ' pacote(s), ' + sharedScans.length + ' scan(s)');
+}
+// 13/12: a retirada guardada vale mesmo se o scans.json não chegou a ser regravado (a gravação falhou
+// depois de a lápide ir pro disco): o bipe retirado recuperado do disco sai da memória. Só em memória;
+// o que tem loteId (lote fechado é registro) nunca sai.
+// (19/12, A216) roda ao subir e de novo quando as retiradas, que não tinham sido lidas, voltam (loadScansRetirados)
+function tirarBipesRetiradosDaMemoria() {
+  if (!Array.isArray(sharedScans) || !Object.keys(scansRetirados).length) return;
+  const antesR = sharedScans.length;
+  sharedScans = sharedScans.filter(s => !(s && s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]));
+  if (sharedScans.length !== antesR) console.log('↩ ' + (antesR - sharedScans.length) + ' bipe(s) retirado(s) recuperados do disco foram descartados da memória');
 }
 
 // Grava em arquivo temporário, guarda a versão anterior em .bak e só então
@@ -2393,7 +2444,7 @@ async function supabaseGet(fileName) {
 // Estado de quem está fazendo expedição agora
 const activeUsers = new Map(); // user → {user, mkt, ts}
 
-app.get('/sync/data', requireAuth, (req, res) => {
+app.get('/sync/data', requireAuth, exigirRetiradas, (req, res) => {
   const now = Date.now();
   const active = [...activeUsers.values()].filter(u => now - u.ts < 1800000);
   // Devolve também as lápides: sem isso, o celular com cache antigo continuava
@@ -2494,7 +2545,7 @@ function mesclarPacote(atual, novo, confirmado) {
   return r;
 }
 
-app.post('/sync/packages', requireAuth, (req, res) => {
+app.post('/sync/packages', requireAuth, exigirRetiradas, (req, res) => {
   const { packages, removidos, confirmado } = req.body;
   if (Array.isArray(packages)) {
     const idx = new Map();
@@ -2619,7 +2670,7 @@ function mesclarLote(cur, s) {
 // 14/12 (revisão do Codex de 14/12) — ANTES DE FECHAR O LOTE, o aparelho pergunta: dos bipes deste lote (as identidades),
 // quais já foram retirados em outro aparelho? → { ok, retirados: [identidade…] }. Com algum, o lote não fecha: o aparelho
 // tira o pacote da sessão e avisa (pra mandar, é bipar de novo). Sem rede, o lote fecha — e o servidor barra depois.
-app.post('/lote/validar', requireAuth, (req, res) => {
+app.post('/lote/validar', requireAuth, exigirRetiradas, (req, res) => {
   const ids = Array.isArray(req.body && req.body.bipes) ? req.body.bipes.slice(0, 500) : null;
   if (!ids) return res.status(400).json({ ok: false, erro: 'bipes obrigatório' });
   res.json({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) });
@@ -2636,7 +2687,7 @@ function anotarLimpezaPorChave(k, ts) {
   if (limpoPorChave.size > 5000) limpoPorChave.delete(limpoPorChave.keys().next().value);
 }
 
-app.post('/sync/scans', requireAuth, (req, res) => {
+app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
   const { scans, removedKeys, retiradas, remocoes } = req.body;
   if(Array.isArray(scans)){
     // ── MERGE (união) em vez de substituição ──
@@ -3007,6 +3058,9 @@ app.get('/info/expedido', (req, res) => {
   if (!adminOk(req)) return res.status(404).send('Not found');
   const ids = String(req.query.ids || '').split(',').map(x => x.trim()).filter(Boolean);
   if (!ids.length || ids.length > 20 || ids.some(x => !/^[0-9]{1,20}$/.test(x))) return res.status(400).json({ ok: false, erro: 'use ?ids=<id do pedido no Bling>[,<id>…] (até 20)' });
+  // (19/12, A216) sem as retiradas lidas, um bipe retirado ainda pode estar na lista daqui: "foi bipado?" não tem resposta
+  // confiável — quem pergunta (o Mover) trata o que não é 200 como "não sei"
+  if (!retiradasDisponiveis()) return res.status(503).json({ ok: false, erro: 'o servidor não conseguiu ler as retiradas de bipe guardadas — sem resposta confiável agora; tente de novo', retiradas_indisponiveis: true });
   const pedidos = {};
   ids.forEach(id => {
     let p = sharedPackages.find(x => x && x.blingId != null && String(x.blingId) === id);
@@ -3058,7 +3112,10 @@ app.get('/admin/backup', (req, res) => {
     // traria de volta os pedidos que foram removidos de propósito.
     pacotesRemovidos: pacotesRemovidos,
     // 13/12: e as retiradas de bipe, pelo mesmo motivo.
-    scansRetirados: scansRetirados,
+    // (19/12, A216) as que não deram pra ler NÃO saem como "nenhuma": vai nulo e o aviso — um backup tirado nessa hora não
+    // pode ser lido depois como "não havia retirada" (elas estão no arquivo do disco, que ninguém sobrescreve)
+    scansRetirados: retiradasFalha ? null : scansRetirados,
+    scansRetiradosIndisponiveis: !!retiradasFalha,
     // (Codex #42, 6ª revisão) e os bipes FECHADOS que o dedup tirou da lista: sem eles, o volume recuperado do backup recusava
     // no lote o bipe fechado aqui (o aparelho apagava o registro e descontava uma entrega válida) — ver fechadosFora.
     fechadosFora: fechadosFora
