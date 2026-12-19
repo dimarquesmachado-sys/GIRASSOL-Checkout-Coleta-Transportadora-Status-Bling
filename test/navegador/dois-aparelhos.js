@@ -21,7 +21,10 @@
      9. (18/12, auditoria do Codex A347) a restauracao com pendencia antiga, a parte: o celular novo retoma o pacote que ficou
         no lote em andamento, o app diz o que retomou, e o fechamento o leva;
     10. (19/12, auditoria do Codex A203) a limpeza de sempre (fechar o card) nao apaga o bipe novo do mesmo minuto: a remocao e
-        da identidade do bipe, sai da lista quando o servidor confirma, e o bipe novo entra pelo download.
+        da identidade do bipe, sai da lista quando o servidor confirma, e o bipe novo entra pelo download;
+    11. (19/12, Codex #56) a migracao: o celular que fechou a coleta SEM REDE na tela antiga (a remocao so na lista por chave) e
+        abre a tela nova — o bipe removido nao volta pelo download, a remocao chega ao servidor, a lista antiga esvazia quando ele
+        confirma, e dali em diante o bipe novo do mesmo minuto entra.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -44,14 +47,15 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     const expedido = async (pid) => (await s.pedir('GET', '/info/expedido?ids=' + pid + '&k=' + T.ADMIN_KEY)).j.pedidos[String(pid)].bipado;
     const noServidor = async () => (await s.pedir('GET', '/sync/data', undefined, tAna)).j.scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '/' + x.user).sort();
 
-    async function aparelho(usuario, token, largura) {
+    async function aparelho(usuario, token, largura, guardado, antesDeAbrir) {
       const ctx = await b.newContext({ viewport: { width: largura || 390, height: 800 }, deviceScaleFactor: 2 });
       await ctx.route((u) => !/^http:\/\/127\.0\.0\.1/.test(u.href), (r) => r.abort());   /* (nada de fora: a lib do leitor cai no arquivo local) */
-      await ctx.addInitScript(([tk, us]) => { if (!localStorage.getItem('expv5_session')) { localStorage.setItem('expv5_session', JSON.stringify(tk)); localStorage.setItem('expv5_user', JSON.stringify(us)); localStorage.setItem('expv5_login_time', JSON.stringify(Date.now())); } }, [token, usuario]);
+      await ctx.addInitScript(([tk, us, guardado]) => { if (!localStorage.getItem('expv5_session')) { localStorage.setItem('expv5_session', JSON.stringify(tk)); localStorage.setItem('expv5_user', JSON.stringify(us)); localStorage.setItem('expv5_login_time', JSON.stringify(Date.now())); for (const k of Object.keys(guardado || {})) localStorage.setItem(k, JSON.stringify(guardado[k])); } }, [token, usuario, guardado || null]);   /* (`guardado`: o que o aparelho já tinha no localStorage — o cenário 11) */
       const p = await ctx.newPage();
       p.on('dialog', (d) => d.accept());
       p.on('pageerror', (e) => erros.push(usuario + ': ' + e));
       const abrir = async () => { await p.goto(s.url + '/'); await p.waitForFunction(() => typeof baseConfiavel !== 'undefined' && baseConfiavel === true, null, { timeout: 20000 }); await p.waitForTimeout(700); };
+      if (antesDeAbrir) await antesDeAbrir(ctx);
       await abrir();
       const sincronizar = () => p.evaluate(() => new Promise((ok) => { syncToServer(); setTimeout(() => loadFromServer(() => ok()), 400); }));
       const estado = () => p.evaluate(() => ({ scans: scans.filter((x) => x.tipo !== 'lote').map((x) => x.etiqueta + '/' + x.user), sessao: colSession.slice(), mkt: activeMkt, retiradas: retiradasScan.slice(), versao: (document.querySelector('.hdr-title span') || {}).textContent }));
@@ -281,6 +285,37 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     await H.sincronizar(); await H.p.waitForTimeout(400); await H.sincronizar();
     assert.deepStrictEqual([await doGil(), (await pendH()).bipes, await expedido(5020)], [[T2 + 20000], [T2 + 20000], true],
       'o celular que tinha limpado o antigo sincroniza duas vezes: o bipe NOVO continua no servidor (o achado do Codex) e ENTROU nele pelo download');
+
+    /* ═══ 11 — (19/12, Codex #56) A MIGRAÇÃO DA TELA ANTIGA. O Ivo fechou a coleta SEM REDE na tela antiga: a remoção ficou só na lista
+       por chave (`expv5_removed_keys`) e o bipe continua no servidor. O celular abre a tela nova (que baixa ANTES de mandar). Antes do
+       conserto: o bipe voltava pelo download (a lista nova, por identidade, nasce vazia), ia junto no envio seguinte — o servidor não
+       tira o bipe que o próprio envio traz —, a lista antiga era esvaziada e a limpeza se perdia ═══ */
+    const tIvo = await s.entrar('ivo');
+    await s.pedir('POST', '/sync/packages', { packages: [pac(5021, '70021', 'ETQ-21', 'Davi Luz')], confirmado: true, idsBling: [5021] }, tIvo);
+    const T3 = Math.floor(Date.now() / 60000) * 60000 + 7000;
+    const velho = Object.assign({}, antigo, { etiqueta: 'ETQ-21', numero: '70021', blingId: 5021, user: 'ivo', ts: T3, _sv: undefined });
+    const chaveVelha = 'S_ETQ-21_' + velho.date + '_' + velho.time;
+    await s.pedir('POST', '/sync/scans', { scans: [velho], removedKeys: [] }, tIvo);
+    const doIvo = async () => (await s.pedir('GET', '/sync/data', undefined, tIvo)).j.scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-21').map((x) => x.ts);
+    assert.deepStrictEqual(await doIvo(), [T3], 'o bipe que a tela antiga removeu sem rede ainda está no servidor');
+    /* (o servidor que aplicou mas NÃO confirmou — o disco dele recusou os bipes: a resposta chega sem recibo nenhum) */
+    let semRecibo = true;
+    const I = await aparelho('ivo', tIvo, 390, { expv5_removed_keys: [chaveVelha] }, (ctx) => ctx.route(/\/sync\/scans$/, async (rota) => {
+      const resp = await rota.fetch();
+      if (semRecibo) return rota.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      return rota.fulfill({ response: resp });
+    }));
+    const noIvo = () => I.p.evaluate(() => ({ bipes: scans.filter((x) => x.etiqueta === 'ETQ-21').map((x) => x.ts), chaves: removedScanKeys.slice(), sessao: colSession.slice() }));
+    assert.deepStrictEqual([(await noIvo()).bipes, (await noIvo()).sessao], [[], []], 'abriu a tela nova: o bipe removido NÃO voltou pelo download (a lista antiga ainda barra o que falta mandar)');
+    await I.sincronizar(); await I.p.waitForTimeout(400);
+    assert.deepStrictEqual(await noIvo(), { bipes: [], chaves: [chaveVelha], sessao: [] }, 'o servidor respondeu SEM o recibo: a lista antiga NÃO esvazia (vai de novo no próximo envio) e o bipe continua barrado');
+    semRecibo = false;
+    await I.sincronizar(); await I.p.waitForTimeout(400);
+    assert.deepStrictEqual([await doIvo(), await noIvo(), await expedido(5021)], [[], { bipes: [], chaves: [], sessao: [] }, false], 'a remoção chegou ao servidor, ele confirmou, e a lista antiga esvaziou');
+    /* …e o bloqueio não é pra sempre: o pacote bipado de novo no mesmo minuto (a mesma chave), em outro aparelho, entra */
+    await s.pedir('POST', '/sync/scans', { scans: [Object.assign({}, velho, { ts: T3 + 20000 })], removedKeys: [] }, tIvo);
+    await I.sincronizar(); await I.p.waitForTimeout(400); await I.sincronizar();
+    assert.deepStrictEqual([await doIvo(), (await noIvo()).bipes, await expedido(5021)], [[T3 + 20000], [T3 + 20000], true], 'depois da migração o bipe novo do mesmo minuto fica no servidor e entra no celular');
 
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
     console.log('ok — dois aparelhos de verdade: a retirada permanece (com o outro sem rede, depois de sincronizar e de reiniciar), a nova bipagem vale, o lote em andamento do segundo celular perde o pacote, o "tirei do carro" também, a limpeza automática continua como era, a retirada que chega no meio da restauração da coleta não volta, e o pacote retirado e bipado de novo no mesmo minuto fica com o bipe novo no segundo celular; (14/12) o lote não fecha sobre a cópia velha, e o fechado sem a conferência é recusado e volta pra pendente');

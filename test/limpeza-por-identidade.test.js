@@ -12,13 +12,18 @@
      · bipe com lote (registro) nunca sai por limpeza; o bipe que o proprio envio ainda traz, tambem nao;
      · a limpeza por CHAVE (`removedKeys`: o aparelho com a tela antiga) continua limpando — mas a mesma chave, de novo, nao tira
        o bipe MAIS NOVO do minuto;
-     · novo envio do bipe novo, e o lote ja fechado: nada se perde. */
+     · novo envio do bipe novo, e o lote ja fechado: nada se perde;
+     · (Codex #56) O RECIBO SO SAI COM OS BIPES NO DISCO: se a gravacao falha, o servidor nao confirma (nem `remocoes_atendidas`,
+       nem `chaves_atendidas`) — depois de um reinicio o bipe esta de volta, e o aparelho, que nao recebeu o recibo, manda a
+       remocao de novo e ela vale. */
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const T = require('./_servidor.js');
 
 (async () => {
   const pasta = T.pastaNova();
-  const s = await T.subir(pasta);
+  let s = await T.subir(pasta), A2 = null;
   let fim = false;
   process.on('exit', (c) => { if (!fim && c === 0) { console.error('FALHOU: parou no meio'); process.exitCode = 1; } });
   try {
@@ -78,8 +83,9 @@ const T = require('./_servidor.js');
        bipe MAIS NOVO do minuto (o roteiro do Codex, com o aparelho que ainda não atualizou) ═══ */
     const X6 = bipe('L6', '9906', '10:20', 6000), Y6 = bipe('L6', '9906', '10:20', 6050);
     await mandar(B, { scans: [X6], removedKeys: [] });
-    await mandar(B, { scans: [], removedKeys: [chave(X6)] });
-    assert.deepStrictEqual(await tsNoServidor('L6'), [], 'a limpeza por chave continua limpando');
+    r = await mandar(B, { scans: [], removedKeys: [chave(X6)] });
+    assert.deepStrictEqual([await tsNoServidor('L6'), r.chaves_atendidas], [[], true], 'a limpeza por chave continua limpando — e o servidor confirma a lista antiga (o aparelho atual a esvazia)');
+    assert.strictEqual((await mandar(B, { scans: [], removedKeys: [] })).chaves_atendidas, undefined, 'sem chave no envio não há o que confirmar');
     await mandar(A, { scans: [Y6], removedKeys: [] });
     await mandar(B, { scans: [], removedKeys: [chave(X6)] });
     await mandar(B, { scans: [], removedKeys: [chave(X6)] });
@@ -92,7 +98,30 @@ const T = require('./_servidor.js');
     await mandar(B, { scans: [], removedKeys: [chave(X7)] });
     assert.deepStrictEqual(await tsNoServidor('L7'), [], 'a limpeza por chave do mesmo bipe segue igual');
 
+    /* ═══ 6 — (Codex #56) O RECIBO SÓ SAI COM OS BIPES NO DISCO. O disco recusa a gravação dos bipes: a remoção vale na memória, mas
+       o servidor NÃO confirma — nem a identidade, nem a lista antiga. Reinicia: o bipe está de volta (o disco tinha ele). O
+       aparelho, sem recibo, manda de novo — agora grava, confirma, e depois de outro reinício o bipe continua fora ═══ */
+    const X8 = bipe('L1', '9901', '11:00', 8000), X9 = bipe('L2', '9902', '11:01', 9000);
+    await mandar(B, { scans: [X8, X9], removedKeys: [] });
+    const tmp = path.join(pasta, 'shared-scans.json.tmp');
+    fs.mkdirSync(tmp);   /* (o arquivo temporário virou pasta: a gravação dos bipes falha) */
+    r = await mandar(B, { scans: [], removedKeys: [chave(X9)], remocoes: [id(X8)] });
+    assert.deepStrictEqual([r.ok, r.remocoes_atendidas, r.chaves_atendidas], [true, undefined, undefined], 'o disco recusou os bipes: NENHUM recibo (o aparelho tem que mandar de novo): ' + JSON.stringify(r));
+    assert.ok(/as remoções deste envio NÃO foram confirmadas/.test(s.saida()), 'e fica dito no log');
+    await s.parar();
+    fs.rmdirSync(tmp);
+    s = await T.subir(pasta);
+    const B2 = await s.entrar('bia'); A2 = await s.entrar('ana');
+    const tsDepois = async (etq) => (await s.pedir('GET', '/sync/data', undefined, A2)).j.scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === etq).map((x) => x.ts);
+    assert.deepStrictEqual([(await tsDepois('L1')).indexOf(8000) !== -1, (await tsDepois('L2')).indexOf(9000) !== -1], [true, true], 'depois do reinício os dois bipes estão de volta (a remoção não tinha ido pro disco) — por isso o recibo não podia ter saído');
+    r = (await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [chave(X9)], remocoes: [id(X8)] }, B2)).j;
+    assert.deepStrictEqual([r.remocoes_atendidas, r.chaves_atendidas, (await tsDepois('L1')).indexOf(8000), (await tsDepois('L2')).indexOf(9000)], [[id(X8)], true, -1, -1], 'o aparelho manda de novo: agora grava, e o servidor confirma as duas listas');
+    await s.parar();
+    s = await T.subir(pasta);
+    A2 = await s.entrar('ana');
+    assert.deepStrictEqual([(await tsDepois('L1')).indexOf(8000), (await tsDepois('L2')).indexOf(9000)], [-1, -1], 'e a remoção confirmada sobrevive ao reinício');
+
     fim = true;
-    console.log('ok — a limpeza pela identidade do bipe tira só ESSE bipe (nas duas ordens), é confirmada pro aparelho parar de mandar, não vira retirada guardada, não toca em lote fechado nem no bipe do próprio envio; e a limpeza antiga por chave não tira mais o bipe novo do mesmo minuto');
+    console.log('ok — a limpeza pela identidade do bipe tira só ESSE bipe (nas duas ordens), é confirmada pro aparelho parar de mandar (só depois de os bipes irem pro disco), não vira retirada guardada, não toca em lote fechado nem no bipe do próprio envio; e a limpeza antiga por chave não tira mais o bipe novo do mesmo minuto');
   } finally { await s.parar(); }
 })().catch((e) => { console.error('FALHOU:', e && (e.stack || e.message)); process.exit(1); });

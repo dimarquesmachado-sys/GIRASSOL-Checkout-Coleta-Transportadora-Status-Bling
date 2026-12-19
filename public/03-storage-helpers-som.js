@@ -38,8 +38,8 @@ function scanKeyOf(s){return s&&s.tipo==='lote' ? 'L_'+s.id : 'S_'+(s?s.etiqueta
 //   · remocoesPend — o que falta o servidor confirmar: vai no envio (`remocoes`) e SAI da lista quando ele confirma
 //     (`remocoes_atendidas`, 12-sync-init.js › syncToServer); não fica sendo mandada pra sempre;
 //   · removedScanIds — o que foi removido AQUI (as últimas 300): só pra cópia DESSE bipe não voltar pelo download.
-// As chaves antigas que já estavam guardadas (removedScanKeys) vão mais UMA vez, pra remoção que o servidor ainda não tinha
-// recebido não se perder, e a lista é esvaziada quando ele confirma; nenhuma chave nova entra nela.
+// As chaves antigas que já estavam guardadas (removedScanKeys) continuam indo — e barrando o bipe delas no download — até o
+// servidor confirmar que aplicou e gravou (`chaves_atendidas`): aí a lista é esvaziada. Nenhuma chave nova entra nela.
 var removedScanKeys = ld('expv5_removed_keys',[]);
 var removedScanIds = ld('expv5_removed_ids',[]);
 var remocoesPend = ld('expv5_remocoes_pend',[]);

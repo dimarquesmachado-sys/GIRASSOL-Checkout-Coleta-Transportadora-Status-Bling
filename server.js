@@ -2220,7 +2220,7 @@ function gravarSeguro(arquivo, dados, rotulo) {
 // arrays inteiros (e writeFileSync trava o processo enquanto escreve), então um
 // POST de pacotes também regravava os 10 mil bipes, e vice-versa.
 function savePackagesToDisk() { return gravarSeguro(PACKAGES_FILE, sharedPackages, 'packages'); }
-function saveScansToDisk()    { return gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }
+function saveScansToDisk()    { return gravarSeguro(SCANS_FILE, sharedScans, 'scans'); }   // (A203) devolve se gravou: o recibo das remoções depende disso
 function saveSharedToDisk() { savePackagesToDisk(); saveScansToDisk(); }
 // Lê o arquivo e, se estiver corrompido, cai no .bak antes de desistir.
 function lerComBackup(arquivo, rotulo) {
@@ -2730,15 +2730,21 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     const ficam = new Set();
     if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
-    const scansGravou = saveScansToDisk();      // só os scans mudaram
+    const scansGravados = saveScansToDisk();      // só os scans mudaram
     reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42)
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });
-    // (Codex A203) a remoção só é confirmada com o arquivo dos bipes gravado: senão o aparelho esvaziaria a intenção e um restart traria o bipe de volta
-    if (!scansGravou && atendidas.length) return res.status(500).json({ ok: false, error: 'não consegui gravar os bipes — tente de novo' });
     if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
-    if (comLoteBarrados.length || atendidas.length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, atendidas.length ? { remocoes_atendidas: atendidas } : {}));
+    // (A203, Codex #56) O RECIBO DAS REMOÇÕES SÓ SAI DEPOIS DE OS BIPES IREM PRO DISCO. Com o recibo o aparelho PARA de mandar a
+    // remoção; se a gravação falhou, ela valeu só na memória — um reinício devolveria o bipe e ninguém pediria de novo pra
+    // tirar. Sem o recibo o aparelho manda de novo no próximo envio (e a gravação é tentada de novo). Vale pras duas listas:
+    // `remocoes_atendidas` (as identidades) e `chaves_atendidas` (a lista antiga, por chave, que o aparelho esvazia ao receber).
+    const recibo = {};
+    if (scansGravados && atendidas.length) recibo.remocoes_atendidas = atendidas;
+    if (scansGravados && Array.isArray(removedKeys) && removedKeys.length) recibo.chaves_atendidas = true;
+    if (!scansGravados && (atendidas.length || (Array.isArray(removedKeys) && removedKeys.length))) console.warn('⚠ sync/scans: os bipes não foram pro disco — as remoções deste envio NÃO foram confirmadas (o aparelho manda de novo)');
+    if (comLoteBarrados.length || Object.keys(recibo).length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, recibo));
   }
   res.json({ ok: true });
 });

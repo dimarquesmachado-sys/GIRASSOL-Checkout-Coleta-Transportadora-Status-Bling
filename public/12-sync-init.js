@@ -244,25 +244,27 @@ function syncToServer(confirmadoPeloBling){
   // confirmar que guardou; o que não foi confirmado vai de novo no próximo envio.
   var retiradasEnviadas = retiradasScan.slice();
   // 19/12 (A203): as remoções vão pela identidade do bipe (`remocoes`) e saem da lista quando o servidor confirma; as chaves
-  // antigas (`removedKeys`) vão mais uma vez e a lista delas esvazia na confirmação (03-storage-helpers-som.js)
+  // antigas (`removedKeys`) vão até o servidor confirmar que aplicou E gravou (`chaves_atendidas`) — aí a lista delas esvazia
+  // (03-storage-helpers-som.js). Sem a confirmação (o disco do servidor recusou), tudo vai de novo no próximo envio.
   var chavesEnviadas = removedScanKeys.slice();
   apiFetch('/sync/scans', {
     method: 'POST',
     body: JSON.stringify({ scans: scanHoje, removedKeys: chavesEnviadas, remocoes: remocoesPend.slice(), retiradas: retiradasEnviadas })
   }).then(function(r){
     if(!(r && r.ok)) return;
-    if(chavesEnviadas.length){
-      removedScanKeys = removedScanKeys.filter(function(k){ return chavesEnviadas.indexOf(k) === -1; });
-      sv('expv5_removed_keys', removedScanKeys);
-    }
     // 14/12 (revisão do Codex de 14/12): o bipe COM lote que o servidor barrou (tinha sido tirado do lote em outro
     // aparelho: este fechou sobre a cópia velha) — o pedido dele volta pra pendente aqui (09 › recusaPorBipes)
     if(typeof r.json==='function') r.json().then(function(d){
       if(d&&Array.isArray(d.recusados_no_lote)&&d.recusados_no_lote.length&&typeof recusaPorBipes==='function') recusaPorBipes(d.recusados_no_lote);
-      // (A203) o recibo das remoções: o que o servidor atendeu não é mandado de novo
+      // (A203) o recibo das remoções: o que o servidor atendeu (e gravou) não é mandado de novo
       if(d&&Array.isArray(d.remocoes_atendidas)&&d.remocoes_atendidas.length){
         remocoesPend = remocoesPend.filter(function(id){ return d.remocoes_atendidas.indexOf(id) === -1; });
         sv('expv5_remocoes_pend', remocoesPend);
+      }
+      // (A203, Codex #56) a lista antiga, por chave: só esvazia com o recibo DELA — e só as chaves que foram neste envio
+      if(d&&d.chaves_atendidas===true&&chavesEnviadas.length){
+        removedScanKeys = removedScanKeys.filter(function(k){ return chavesEnviadas.indexOf(k) === -1; });
+        sv('expv5_removed_keys', removedScanKeys);
       }
     }).catch(function(){});
     marcarSincronizados(scanPend);   // o servidor confirmou: não reenviar mais
@@ -394,9 +396,11 @@ function loadFromServer(cb, completo){
         // fecha a janela de corrida em que o servidor ainda não processou a remoção.
         // (A203) pela IDENTIDADE do bipe: o bipe NOVO do mesmo pacote e minuto (outro ts) entra
         if(s.tipo!=='lote' && removedScanIds.indexOf(scanIdOf(s))!==-1) return false;
-        // (Codex A203) remoção antiga ainda sem confirmação do servidor (só a chave, sem ts): segura a cópia até ele confirmar;
-        // a lista esvazia na confirmação e nenhuma chave nova entra nela, então não barra bipagem nova
-        if(s.tipo!=='lote' && removedScanKeys.length && removedScanKeys.indexOf(scanKeyOf(s))!==-1) return false;
+        // (A203, Codex #56) A MIGRAÇÃO: a remoção anotada pela tela ANTIGA (só a chave) que ainda não chegou ao servidor continua
+        // barrando o bipe dela aqui — senão ele voltava no primeiro download depois de atualizar, ia junto no envio seguinte
+        // (o servidor não tira o bipe que o próprio envio traz) e a limpeza se perdia. Não é pra sempre: a lista antiga esvazia
+        // quando o servidor confirma (`chaves_atendidas`, syncToServer) e nenhuma chave nova entra nela.
+        if(s.tipo!=='lote' && removedScanKeys.indexOf(scanKeyOf(s))!==-1) return false;
         return true;
       });
       if(novos.length>0){
