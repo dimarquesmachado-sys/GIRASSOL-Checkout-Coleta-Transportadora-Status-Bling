@@ -671,6 +671,23 @@ function pullFromBlingMkt(mkt){
   });
 }
 
+// 19/12/2026 (auditoria do Codex A227 — "resposta sem dados vira lista vazia confirmada e remove pendentes").
+// O caso: a busca geral lia `d.data||[]` — um 200 com um objeto de erro (ou o `{}` que o servidor punha no lugar do corpo
+// ilegível) virava "o Bling confirmou que não há nada em Verificado": sem coleta aberta, o aparelho apagava os pendentes do
+// dia e mandava as remoções confirmadas. E a falha DEPOIS da 1ª página (a 2ª sem `data`) fechava a lista parcial como completa.
+// Cada página agora é LIDA antes de valer: o corpo tem que ser a lista (`data` é uma lista) e cada pedido tem que trazer o
+// identificador (`id`) e a situação (`situacao.id`) — sem a situação não dá pra dizer que ele saiu de Verificado.
+// → { ok: a página inteira vale, pedidos: os que vieram inteiros }. Página que não vale = leitura INCOMPLETA: o que veio
+// inteiro entra, quem não veio NÃO é removido, nada vai como confirmado pelo Bling, e a tela avisa.
+function lerPaginaDoBling(d){
+  if(!d||typeof d!=='object'||!Array.isArray(d.data)) return { ok:false, pedidos:[] };
+  var numero=function(v){ return (typeof v==='number'||typeof v==='string') && /^\d+$/.test(String(v)); };
+  var inteiros=d.data.filter(function(o){
+    return !!o && typeof o==='object' && numero(o.id) && !!o.situacao && numero(o.situacao.id);
+  });
+  return { ok: inteiros.length===d.data.length, pedidos: inteiros };
+}
+
 function pullFromBling(){
   var btn=document.getElementById('syncBtn');
   btn.disabled=true; btn.innerHTML='<span class="spin"></span> Buscando...';
@@ -681,13 +698,22 @@ function pullFromBling(){
   var dateFrom30=d30.toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
   var all=[]; var page=1;
   var MAX_PAGINAS=12; // 1200 pedidos (era 4 = 400, e ainda assim confirmava a lista)
+  var leituraIncompleta=false;   // (A227) a resposta do Bling não veio inteira (erro, corpo ilegível, fora do formato): dito na tela no fim
   function fetchPage(){
     apiFetch('/bling/pedidos/vendas?idSituacao=24&dataEmissaoInicial='+dateFrom30+'&pagina='+page+'&limite=100')
     .then(function(r){
-      if(r.status===304||r.status!==200){finishFetch(all,false);return;} // erro/sem-conteudo: NÃO confia, não limpa fantasmas
-      return r.json().then(function(d){
-        var orders=d.data||[];
-        if(orders.length===0){finishFetch(all,true);return;} // HTTP 200 + vazio: Bling confirmou que não há Verificado
+      if(r.status===304||r.status!==200){leituraIncompleta=true;finishFetch(all,false);return;} // erro/sem-conteudo: NÃO confia, não limpa fantasmas
+      // (A227) o corpo que não dá pra ler (JSON cortado) é leitura incompleta, igual ao erro — não "Erro" solto com a lista parcial jogada fora
+      return r.json().then(function(d){return d;},function(){return null;}).then(function(d){
+        var pagina=lerPaginaDoBling(d);
+        if(!pagina.ok){
+          console.warn('⚠ Busca no Bling: a página '+page+' não veio no formato da lista (ou trouxe pedido sem id/situação) — leitura incompleta: não removo ausentes nem confirmo a lista');
+          leituraIncompleta=true;
+          finishFetch(all.concat(pagina.pedidos),false);
+          return;
+        }
+        var orders=pagina.pedidos;
+        if(orders.length===0){finishFetch(all,true);return;} // HTTP 200 + lista vazia DE VERDADE (`data: []`): Bling confirmou que não há (mais) Verificado
         all=all.concat(orders);
         if(orders.length===100&&page<MAX_PAGINAS){page++;setTimeout(fetchPage,1000);}
         else if(orders.length===100){
@@ -730,7 +756,9 @@ function pullFromBling(){
         }
       }
       var temHoje=packages.filter(function(p){return p.date===todayStr();}).length>0;
-      if(!temHoje) flash(buscaOk?'Nenhum pedido VERIFICADO no Bling':'Erro ao buscar no Bling — tente de novo','warn');
+      // (A227) a leitura que não deu certo é dita SEMPRE (antes, com pedido na tela, ficava calada): nada mudou aqui
+      if(!buscaOk) flash('Não consegui ler a lista do Bling — nada mudou aqui. Toque em Buscar de novo','warn');
+      else if(!temHoje) flash('Nenhum pedido VERIFICADO no Bling','warn');
       renderMktGrid(); updateBadge(); resetSyncBtn(); return;
     }
     // DEBUG NF: loga os campos da 1ª ordem para identificar onde está a NF
@@ -984,6 +1012,8 @@ function pullFromBling(){
     if(buscaOk===true) ultimosIdsBling = newPkgs.map(function(p){return String(p.blingId);});
     syncToServer(buscaOk === true); // sincroniza packages para outros dispositivos (desktop)
     toast(newPkgs.length+' pedidos carregados','ok');
+    // (A227) o Bling parou no meio (erro ou resposta fora do formato numa página): o que veio entrou, e a tela DIZ que pode faltar
+    if(leituraIncompleta) flash('O Bling respondeu pela metade — pode faltar pedido. Toque em Buscar de novo','warn');
     renderMktGrid(); updateBadge();
     // Detecta FLEX em todos os ML e Shopee pendentes
     var mlPkgs=newPkgs.filter(function(p){return p.mkt==='ml'||p.mkt==='shopee';});

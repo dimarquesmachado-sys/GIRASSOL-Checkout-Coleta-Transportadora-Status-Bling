@@ -939,7 +939,18 @@ app.all('/bling/*', requireAuth, async (req, res) => {
       antesDeSair: ehDespacho ? () => { if (despachoDeBipeRetirado(idDespacho, req.query.bipe)) throw erroBipeRetirado(idDespacho); } : undefined,
     });
 
-    const data = await r.json().catch(() => ({}));
+    // 19/12/2026 (auditoria do Codex A227 — "resposta sem dados vira lista vazia confirmada e remove pendentes"): o corpo que não
+    // dava pra ler (o JSON cortado no meio, uma página de erro) virava `{}` COM O STATUS DO BLING — e o app lia o 200 + {} da
+    // lista como "o Bling confirmou que não há nada em Verificado": apagava os pendentes do dia e mandava as remoções. A
+    // LEITURA que o Bling respondeu "ok" sem dar pra ler não é resposta: sai como 502 (erro do Bling, como o 401 dele), e quem
+    // pediu trata como falha (a lista não confirma nada; o detalhe fica sem o rastreio e tenta de novo). O despacho (PATCH)
+    // fica como era — o Bling responde a mudança de situação sem corpo.
+    let data = {}, corpoIlegivel = false;
+    try { data = await r.json(); } catch (e) { corpoIlegivel = true; }
+    if (!ehDespacho && r.ok && (corpoIlegivel || !data || typeof data !== 'object')) {
+      console.warn('⚠ Proxy Bling: resposta ' + r.status + ' sem corpo legível em ' + blingPath + ' — devolvo 502 (não é lista vazia)');
+      return res.status(502).json({ error: 'o Bling respondeu sem os dados (resposta ilegível) — tente de novo', resposta_ilegivel: true });
+    }
     // Log NF responses para diagnóstico
     if(url.includes('/nfe')){
       console.log('🧾 NF request:', url);
