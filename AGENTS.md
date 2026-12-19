@@ -19,6 +19,13 @@ Bipagens (`scans`), pedidos (`packages`), fotos e histórico são **dados
 operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
 
 - Sincronização com o servidor é sempre **merge**, nunca sobrescrita.
+- **O servidor só confirma o que foi pro disco** (19/12, A215): no `/sync/packages`
+  e no `/sync/scans`, se a gravação da lista falhar a resposta é **erro (500)** e a
+  memória volta pra última lista gravada (a mesma que um reinício traria; nos
+  bipes, menos o aberto que tem retirada guardada) — nunca um 200 com o estado só
+  na memória. O aparelho só confirma com o 200 (marca `_sv`, esvazia as filas):
+  com o erro manda tudo de novo, e repetir o envio não duplica. Caminho novo que
+  grave essas listas segue a mesma regra: grava, e só então vale e responde ok.
 - Remoção de um scan só é válida se for **registrada** (`registrarRemocaoScan`),
   senão o sync o ressuscita. Ela é da **identidade do bipe** (chave + `ts`), não
   da chave: vai no envio em `remocoes` até o servidor confirmar

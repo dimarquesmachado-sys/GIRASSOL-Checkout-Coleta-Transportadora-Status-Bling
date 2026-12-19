@@ -98,16 +98,18 @@ const T = require('./_servidor.js');
     await mandar(B, { scans: [], removedKeys: [chave(X7)] });
     assert.deepStrictEqual(await tsNoServidor('L7'), [], 'a limpeza por chave do mesmo bipe segue igual');
 
-    /* ═══ 6 — (Codex #56) O RECIBO SÓ SAI COM OS BIPES NO DISCO. O disco recusa a gravação dos bipes: a remoção vale na memória, mas
-       o servidor NÃO confirma — nem a identidade, nem a lista antiga. Reinicia: o bipe está de volta (o disco tinha ele). O
-       aparelho, sem recibo, manda de novo — agora grava, confirma, e depois de outro reinício o bipe continua fora ═══ */
+    /* ═══ 6 — (Codex #56) O RECIBO SÓ SAI COM OS BIPES NO DISCO. O disco recusa a gravação dos bipes: o servidor NÃO confirma —
+       nem a identidade, nem a lista antiga. (19/12, A215: e responde ERRO — nada do envio vale, nem na memória: os bipes
+       continuam aqui, como no disco.) Reinicia: o bipe está lá (o disco tinha ele). O aparelho, sem recibo, manda de novo —
+       agora grava, confirma, e depois de outro reinício o bipe continua fora ═══ */
     const X8 = bipe('L1', '9901', '11:00', 8000), X9 = bipe('L2', '9902', '11:01', 9000);
     await mandar(B, { scans: [X8, X9], removedKeys: [] });
     const tmp = path.join(pasta, 'shared-scans.json.tmp');
     fs.mkdirSync(tmp);   /* (o arquivo temporário virou pasta: a gravação dos bipes falha) */
-    r = await mandar(B, { scans: [], removedKeys: [chave(X9)], remocoes: [id(X8)] });
-    assert.deepStrictEqual([r.ok, r.remocoes_atendidas, r.chaves_atendidas], [true, undefined, undefined], 'o disco recusou os bipes: NENHUM recibo (o aparelho tem que mandar de novo): ' + JSON.stringify(r));
-    assert.ok(/as remoções deste envio NÃO foram confirmadas/.test(s.saida()), 'e fica dito no log');
+    { const r6 = await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [chave(X9)], remocoes: [id(X8)] }, B); r = r6.j || {};
+      assert.deepStrictEqual([r6.st, r.ok, r.remocoes_atendidas, r.chaves_atendidas], [500, false, undefined, undefined], 'o disco recusou os bipes: erro e NENHUM recibo (o aparelho tem que mandar de novo): ' + JSON.stringify(r6)); }
+    assert.deepStrictEqual([(await tsNoServidor('L1')).indexOf(8000) !== -1, (await tsNoServidor('L2')).indexOf(9000) !== -1], [true, true], '(A215) e a remoção que não gravou não vale nem na memória: os dois bipes continuam no servidor, como no disco');
+    assert.ok(/os bipes NÃO foram pro disco/.test(s.saida()), 'e fica dito no log');
     await s.parar();
     fs.rmdirSync(tmp);
     s = await T.subir(pasta);
