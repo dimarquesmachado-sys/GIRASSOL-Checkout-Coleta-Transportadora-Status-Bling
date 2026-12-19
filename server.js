@@ -2652,7 +2652,8 @@ app.post('/sync/scans', requireAuth, (req, res) => {
     //   · 'retirada' — está guardada no disco (e o bipe, se estava aqui aberto, saiu): a cópia dele não fecha lote nenhum;
     //   · 'fechado'  — ESSE bipe já estava fechado num lote aqui (outro aparelho fechou antes de a retirada chegar) ou fechou
     //                  e o dedup o tirou da lista (fechadosFora): lote fechado é registro — NADA foi tirado; vai o lote, pro
-    //                  aparelho avisar a pessoa (o pacote consta como entregue) e voltar a ter o registro;
+    //                  aparelho avisar a pessoa e voltar a ter o registro. (Codex #57) "fechado" NÃO quer dizer entregue: o
+    //                  pacote retido com problema também ganha o lote no fechamento — o aviso diz só "em lote fechado";
     //   · 'invalida' — a identidade não tem o formato de um bipe: nunca vai valer, o aparelho para de mandar.
     // O recibo só vai na resposta 200 — a retirada que o disco recusou responde 500 (abaixo) e o aparelho manda de novo.
     // 'retirada' vale com a RETIRADA no disco, mesmo se a gravação dos bipes falhar logo depois: ao subir, o bipe aberto que

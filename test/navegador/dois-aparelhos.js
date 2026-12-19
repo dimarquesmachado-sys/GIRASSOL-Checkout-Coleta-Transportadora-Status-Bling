@@ -28,7 +28,8 @@
     12. (19/12, auditoria do Codex A197) A RETIRADA VAI NA HORA: o X no 1o celular chega ao servidor sem esperar o envio de 30 s —
         o 2o celular da mesma pessoa, que nem sincronizou, tenta fechar o lote e o servidor ja diz que o pacote saiu; a tela do 1o
         diz "em envio" (sem rede), "retirada confirmada" (quando a rede volta, sozinha) e, quando o 2o fechou o lote ANTES de a
-        retirada chegar, "ja fechado" — com o aviso, o registro do lote de volta e o pacote como entregue; e o app reaberto manda
+        retirada chegar, "ja fechado" — com o aviso (que nao afirma entrega: so "em lote fechado"), o registro do lote de volta e o
+        pacote como o servidor tem; e o app reaberto manda
         a retirada que tinha ficado guardada.
    Precisa do Playwright com o Chromium (nao e dependencia do app: `npm test` pula este com um aviso quando nao ha).
    uso: node test/navegador/dois-aparelhos.js [pasta pra gravar os prints] */
@@ -405,7 +406,8 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     await J1.p.waitForTimeout(1500);
     const tela34 = await J1.p.evaluate(() => { const m = document.querySelector('[data-retiradas-fechadas]'); const b = scans.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-34')[0]; const p = packages.filter((x) => String(x.blingId) === '5034')[0];
       return { aviso: m ? m.textContent : null, retiradas: retiradasScan.slice(), fechadas: retiradasFechadas.map((a) => a.numero + '/' + (a.lote ? 'lote' : '')), removidos: removedScanIds.slice(), bipeComLote: !!(b && b.loteId), pacote: p && p.status }; });
-    assert.ok(tela34.aviso && /70034/.test(tela34.aviso) && /NÃO retirado/.test(tela34.aviso) && /fechado em outro aparelho/.test(tela34.aviso) && /lote fechado às \d\d:\d\d/.test(tela34.aviso), 'o aviso abre sozinho, com o pedido e a hora do lote: ' + tela34.aviso);
+    assert.ok(tela34.aviso && /70034/.test(tela34.aviso) && /NÃO retirado/.test(tela34.aviso) && /fechado em outro aparelho/.test(tela34.aviso) && /lote fechado às \d\d:\d\d/.test(tela34.aviso) && !/ENTREGUE/i.test(tela34.aviso),
+      'o aviso abre sozinho, com o pedido e a hora do lote — sem afirmar que foi entregue (Codex #57: o retido com problema também fica em lote fechado): ' + tela34.aviso);
     assert.deepStrictEqual([tela34.retiradas, tela34.fechadas, tela34.removidos.indexOf(id34), tela34.bipeComLote, tela34.pacote, await etiquetaTopo(J1), (await info(5034)).bipado],
       [[], ['70034/lote'], -1, true, 'coletado', '⚠ 1 já fechado', true],
       '"já fechado em outro aparelho": nada foi tirado no servidor; no 1º celular a intenção saiu, a remoção foi desfeita, o registro do bipe (com o lote) voltou, o pacote está como entregue e a tela diz');
