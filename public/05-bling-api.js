@@ -628,7 +628,8 @@ function pullFromBlingMkt(mkt){
         } else {
           // Atualiza campos que podem ter chegado
           if(numLoja&&!existente.numLoja) existente.numLoja=String(numLoja);
-          refsAplicarLeitura(existente,{ numeracao:numeracaoLista, nf:nf, nfChave:nfChave },Date.now());   // (A230) a regra única
+          var vq=volumesDoPedido(o);
+          refsAplicarLeitura(existente,{ numeracao:numeracaoLista, nf:nf, nfChave:nfChave, volumes:(vq.qtd>1?vq.codigos:null) },Date.now());   // (A230) a regra única
           if(volumesDoPedido(o).qtd>1) aplicarVolumes(existente,o);   /* Codex A207 */
         }
       });
@@ -693,45 +694,49 @@ function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(
 function refTeto(h){ return h.length<=REFS_MAX?h:h.map(function(x,i){ return {x:x,i:i}; }).sort(function(a,b){ return ((Number(a.x.em)||1)-(Number(b.x.em)||1))||(a.i-b.i); }).slice(-REFS_MAX).sort(function(a,b){ return a.i-b.i; }).map(function(o){ return o.x; }); }
 function refArquivar(h,c,v,em,semTeto){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return semTeto?h:h.slice(-REFS_MAX); }
 function refsMesclar(r,atual,novo,novoVenceSemInfo){
-  var h=refsDe(atual);
+  var h=refsDe(atual), va=(atual&&atual.refsEm)||{}, vn=(novo&&novo.refsEm)||{}, ver={};   // refsEm: QUANDO a referência ativa foi adotada (a versão dela)
   refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em,true); });
   h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
   [['numeracao','rastreio'],['nf','nf'],['nfChave','chave']].forEach(function(par){
-    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, fica='';
-    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else fica=novoVenceSemInfo?'n':'a'; }
+    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, ta=Number(va[c])||0, tn=Number(vn[c])||0, fica='';
+    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else fica=novoVenceSemInfo?'n':'a'; }
     else if(a&&n) fica='a';
     else if(n) fica=sn?'':'n';
     else if(a) fica=sa?'':'a';
     if(fica===''){ if(a||n) r[f]=''; return; }
     r[f]=(fica==='n')?novo[f]:atual[f];
     h=refSem(h,c,r[f]);
+    var tv=(fica==='n')?tn:((a&&n)?Math.max(ta,tn):ta); if(tv) ver[c]=tv;
   });
   ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });
   if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
+  if(Object.keys(ver).length) r.refsEm=ver; else delete r.refsEm;
   return r;
 }
 /* ══ fim das referências ══ */
 function refsAplicarLeitura(p,lido,agora){
-  var h=refsDe(p), trocou={ rastreio:false, nf:false };
+  var h=refsDe(p), trocou={ rastreio:false, nf:false }, ve=(p.refsEm&&typeof p.refsEm==='object')?p.refsEm:{};
+  var volL=Array.isArray(lido.volumes)?lido.volumes:[];   // (Codex #65) os volumes que ESTA leitura trouxe continuam valendo
   var num=refNorm(lido.numeracao), temCb=Array.isArray(lido.codigosBip)&&lido.codigosBip.length>0;
   if(num!==''){
     if(refNorm(p.numeracao)!==''&&!refIgual(p.numeracao,num)){
-      var ficam=function(c){ return refIgual(c,num)||refIgual(c,p.numLoja)||(temCb&&lido.codigosBip.some(function(x){ return refIgual(x,c); })); };
+      var ficam=function(c){ return refIgual(c,num)||refIgual(c,p.numLoja)||(temCb&&lido.codigosBip.some(function(x){ return refIgual(x,c); }))||volL.some(function(x){ return refIgual(x,c); }); };
       h=refArquivar(h,'rastreio',p.numeracao,agora);
       (p.volumes||[]).concat(p.codigosBip||[]).forEach(function(c){ if(!ficam(c)) h=refArquivar(h,'rastreio',c,agora); });
       p.codigosBip=(p.codigosBip||[]).filter(ficam);
       if(Array.isArray(p.volumes)) p.volumes=p.volumes.filter(ficam);
-      trocou.rastreio=true;
+      trocou.rastreio=true; ve.rastreio=agora;
     }
     p.numeracao=num;
     h=refSem(h,'rastreio',num);
   }
+  volL.forEach(function(c){ h=refSem(h,'rastreio',c); });
   if(temCb){ p.codigosBip=lido.codigosBip; lido.codigosBip.forEach(function(c){ h=refSem(h,'rastreio',c); }); }
   var nfL=String(lido.nf===undefined||lido.nf===null?'':lido.nf).trim(), chL=refNorm(lido.nfChave);
   var outraNota=(chL!==''&&refNorm(p.nfChave)!==''&&!refIgual(p.nfChave,chL))||(nfL!==''&&refNorm(p.nf)!==''&&!refIgual(p.nf,nfL));
   if(outraNota){
     h=refArquivar(h,'nf',p.nf,agora); h=refArquivar(h,'chave',p.nfChave,agora);
-    p.nf=nfL; p.nfChave=chL; trocou.nf=true;
+    p.nf=nfL; p.nfChave=chL; trocou.nf=true; ve.nf=agora; ve.chave=agora;
     if(nfL!==''&&chL==='') p.nfIncompleta=true;   // a nota nova veio sem a chave: a busca complementar completa
   } else {
     if(nfL!==''&&refNorm(p.nf)==='') p.nf=nfL;
@@ -741,6 +746,7 @@ function refsAplicarLeitura(p,lido,agora){
   if(p.nf) h=refSem(h,'nf',p.nf);
   if(p.nfChave) h=refSem(h,'chave',p.nfChave);
   if(h.length) p.refsSuperadas=h; else delete p.refsSuperadas;
+  if(Object.keys(ve).length) p.refsEm=ve;
   if(trocou.rastreio||trocou.nf) console.log('🔁 #'+p.numero+': o Bling trocou '+(trocou.rastreio?'o rastreio ':'')+(trocou.nf?'a nota ':'')+'— a referência anterior saiu da leitura (guardada no histórico)');
   return trocou;
 }
@@ -943,6 +949,7 @@ function pullFromBling(){
       if(ex.nf&&ex.date===today) p.nf=ex.nf;
       if(ex.nfIncompleta) p.nfIncompleta=true;
       if(ex.refsSuperadas) p.refsSuperadas=ex.refsSuperadas;
+      if(ex.refsEm) p.refsEm=ex.refsEm;
       // (Codex #65) a substituição é classificada sobre os volumes ANTERIORES; só depois entram os que a lista trouxe
       if(volLidos) p.volumes=Array.isArray(ex.volumes)?ex.volumes.slice():[];
       refsAplicarLeitura(p,lidoRef,Date.now());
