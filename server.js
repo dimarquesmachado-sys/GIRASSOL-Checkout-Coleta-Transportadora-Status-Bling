@@ -2479,6 +2479,12 @@ function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(
 function refTeto(h){ return h.length<=REFS_MAX?h:h.map(function(x,i){ return {x:x,i:i}; }).sort(function(a,b){ return ((Number(a.x.em)||1)-(Number(b.x.em)||1))||(a.i-b.i); }).slice(-REFS_MAX).sort(function(a,b){ return a.i-b.i; }).map(function(o){ return o.x; }); }
 function refArquivar(h,c,v,em,semTeto){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return semTeto?h:h.slice(-REFS_MAX); }
 function refsMesclar(r,atual,novo,novoVenceSemInfo){
+  // (Codex #65) no download o destino É o atual (o mesmo objeto): guardo o que ele tinha antes de escrever, senão a referência
+  // que perde some sem ir pro histórico
+  if(r===atual){ var copia={}; Object.keys(atual).forEach(function(k){ copia[k]=atual[k]; }); atual=copia; }
+  // (Codex #65) a marca de "superada" só veta a referência se for DEPOIS de ela ter sido adotada (a versão dela): o rastreio que
+  // um aparelho arquivou e outro adotou de novo mais tarde vale
+  var veta=function(s,t){ return (s&&t&&s<=t)?0:s; };
   var h=refsDe(atual), va=(atual&&atual.refsEm)||{}, vn=(novo&&novo.refsEm)||{}, ver={};   // refsEm: QUANDO a referência ativa foi adotada (a versão dela)
   refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em,true); });
   // (Codex #65) a NOTA é um par: se cada lado tem OUTRA nota, vence um lado INTEIRO (número e chave dele — vazio também);
@@ -2490,7 +2496,7 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
   var mesmaNota=(an&&nn&&refIgual(an,nn))||(ac&&nc&&refIgual(ac,nc));
   if((an&&nn&&!refIgual(an,nn))||(ac&&nc&&!refIgual(ac,nc))||(tA&&tN&&tA!==tN&&!mesmaNota&&(an||ac)&&(nn||nc))){
     var sup=function(nf,ch){ return Math.max(nf?refSuperadaEm(h,'nf',nf):0, ch?refSuperadaEm(h,'chave',ch):0); };
-    var sA=sup(an,ac), sN=sup(nn,nc), lado='', sabe=true;
+    var sA=veta(sup(an,ac),tA), sN=veta(sup(nn,nc),tN), lado='', sabe=true;
     if(sA&&!sN) lado='n'; else if(sN&&!sA) lado='a'; else if(sA&&sN) lado=(sA<sN)?'a':'n'; else if(tA&&tN&&tA!==tN) lado=(tA<tN)?'n':'a'; else { lado=novoVenceSemInfo?'n':'a'; sabe=false; }
     var vence=(lado==='n')?novo:atual, perde=(lado==='n')?atual:novo, tv2=(lado==='n')?tN:tA;
     r.nf=refNorm(vence.nf)?vence.nf:''; r.nfChave=refNorm(vence.nfChave)?vence.nfChave:'';
@@ -2499,7 +2505,7 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
     if(tv2){ ver.nf=tv2; ver.chave=tv2; }
   } else campos.push(['nf','nf'],['nfChave','chave']);
   campos.forEach(function(par){
-    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, ta=Number(va[c])||0, tn=Number(vn[c])||0, fica='';
+    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), ta=Number(va[c])||0, tn=Number(vn[c])||0, sa=veta(a?refSuperadaEm(h,c,a):0,ta), sn=veta(n?refSuperadaEm(h,c,n):0,tn), fica='';
     if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else fica=novoVenceSemInfo?'n':'a'; }
     else if(a&&n) fica='a';
     else if(n) fica=sn?'':'n';

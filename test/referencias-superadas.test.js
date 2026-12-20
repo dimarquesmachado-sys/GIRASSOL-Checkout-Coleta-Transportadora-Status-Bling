@@ -292,6 +292,10 @@ function tela() {
     assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9006')[0].numeracao, 'BRT2', 'rastreio: a cópia da decisão mais antiga, chegando depois, não desfaz a mais nova');
     await s.pedir('POST', '/sync/packages', { packages: [pk6({ numeracao: 'BRT3', refsSuperadas: [{ c: 'rastreio', v: 'BRT0', em: 300 }], refsEm: { rastreio: 300 } })] }, B);
     assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9006')[0].numeracao, 'BRT3', '…e a mais nova ainda entra');
+    /* (Codex #65 r5) o download em que a nota do SERVIDOR vence: a nota daqui (a perdedora) tem que ir pro histórico */
+    dl = await baixar([P(25, { nf: '1002', nfChave: K2, numeracao: 'BR250000001AA', refsEm: { nf: 100, chave: 100, rastreio: 100 } })],
+      [P(25, { nf: '1003', nfChave: K3, numeracao: 'BR250000001BB', refsEm: { nf: 200, chave: 200, rastreio: 200 } })]);
+    assert.deepStrictEqual(dl.a.refs(25), ['1003', K3, 'BR250000001BB', ['chave:' + K2, 'nf:1002']], 'Codex #65: no download a nota perdedora daqui vai pro histórico (o Codex mediu o download sem arquivar a 1002/KEY2)');
     /* (Codex #65) dois aparelhos partem da NF 1001: um lê 1002 (instante 100), o outro 1003 (instante 200); o envio de 1002 chega ATRASADO — vale a decisão mais nova */
     const pk4 = (o) => pk(Object.assign({ blingId: 9004, numero: '9004', etiqueta: 'E9004' }, o));
     await s.pedir('POST', '/sync/packages', { packages: [pk4({ nf: '1003', nfChave: K3, refsSuperadas: [{ c: 'nf', v: '1001', em: 200 }, { c: 'chave', v: K1, em: 200 }], refsEm: { nf: 200, chave: 200 } })] }, A);
@@ -334,6 +338,18 @@ function tela() {
     await s.pedir('POST', '/sync/packages', { packages: [pk8({ numeracao: 'BRANTIGO1', volumes: ['BRANTIGO1', 'BRANTIGO2'], codigosBip: ['47000000666'] })] }, B);
     const p8 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9008')[0];
     assert.deepStrictEqual([p8.numeracao, p8.volumes, p8.codigosBip], ['BRNOVO1', ['BRNOVO1', 'BRNOVO2'], ['47000000777']], 'Codex #65: a cópia atrasada não esvazia os volumes e códigos da referência vencedora (o Codex mediu as duas listas vazias)');
+    /* (Codex #65 r5) a superação ANTERIOR à adoção não veta: NEW (versão 300) × a cópia atrasada OLD (150) que arquivou NEW em 150 */
+    const pk10 = (o) => pk(Object.assign({ blingId: 9010, numero: '9010', etiqueta: 'E9010' }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk10({ numeracao: 'LABELNEW', nf: '3003', nfChave: K3, refsSuperadas: [{ c: 'rastreio', v: 'LABELBASE', em: 300 }, { c: 'nf', v: '3000', em: 300 }], refsEm: { rastreio: 300, nf: 300, chave: 300 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk10({ numeracao: 'LABELOLD', nf: '3001', nfChave: K1, refsSuperadas: [{ c: 'rastreio', v: 'LABELNEW', em: 150 }, { c: 'nf', v: '3003', em: 150 }, { c: 'chave', v: K3, em: 150 }], refsEm: { rastreio: 150, nf: 150, chave: 150 } })] }, B);
+    const p10 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9010')[0];
+    assert.deepStrictEqual([p10.numeracao, p10.nf, p10.nfChave, p10.refsEm, p10.refsSuperadas.some((r) => r.v === 'LABELNEW' || r.v === '3003' || r.v === K3)], ['LABELNEW', '3003', K3, { rastreio: 300, nf: 300, chave: 300 }, false],
+      'Codex #65: a marca de superada mais ANTIGA que a adoção não veta — fica a referência da versão 300, sem regredir a versão e sem marcá-la superada (o Codex mediu o servidor voltando pro LABEL-OLD)');
+    /* …mas a marca POSTERIOR à adoção continua vetando: X adotado em 300 e arquivado em 400 perde, seja qual for a versão do outro */
+    const pk11 = (o) => pk(Object.assign({ blingId: 9011, numero: '9011', etiqueta: 'E9011' }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk11({ numeracao: 'LABELX', refsEm: { rastreio: 300 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk11({ numeracao: 'LABELY', refsSuperadas: [{ c: 'rastreio', v: 'LABELX', em: 400 }], refsEm: { rastreio: 200 } })] }, B);
+    assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9011')[0].numeracao, 'LABELY', 'a marca de superada posterior à adoção veta');
     /* o histórico não cresce sem fim */
     await manda(A, { refsSuperadas: Array.from({ length: 60 }, (_, i) => ({ c: 'rastreio', v: 'BRX' + (100000 + i), em: 300 + i })) });
     const q = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9001')[0].refsSuperadas.length;
