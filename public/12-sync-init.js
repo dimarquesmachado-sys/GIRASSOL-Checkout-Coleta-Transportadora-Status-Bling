@@ -469,18 +469,7 @@ function loadFromServer(cb, completo){
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
           // (20/12, A230) NF, chave e rastreio: completa o que falta, como antes — mas a referência que o histórico (daqui
           // ou do servidor) diz SUPERADA não volta, e a cópia velha deste aparelho dá lugar à troca que outro aparelho leu
-          var numAntes=localMap[sp.blingId].numeracao;
           refsMesclar(localMap[sp.blingId], localMap[sp.blingId], sp, false);
-          // (Codex #65) o rastreio do servidor foi adotado: os volumes e códigos ATIVOS dele entram junto (os superados continuam fora)
-          if(refIgual(localMap[sp.blingId].numeracao,sp.numeracao)&&!refIgual(numAntes,sp.numeracao)){
-            var lmv=localMap[sp.blingId], hsv=refsDe(lmv);
-            ['codigosBip','volumes'].forEach(function(f){
-              if(!Array.isArray(sp[f])||(f==='volumes'&&!(lmv.qtdVolumes>1))) return;
-              var cur=Array.isArray(lmv[f])?lmv[f]:[];
-              sp[f].forEach(function(v){ if(!refSuperadaEm(hsv,'rastreio',v)&&!cur.some(function(x){ return refIgual(x,v); })) cur.push(v); });
-              lmv[f]=cur;
-            });
-          }
           { var lm=localMap[sp.blingId];   // (Codex #65) a marca de nota incompleta acompanha a referência adotada
             if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)==='') lm.nfIncompleta=true; else if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)!=='') delete lm.nfIncompleta; }
           // (19/12, A219) o ESTADO não é decidido aqui: esta passagem só completa os campos de identificação (NF, rastreio,

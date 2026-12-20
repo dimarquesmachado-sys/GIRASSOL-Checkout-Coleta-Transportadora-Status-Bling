@@ -699,9 +699,13 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
   // (Codex #65) a NOTA é um par: se cada lado tem OUTRA nota, vence um lado INTEIRO (número e chave dele — vazio também);
   // a chave de uma nota nunca completa o número de outra
   var an=refNorm(atual.nf), ac=refNorm(atual.nfChave), nn=refNorm(novo.nf), nc=refNorm(novo.nfChave), campos=[['numeracao','rastreio']];
-  if((an&&nn&&!refIgual(an,nn))||(ac&&nc&&!refIgual(ac,nc))){
+  var tA=Math.max(Number(va.nf)||0,Number(va.chave)||0), tN=Math.max(Number(vn.nf)||0,Number(vn.chave)||0);
+  // …e duas trocas de versões DIFERENTES são notas diferentes mesmo incompletas (uma só com o número, a outra só com a chave)
+  // (se têm um campo IGUAL, é a mesma nota: aí um lado só completa o outro, como sempre)
+  var mesmaNota=(an&&nn&&refIgual(an,nn))||(ac&&nc&&refIgual(ac,nc));
+  if((an&&nn&&!refIgual(an,nn))||(ac&&nc&&!refIgual(ac,nc))||(tA&&tN&&tA!==tN&&!mesmaNota&&(an||ac)&&(nn||nc))){
     var sup=function(nf,ch){ return Math.max(nf?refSuperadaEm(h,'nf',nf):0, ch?refSuperadaEm(h,'chave',ch):0); };
-    var sA=sup(an,ac), sN=sup(nn,nc), tA=Math.max(Number(va.nf)||0,Number(va.chave)||0), tN=Math.max(Number(vn.nf)||0,Number(vn.chave)||0), lado='', sabe=true;
+    var sA=sup(an,ac), sN=sup(nn,nc), lado='', sabe=true;
     if(sA&&!sN) lado='n'; else if(sN&&!sA) lado='a'; else if(sA&&sN) lado=(sA<sN)?'a':'n'; else if(tA&&tN&&tA!==tN) lado=(tA<tN)?'n':'a'; else { lado=novoVenceSemInfo?'n':'a'; sabe=false; }
     var vence=(lado==='n')?novo:atual, perde=(lado==='n')?atual:novo, tv2=(lado==='n')?tN:tA;
     r.nf=refNorm(vence.nf)?vence.nf:''; r.nfChave=refNorm(vence.nfChave)?vence.nfChave:'';
@@ -718,6 +722,8 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
     if(fica===''){ if(a||n) r[f]=''; return; }
     r[f]=(fica==='n')?novo[f]:atual[f];
     h=refSem(h,c,r[f]);
+    // (Codex #65) os rastreios eram OUTROS: os volumes e códigos de envio são os do lado que venceu (depois saem os superados)
+    if(c==='rastreio'&&a&&n&&!refIgual(a,n)){ var dono=(fica==='n')?novo:atual; ['codigosBip','volumes'].forEach(function(l){ if(Array.isArray(dono[l])) r[l]=dono[l].slice(); else if(Array.isArray(r[l])) r[l]=[]; }); if(dono.qtdVolumes>1) r.qtdVolumes=dono.qtdVolumes; }
     var tv=(fica==='n')?tn:((a&&n)?Math.max(ta,tn):ta); if(tv) ver[c]=tv;
   });
   ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });

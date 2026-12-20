@@ -260,7 +260,7 @@ function tela() {
     assert.deepStrictEqual(await la(), trocado, '(o servidor com a troca e o histórico)');
     /* o aparelho B, com a cópia velha (e a tela antiga: sem histórico), manda os valores antigos */
     await manda(B, { nf: '1001', nfChave: K1, numeracao: 'BR111111111AA', codigosBip: ['47000000001'] });
-    assert.deepStrictEqual(await la(), ['1002', K2, 'BR222222222BB', '', trocado[4]], 'Codex A230, no servidor: a cópia velha de outro aparelho NÃO desfaz a troca (antes valia o último que mandou) — e o código de envio superado não entra');
+    assert.deepStrictEqual(await la(), trocado, 'Codex A230, no servidor: a cópia velha de outro aparelho NÃO desfaz a troca (antes valia o último que mandou) — o código de envio superado não entra, e o da referência vencedora fica');
     /* sem histórico de nenhum lado, vale o último que mandou (como sempre foi) */
     await s.pedir('POST', '/sync/packages', { packages: [pk({ blingId: 9002, numero: '9002', etiqueta: 'E9002', nf: '1', numeracao: 'BR000000001AA' })] }, A);
     await s.pedir('POST', '/sync/packages', { packages: [pk({ blingId: 9002, numero: '9002', etiqueta: 'E9002', nf: '2', numeracao: 'BR000000002AA' })] }, B);
@@ -308,6 +308,32 @@ function tela() {
     await s.pedir('POST', '/sync/packages', { packages: [pk5({ nf: '1003', nfChave: K3 })] }, B);
     const p5t = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9005')[0];
     assert.deepStrictEqual([p5t.nf, p5t.nfChave], ['1003', K3], 'a chave da MESMA nota completa');
+    /* (Codex #65 r4) duas trocas INCOMPLETAS de versões diferentes: uma só com o número (instante 100), outra só com a chave (200) */
+    const pk7 = (o) => pk(Object.assign({ blingId: 9007, numero: '9007', etiqueta: 'E9007' }, o));
+    const h7 = (em) => [{ c: 'nf', v: '1001', em }, { c: 'chave', v: K1, em }];
+    await s.pedir('POST', '/sync/packages', { packages: [pk7({ nf: '1002', nfIncompleta: true, refsSuperadas: h7(100), refsEm: { nf: 100, chave: 100 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk7({ nfChave: K3, refsSuperadas: h7(200), refsEm: { nf: 200, chave: 200 } })] }, B);
+    let p7 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9007')[0];
+    assert.deepStrictEqual([p7.nf || '', p7.nfChave || ''], ['', K3], 'Codex #65: só-número (100) × só-chave (200) são notas diferentes — vale a mais nova inteira (o Codex mediu nf 1002 com a CHAVE3)');
+    await s.pedir('POST', '/sync/packages', { packages: [pk7({ nf: '1002', nfIncompleta: true, refsSuperadas: h7(100), refsEm: { nf: 100, chave: 100 } })] }, A);
+    p7 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9007')[0];
+    assert.deepStrictEqual([p7.nf || '', p7.nfChave || ''], ['', K3], '…na outra ordem de chegada também');
+    /* a complementação da MESMA versão continua: o número da nota cuja chave já se tem */
+    await s.pedir('POST', '/sync/packages', { packages: [pk7({ nf: '1003', nfChave: K3, refsEm: { nf: 200, chave: 200 } })] }, B);
+    p7 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9007')[0];
+    assert.deepStrictEqual([p7.nf, p7.nfChave], ['1003', K3], 'a mesma versão da nota completa o número');
+    /* …e versões diferentes da MESMA nota (dois aparelhos leram a 1009; só um tem a chave): um completa o outro */
+    const pk9 = (o) => pk(Object.assign({ blingId: 9009, numero: '9009', etiqueta: 'E9009' }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk9({ nf: '1009', nfIncompleta: true, refsEm: { nf: 200, chave: 200 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk9({ nf: '1009', nfChave: K3, refsEm: { nf: 100, chave: 100 } })] }, B);
+    const p9 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9009')[0];
+    assert.deepStrictEqual([p9.nf, p9.nfChave, p9.refsSuperadas], ['1009', K3, undefined], 'a MESMA nota lida em instantes diferentes: a chave completa (não é conflito, nada vai pro histórico)');
+    /* (Codex #65 r4) o servidor com NOVO1 e [NOVO1, NOVO2] recebe a cópia atrasada [ANTIGO1, ANTIGO2]: as listas da vencedora ficam */
+    const pk8 = (o) => pk(Object.assign({ blingId: 9008, numero: '9008', etiqueta: 'E9008', qtdVolumes: 2 }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk8({ numeracao: 'BRNOVO1', volumes: ['BRNOVO1', 'BRNOVO2'], codigosBip: ['47000000777'], refsSuperadas: [{ c: 'rastreio', v: 'BRANTIGO1', em: 100 }, { c: 'rastreio', v: 'BRANTIGO2', em: 100 }], refsEm: { rastreio: 100 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk8({ numeracao: 'BRANTIGO1', volumes: ['BRANTIGO1', 'BRANTIGO2'], codigosBip: ['47000000666'] })] }, B);
+    const p8 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9008')[0];
+    assert.deepStrictEqual([p8.numeracao, p8.volumes, p8.codigosBip], ['BRNOVO1', ['BRNOVO1', 'BRNOVO2'], ['47000000777']], 'Codex #65: a cópia atrasada não esvazia os volumes e códigos da referência vencedora (o Codex mediu as duas listas vazias)');
     /* o histórico não cresce sem fim */
     await manda(A, { refsSuperadas: Array.from({ length: 60 }, (_, i) => ({ c: 'rastreio', v: 'BRX' + (100000 + i), em: 300 + i })) });
     const q = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9001')[0].refsSuperadas.length;
