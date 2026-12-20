@@ -462,14 +462,16 @@ function loadFromServer(cb, completo){
       serverPkgs.forEach(function(sp){
         if(localMap[sp.blingId]){
           // Pega campos do servidor se mais completos
-          if(sp.nf&&!localMap[sp.blingId].nf) localMap[sp.blingId].nf=sp.nf;
-          if(sp.nfChave&&!localMap[sp.blingId].nfChave) localMap[sp.blingId].nfChave=sp.nfChave;
-          if(sp.numeracao&&!localMap[sp.blingId].numeracao) localMap[sp.blingId].numeracao=sp.numeracao;
           if(sp.codigosBip&&sp.codigosBip.length&&!(localMap[sp.blingId].codigosBip&&localMap[sp.blingId].codigosBip.length)) localMap[sp.blingId].codigosBip=sp.codigosBip;
           /* PR #46 (Codex, A207): os volumes que outro aparelho descobriu valem aqui também — a exigência de bipar cada volume não
              pode depender de este aparelho consultar o Bling de novo */
           if(sp.qtdVolumes>1&&!(localMap[sp.blingId].qtdVolumes>1)){ localMap[sp.blingId].qtdVolumes=sp.qtdVolumes; localMap[sp.blingId].volumes=Array.isArray(sp.volumes)?sp.volumes:[]; }
           if(sp.numLoja&&!localMap[sp.blingId].numLoja) localMap[sp.blingId].numLoja=sp.numLoja;
+          // (20/12, A230) NF, chave e rastreio: completa o que falta, como antes — mas a referência que o histórico (daqui
+          // ou do servidor) diz SUPERADA não volta, e a cópia velha deste aparelho dá lugar à troca que outro aparelho leu
+          refsMesclar(localMap[sp.blingId], localMap[sp.blingId], sp, false);
+          { var lm=localMap[sp.blingId];   // (Codex #65) a marca de nota incompleta acompanha a referência adotada
+            if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)==='') lm.nfIncompleta=true; else if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)!=='') delete lm.nfIncompleta; }
           // (19/12, A219) o ESTADO não é decidido aqui: esta passagem só completa os campos de identificação (NF, rastreio,
           // volumes). Quem decide estado, dia, hora e observação é a passagem única lá embaixo (versaoDoServidorVale) —
           // completar o rastreio ou a NF não pode desfazer a volta do pacote pra pendente.

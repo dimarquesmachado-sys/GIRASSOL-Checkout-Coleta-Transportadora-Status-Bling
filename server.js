@@ -2466,6 +2466,75 @@ app.post('/sync/active', requireAuth, (req, res) => {
 // AGORA: junta pedido a pedido. Ausência NUNCA apaga: a remoção só acontece com a
 // lista explícita de fantasmas confirmados pelo Bling.
 const RANK_STATUS = { pendente: 0, problema: 1, coletado: 2 };
+// 20/12/2026 (auditoria do Codex A230): a referência (NF, chave, rastreio) que o Bling trocou fica no histórico do pacote
+// (`refsSuperadas`) e NÃO volta — nem pela cópia velha de outro aparelho (aqui valia "o último que mandou"). O bloco abaixo
+// é o MESMO de public/05-bling-api.js (test/referencias-superadas.test.js confere letra por letra).
+/* ══ referências do pedido: a superada não volta (A230) ══ */
+var REFS_MAX=24;
+function refNorm(v){ return (v===undefined||v===null)?'':String(v).replace(/\s/g,'').toUpperCase(); }
+function refIgual(a,b){ a=refNorm(a); b=refNorm(b); if(a===''||b==='') return false; if(a===b) return true; return /^\d+$/.test(a)&&/^\d+$/.test(b)&&a.replace(/^0+/,'')===b.replace(/^0+/,''); }
+function refsDe(p){ return (p&&Array.isArray(p.refsSuperadas))?p.refsSuperadas.filter(function(x){ return !!x&&typeof x.c==='string'&&refNorm(x.v)!==''; }):[]; }
+function refSuperadaEm(h,c,v){ var t=0; for(var i=0;i<h.length;i++){ if(h[i].c===c&&refIgual(h[i].v,v)) t=Math.max(t,Number(h[i].em)||1); } return t; }
+function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(x.v,v)); }); }
+function refTeto(h){ return h.length<=REFS_MAX?h:h.map(function(x,i){ return {x:x,i:i}; }).sort(function(a,b){ return ((Number(a.x.em)||1)-(Number(b.x.em)||1))||(a.i-b.i); }).slice(-REFS_MAX).sort(function(a,b){ return a.i-b.i; }).map(function(o){ return o.x; }); }
+function refArquivar(h,c,v,em,semTeto){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return semTeto?h:h.slice(-REFS_MAX); }
+function refsMesclar(r,atual,novo,novoVenceSemInfo){
+  // (Codex #65) no download o destino É o atual (o mesmo objeto): guardo o que ele tinha antes de escrever, senão a referência
+  // que perde some sem ir pro histórico
+  if(r===atual){ var copia={}; Object.keys(atual).forEach(function(k){ copia[k]=atual[k]; }); atual=copia; }
+  // (Codex #65) a marca de "superada" só veta a referência se for DEPOIS de ela ter sido adotada (a versão dela): o rastreio que
+  // um aparelho arquivou e outro adotou de novo mais tarde vale
+  var veta=function(s,t){ return (s&&t&&s<=t)?0:s; };
+  var h=refsDe(atual), va=(atual&&atual.refsEm)||{}, vn=(novo&&novo.refsEm)||{}, ver={};   // refsEm: QUANDO a referência ativa foi adotada (a versão dela)
+  refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em,true); });
+  // (Codex #65) a NOTA é um par: se cada lado tem OUTRA nota, vence um lado INTEIRO (número e chave dele — vazio também);
+  // a chave de uma nota nunca completa o número de outra
+  var an=refNorm(atual.nf), ac=refNorm(atual.nfChave), nn=refNorm(novo.nf), nc=refNorm(novo.nfChave), campos=[['numeracao','rastreio']];
+  var tA=Math.max(Number(va.nf)||0,Number(va.chave)||0), tN=Math.max(Number(vn.nf)||0,Number(vn.chave)||0);
+  // …e duas trocas de versões DIFERENTES são notas diferentes mesmo incompletas (uma só com o número, a outra só com a chave)
+  // (se têm um campo IGUAL, é a mesma nota: aí um lado só completa o outro, como sempre)
+  var mesmaNota=(an&&nn&&refIgual(an,nn))||(ac&&nc&&refIgual(ac,nc));
+  if((an&&nn&&!refIgual(an,nn))||(ac&&nc&&!refIgual(ac,nc))||(tA&&tN&&tA!==tN&&!mesmaNota&&(an||ac)&&(nn||nc))){
+    var sup=function(nf,ch){ return Math.max(nf?refSuperadaEm(h,'nf',nf):0, ch?refSuperadaEm(h,'chave',ch):0); };
+    var sA=veta(sup(an,ac),tA), sN=veta(sup(nn,nc),tN), lado='', sabe=true;
+    if(sA&&!sN) lado='n'; else if(sN&&!sA) lado='a'; else if(sA&&sN) lado=(sA<sN)?'a':'n'; else if(tA&&tN&&tA!==tN) lado=(tA<tN)?'n':'a'; else { lado=novoVenceSemInfo?'n':'a'; sabe=false; }
+    var vence=(lado==='n')?novo:atual, perde=(lado==='n')?atual:novo, tv2=(lado==='n')?tN:tA;
+    r.nf=refNorm(vence.nf)?vence.nf:''; r.nfChave=refNorm(vence.nfChave)?vence.nfChave:'';
+    if(sabe){ h=refArquivar(h,'nf',perde.nf,tv2||1,true); h=refArquivar(h,'chave',perde.nfChave,tv2||1,true); }
+    h=refSem(h,'nf',r.nf); h=refSem(h,'chave',r.nfChave);
+    if(tv2){ ver.nf=tv2; ver.chave=tv2; }
+  } else campos.push(['nf','nf'],['nfChave','chave']);
+  campos.forEach(function(par){
+    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), ta=Number(va[c])||0, tn=Number(vn[c])||0, sa=veta(a?refSuperadaEm(h,c,a):0,ta), sn=veta(n?refSuperadaEm(h,c,n):0,tn), fica='';
+    var soube=true;
+    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else { fica=novoVenceSemInfo?'n':'a'; soube=false; } }
+    else if(a&&n) fica='a';
+    else if(n) fica=sn?'':'n';
+    else if(a) fica=sa?'':'a';
+    if(fica===''){ if(a||n) r[f]=''; return; }
+    r[f]=(fica==='n')?novo[f]:atual[f];
+    h=refSem(h,c,r[f]);
+    // (Codex #65) os rastreios eram OUTROS: os volumes e códigos de envio são os do lado que venceu (depois saem os superados)
+    if(c==='rastreio'&&a&&n&&!refIgual(a,n)){ var dono=(fica==='n')?novo:atual; ['codigosBip','volumes'].forEach(function(l){ if(Array.isArray(dono[l])) r[l]=dono[l].slice(); else if(Array.isArray(r[l])) r[l]=[]; }); if(dono.qtdVolumes>1) r.qtdVolumes=dono.qtdVolumes; }
+    // (Codex #65) …e, havendo informação pra decidir, a referência que PERDEU vai pro histórico (com os códigos só dela): a cópia
+    // dela que chegar depois, sem versão, não a reativa
+    if(a&&n&&!refIgual(a,n)&&soube){
+      var perdeu=(fica==='n')?atual:novo, ganhou=(fica==='n')?novo:atual, quando=((fica==='n')?tn:ta)||1;
+      h=refArquivar(h,c,perdeu[f],quando,true);
+      if(c==='rastreio'){ var doGanhador=[ganhou.numeracao,ganhou.numLoja].concat(Array.isArray(ganhou.volumes)?ganhou.volumes:[],Array.isArray(ganhou.codigosBip)?ganhou.codigosBip:[]);
+        (Array.isArray(perdeu.volumes)?perdeu.volumes:[]).concat(Array.isArray(perdeu.codigosBip)?perdeu.codigosBip:[]).forEach(function(x){ if(!refIgual(x,perdeu.numLoja)&&!doGanhador.some(function(g){ return refIgual(g,x); })) h=refArquivar(h,'rastreio',x,quando,true); }); }
+    }
+    var tv=(fica==='n')?tn:((a&&n)?Math.max(ta,tn):ta); if(tv) ver[c]=tv;
+  });
+  // (Codex #65) nos volumes e códigos ativos vale a mesma régua: a marca anterior à adoção do rastreio não tira o código (e sai do histórico)
+  var tr=Number(ver.rastreio)||0;
+  ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ var sv=refSuperadaEm(h,'rastreio',v); if(sv&&tr&&sv<=tr){ h=refSem(h,'rastreio',v); return true; } return !sv; }); });
+  h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
+  if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
+  if(Object.keys(ver).length) r.refsEm=ver; else delete r.refsEm;
+  return r;
+}
+/* ══ fim das referências ══ */
 function mesclarPacote(atual, novo, confirmado) {
   // Dia diferente = possível novo ciclo do pedido (voltou pro Verificado hoje
   // depois de coletado ontem). SÓ aceitamos essa troca quando o Bling confirmou
@@ -2485,12 +2554,13 @@ function mesclarPacote(atual, novo, confirmado) {
       if (['status','colT','colTs','obs','date'].indexOf(k) !== -1) return;
       if (ehVazio(nc[k]) && !ehVazio(atual[k])) nc[k] = atual[k];
     });
-    return nc;
+    return refsMesclar(nc, atual, novo, true);   // (A230) a referência superada não é herdada
   }
   const r = Object.assign({}, atual);
   // Campo preenchido nunca é apagado por vazio (NF, tracking, destinatário...).
   // '—' é o marcador de "sem contato" do pull e conta como vazio.
   Object.keys(novo).forEach(k => { if (!ehVazio(novo[k])) r[k] = novo[k]; });
+  refsMesclar(r, atual, novo, true);   // (A230) NF, chave e rastreio: a superada não volta; sem histórico, vale o último (como era)
   // FLEX: `false` não é vazio, então um celular desatualizado desmarcaria o
   // urgente e o pedido sumiria do card FLEX. Só rebaixa com busca confirmada.
   if (atual.urgente === true && novo.urgente !== true && !confirmado) r.urgente = true;
