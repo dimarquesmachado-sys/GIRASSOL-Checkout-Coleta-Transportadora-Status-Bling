@@ -166,9 +166,12 @@ function detectNF(pkgsSemNF, onDone){
     Object.keys(nfs).forEach(function(blingId){
       var nf = nfs[blingId];
       var p = packages.find(function(x){ return String(x.blingId) === String(blingId); });
+      // (A230) o pacote que JÁ tem nota (a trocada, esperando a chave) só aceita a chave da MESMA nota: a resposta deste
+      // lote pode vir do cache do servidor (4 h) com a nota anterior — ela não pode desfazer a troca
+      if(p && nf.numero && p.nf && !refIgual(p.nf, nf.numero)) return;
       if(p && nf.numero){
         p.nf = String(nf.numero).trim();
-        if(nf.chave) p.nfChave = String(nf.chave).replace(/\s/g,'');
+        if(nf.chave){ p.nfChave = String(nf.chave).replace(/\s/g,''); delete p.nfIncompleta; }
         found++;
         console.log('✅ NF #'+p.numero+': '+p.nf);
       }

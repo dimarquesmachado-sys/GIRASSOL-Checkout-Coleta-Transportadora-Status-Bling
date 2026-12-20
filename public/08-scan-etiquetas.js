@@ -221,6 +221,12 @@ function handleScan(rawCode,photo){
        sufixo, um trecho ou os 13 últimos dígitos da chave da DANFE confirmavam — com um único pendente carregado, "123456789"
        confirmava "ABC123456789", e uma chave com só os 13 finais iguais confirmava outra nota. Zeros à esquerda de um código
        só de dígitos seguem iguais (mesmoNumero). */
+    /* 20/12 (A230): a referência que o Bling trocou (rastreio, volume, código de envio, NF, chave) fica no histórico do
+       pacote e NÃO casa mais — a etiqueta/nota anterior não confirma o pedido, venha ela de onde vier */
+    var hSup=(p.refsSuperadas&&p.refsSuperadas.length)?refsDe(p):null;
+    if(hSup&&(refSuperadaEm(hSup,'rastreio',c)||refSuperadaEm(hSup,'nf',c)||refSuperadaEm(hSup,'chave',c))){
+      return !!p.numLoja&&(String(p.numLoja).replace(/\s/g,'').toUpperCase()===c||mesmoNumero(String(p.numLoja).replace(/\s/g,'').toUpperCase(),c));
+    }
     if(p.numeracao){
       var pnum=String(p.numeracao).toUpperCase().replace(/\s/g,'');
       if(pnum===c) return true;                                   // exato
@@ -490,6 +496,7 @@ function selectMagaluPkg(etiqueta,code){
   }
   if(pkg){
     pkg.numeracao=code;
+    if(pkg.refsSuperadas){ pkg.refsSuperadas=refSem(refsDe(pkg),'rastreio',code); }   // (A230) a pessoa associou: volta a valer
     sv('expv5_pkgs',packages);
     toast('✓ Associado: #'+pkg.numero,'ok');
     scanPaused=false;

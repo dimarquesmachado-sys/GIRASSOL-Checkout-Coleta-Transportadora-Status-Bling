@@ -2466,6 +2466,35 @@ app.post('/sync/active', requireAuth, (req, res) => {
 // AGORA: junta pedido a pedido. Ausência NUNCA apaga: a remoção só acontece com a
 // lista explícita de fantasmas confirmados pelo Bling.
 const RANK_STATUS = { pendente: 0, problema: 1, coletado: 2 };
+// 20/12/2026 (auditoria do Codex A230): a referência (NF, chave, rastreio) que o Bling trocou fica no histórico do pacote
+// (`refsSuperadas`) e NÃO volta — nem pela cópia velha de outro aparelho (aqui valia "o último que mandou"). O bloco abaixo
+// é o MESMO de public/05-bling-api.js (test/referencias-superadas.test.js confere letra por letra).
+/* ══ referências do pedido: a superada não volta (A230) ══ */
+var REFS_MAX=24;
+function refNorm(v){ return (v===undefined||v===null)?'':String(v).replace(/\s/g,'').toUpperCase(); }
+function refIgual(a,b){ a=refNorm(a); b=refNorm(b); if(a===''||b==='') return false; if(a===b) return true; return /^\d+$/.test(a)&&/^\d+$/.test(b)&&a.replace(/^0+/,'')===b.replace(/^0+/,''); }
+function refsDe(p){ return (p&&Array.isArray(p.refsSuperadas))?p.refsSuperadas.filter(function(x){ return !!x&&typeof x.c==='string'&&refNorm(x.v)!==''; }):[]; }
+function refSuperadaEm(h,c,v){ var t=0; for(var i=0;i<h.length;i++){ if(h[i].c===c&&refIgual(h[i].v,v)) t=Math.max(t,Number(h[i].em)||1); } return t; }
+function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(x.v,v)); }); }
+function refArquivar(h,c,v,em){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return h.slice(-REFS_MAX); }
+function refsMesclar(r,atual,novo,novoVenceSemInfo){
+  var h=refsDe(atual);
+  refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em); });
+  [['numeracao','rastreio'],['nf','nf'],['nfChave','chave']].forEach(function(par){
+    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, fica='';
+    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else fica=novoVenceSemInfo?'n':'a'; }
+    else if(a&&n) fica='a';
+    else if(n) fica=sn?'':'n';
+    else if(a) fica=sa?'':'a';
+    if(fica===''){ if(a||n) r[f]=''; return; }
+    r[f]=(fica==='n')?novo[f]:atual[f];
+    h=refSem(h,c,r[f]);
+  });
+  ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });
+  if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
+  return r;
+}
+/* ══ fim das referências ══ */
 function mesclarPacote(atual, novo, confirmado) {
   // Dia diferente = possível novo ciclo do pedido (voltou pro Verificado hoje
   // depois de coletado ontem). SÓ aceitamos essa troca quando o Bling confirmou
@@ -2485,12 +2514,13 @@ function mesclarPacote(atual, novo, confirmado) {
       if (['status','colT','colTs','obs','date'].indexOf(k) !== -1) return;
       if (ehVazio(nc[k]) && !ehVazio(atual[k])) nc[k] = atual[k];
     });
-    return nc;
+    return refsMesclar(nc, atual, novo, true);   // (A230) a referência superada não é herdada
   }
   const r = Object.assign({}, atual);
   // Campo preenchido nunca é apagado por vazio (NF, tracking, destinatário...).
   // '—' é o marcador de "sem contato" do pull e conta como vazio.
   Object.keys(novo).forEach(k => { if (!ehVazio(novo[k])) r[k] = novo[k]; });
+  refsMesclar(r, atual, novo, true);   // (A230) NF, chave e rastreio: a superada não volta; sem histórico, vale o último (como era)
   // FLEX: `false` não é vazio, então um celular desatualizado desmarcaria o
   // urgente e o pedido sumiria do card FLEX. Só rebaixa com busca confirmada.
   if (atual.urgente === true && novo.urgente !== true && !confirmado) r.urgente = true;

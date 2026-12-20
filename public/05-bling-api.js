@@ -142,11 +142,13 @@ function detectTrackingPkgs(pkgs){
         for(var k=0;k<packages.length;k++){if(packages[k].blingId===pkg.blingId){p=packages[k];break;}}
         if(p){
           if(numLojaD&&!p.numLoja){p.numLoja=String(numLojaD).trim();}
-          if(track){p.numeracao=String(track).replace(/\s/g,'').toUpperCase(); console.log('✅ Tracking '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.numeracao);}
+          // (A230) o detalhe entra pela regra única: omitido fica, outro valor é substituição (o anterior sai da leitura ativa)
+          var cbTrk=capturarCodigosBip(order);
+          refsAplicarLeitura(p,{ numeracao:track, nf:nfDetalhe, nfChave:nfChave, codigosBip:cbTrk },Date.now());
+          if(track){ console.log('✅ Tracking '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.numeracao); }
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
           aplicarVolumes(p,order,true);   /* Codex A207: os volumes do pedido (detalhe do Bling) */
-          var cbTrk=capturarCodigosBip(order); if(cbTrk.length) p.codigosBip=cbTrk;
-          else{console.warn('⚠ SEM tracking para '+p.mkt.toUpperCase()+' #'+p.numero);}
+          if(!cbTrk.length){console.warn('⚠ SEM tracking para '+p.mkt.toUpperCase()+' #'+p.numero);}
           // Detecta urgente pelo serviço (Shopee Xpress, VAPT, etc)
           if(!p.urgente){
             var svcDetect=((order.transporte&&order.transporte.servico&&order.transporte.servico.nome)||'').toLowerCase()+' '+
@@ -158,8 +160,7 @@ function detectTrackingPkgs(pkgs){
               console.log('⚡ URGENTE: '+p.mkt.toUpperCase()+' #'+p.numero+' → '+p.servico);
             }
           }
-          if(nfDetalhe&&!p.nf){p.nf=String(nfDetalhe).trim(); console.log('✅ NF '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.nf);}
-          if(nfChave&&!p.nfChave){p.nfChave=nfChave;}
+          /* (A230) a NF e a chave do detalhe já entraram lá em cima, pela regra única (refsAplicarLeitura) */
           // NF vem do endpoint individual do pedido (detectNF)
           sv('expv5_pkgs',packages);
           renderMktGrid();
@@ -267,7 +268,7 @@ function detectFlexML(mlPkgs, onDone){
             console.log('🔄 Desmarcado FLEX (serviço normal): #'+p.numero+' ('+allSvc.trim()+')');
           }
           if(nr){
-            p.numeracao=String(nr).replace(/\s/g,'').toUpperCase();
+            refsAplicarLeitura(p,{ numeracao:nr },Date.now());   // (A230) outro rastreio = substituição: o anterior sai da leitura ativa
             console.log('✅ Tracking ML'+(isFlex?' FLEX':'')+'  #'+p.numero+': '+p.numeracao);
           } else {
             // Limpa qualquer tracking inválido salvo anteriormente
@@ -277,13 +278,12 @@ function detectFlexML(mlPkgs, onDone){
             }
           }
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
-          var cbFlex=capturarCodigosBip(order); if(cbFlex.length) p.codigosBip=cbFlex;
+          var cbFlex=capturarCodigosBip(order);
           aplicarVolumes(p,order,true);   /* Codex A207 (detalhe) */
           // NF e chave DANFE
           var nfFlex=(order.notaFiscal&&order.notaFiscal.numero)||(order.nfe&&order.nfe.numero)||'';
           var nfChaveFlex=(order.notaFiscal&&order.notaFiscal.chave)||(order.nfe&&order.nfe.chave)||'';
-          if(nfFlex&&!p.nf) p.nf=String(nfFlex).trim();
-          if(nfChaveFlex&&!p.nfChave) p.nfChave=String(nfChaveFlex).replace(/\s/g,'');
+          refsAplicarLeitura(p,{ nf:nfFlex, nfChave:nfChaveFlex, codigosBip:cbFlex },Date.now());   // (A230) a regra única
           // NF vem de order.notaFiscal — já capturada acima
           // numLoja
           var numLojaDetalhe=(order.numeroPedidoLoja)||(order.numeroLoja)||(order.numeroloja)||(order.loja&&order.loja.numeroPedido)||'';
@@ -627,10 +627,8 @@ function pullFromBlingMkt(mkt){
           novos++;
         } else {
           // Atualiza campos que podem ter chegado
-          if(nf&&!existente.nf) existente.nf=nf;
-          if(nfChave&&!existente.nfChave) existente.nfChave=String(nfChave).replace(/\s/g,'');
           if(numLoja&&!existente.numLoja) existente.numLoja=String(numLoja);
-          if(numeracaoLista&&!existente.numeracao) existente.numeracao=numeracaoLista;
+          refsAplicarLeitura(existente,{ numeracao:numeracaoLista, nf:nf, nfChave:nfChave },Date.now());   // (A230) a regra única
           if(volumesDoPedido(o).qtd>1) aplicarVolumes(existente,o);   /* Codex A207 */
         }
       });
@@ -670,6 +668,79 @@ function pullFromBlingMkt(mkt){
     console.warn('⚠ busca do cartão '+mkt+':',e&&e.message);
     toast('⚠ Não consegui atualizar '+(MKT[mkt]||{n:mkt}).n+' — tente de novo','err');
   });
+}
+
+// 20/12/2026 (auditoria do Codex A230 — "dados antigos de NF e rastreio substituem a atualização do pedido").
+// O caso: "Se o Bling substitui a nota ou reemite a etiqueta no mesmo dia, a atualização restaura número, chave e rastreio
+// anteriores sobre os recém-lidos." O teste dele: "Devolvi uma venda conhecida com novos valores nos três campos. A tela
+// permaneceu com os três antigos." O aceite: "Diferenciar omissão de substituição confirmada, comparar pelo vínculo atual e
+// retirar a referência superada da leitura ativa. Guardar o histórico e preservar a hora da última decisão."
+// A regra, uma só pra toda leitura do Bling (lista, cartão, detalhe) — refsAplicarLeitura:
+//   campo OMITIDO na leitura → fica o que o pacote já tinha (a complementação legítima);
+//   o MESMO valor (pela régua do bipe: sem espaço, maiúsculo, zeros à esquerda) → nada muda;
+//   OUTRO valor → SUBSTITUIÇÃO: vale o lido; o anterior sai da leitura ativa e vai pro histórico (`refsSuperadas`).
+// A nota é número + chave JUNTOS: se é outra nota, o que a leitura não trouxe fica vazio (a completar), não o da antiga.
+// Com o rastreio trocado, saem também os códigos da etiqueta anterior (volumes; os de envio que não são o nº da loja).
+// O histórico viaja com o pacote: no download e no servidor (o MESMO bloco, copiado no server.js — o teste confere letra
+// por letra), a referência superada não volta e a cópia velha de outro aparelho não desfaz a troca (refsMesclar).
+/* ══ referências do pedido: a superada não volta (A230) ══ */
+var REFS_MAX=24;
+function refNorm(v){ return (v===undefined||v===null)?'':String(v).replace(/\s/g,'').toUpperCase(); }
+function refIgual(a,b){ a=refNorm(a); b=refNorm(b); if(a===''||b==='') return false; if(a===b) return true; return /^\d+$/.test(a)&&/^\d+$/.test(b)&&a.replace(/^0+/,'')===b.replace(/^0+/,''); }
+function refsDe(p){ return (p&&Array.isArray(p.refsSuperadas))?p.refsSuperadas.filter(function(x){ return !!x&&typeof x.c==='string'&&refNorm(x.v)!==''; }):[]; }
+function refSuperadaEm(h,c,v){ var t=0; for(var i=0;i<h.length;i++){ if(h[i].c===c&&refIgual(h[i].v,v)) t=Math.max(t,Number(h[i].em)||1); } return t; }
+function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(x.v,v)); }); }
+function refArquivar(h,c,v,em){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return h.slice(-REFS_MAX); }
+function refsMesclar(r,atual,novo,novoVenceSemInfo){
+  var h=refsDe(atual);
+  refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em); });
+  [['numeracao','rastreio'],['nf','nf'],['nfChave','chave']].forEach(function(par){
+    var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, fica='';
+    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else fica=novoVenceSemInfo?'n':'a'; }
+    else if(a&&n) fica='a';
+    else if(n) fica=sn?'':'n';
+    else if(a) fica=sa?'':'a';
+    if(fica===''){ if(a||n) r[f]=''; return; }
+    r[f]=(fica==='n')?novo[f]:atual[f];
+    h=refSem(h,c,r[f]);
+  });
+  ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });
+  if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
+  return r;
+}
+/* ══ fim das referências ══ */
+function refsAplicarLeitura(p,lido,agora){
+  var h=refsDe(p), trocou={ rastreio:false, nf:false };
+  var num=refNorm(lido.numeracao), temCb=Array.isArray(lido.codigosBip)&&lido.codigosBip.length>0;
+  if(num!==''){
+    if(refNorm(p.numeracao)!==''&&!refIgual(p.numeracao,num)){
+      var ficam=function(c){ return refIgual(c,num)||refIgual(c,p.numLoja)||(temCb&&lido.codigosBip.some(function(x){ return refIgual(x,c); })); };
+      h=refArquivar(h,'rastreio',p.numeracao,agora);
+      (p.volumes||[]).concat(p.codigosBip||[]).forEach(function(c){ if(!ficam(c)) h=refArquivar(h,'rastreio',c,agora); });
+      p.codigosBip=(p.codigosBip||[]).filter(ficam);
+      if(Array.isArray(p.volumes)) p.volumes=p.volumes.filter(ficam);
+      trocou.rastreio=true;
+    }
+    p.numeracao=num;
+    h=refSem(h,'rastreio',num);
+  }
+  if(temCb){ p.codigosBip=lido.codigosBip; lido.codigosBip.forEach(function(c){ h=refSem(h,'rastreio',c); }); }
+  var nfL=String(lido.nf===undefined||lido.nf===null?'':lido.nf).trim(), chL=refNorm(lido.nfChave);
+  var outraNota=(chL!==''&&refNorm(p.nfChave)!==''&&!refIgual(p.nfChave,chL))||(nfL!==''&&refNorm(p.nf)!==''&&!refIgual(p.nf,nfL));
+  if(outraNota){
+    h=refArquivar(h,'nf',p.nf,agora); h=refArquivar(h,'chave',p.nfChave,agora);
+    p.nf=nfL; p.nfChave=chL; trocou.nf=true;
+    if(nfL!==''&&chL==='') p.nfIncompleta=true;   // a nota nova veio sem a chave: a busca complementar completa
+  } else {
+    if(nfL!==''&&refNorm(p.nf)==='') p.nf=nfL;
+    if(chL!==''&&refNorm(p.nfChave)==='') p.nfChave=chL;
+  }
+  if(refNorm(p.nf)!==''&&refNorm(p.nfChave)!=='') delete p.nfIncompleta;
+  if(p.nf) h=refSem(h,'nf',p.nf);
+  if(p.nfChave) h=refSem(h,'chave',p.nfChave);
+  if(h.length) p.refsSuperadas=h; else delete p.refsSuperadas;
+  if(trocou.rastreio||trocou.nf) console.log('🔁 #'+p.numero+': o Bling trocou '+(trocou.rastreio?'o rastreio ':'')+(trocou.nf?'a nota ':'')+'— a referência anterior saiu da leitura (guardada no histórico)');
+  return trocou;
 }
 
 // 19/12/2026 (auditoria do Codex A227 — "resposta sem dados vira lista vazia confirmada e remove pendentes").
@@ -857,13 +928,21 @@ function pullFromBling(){
       // Preserva campos enriquecidos independente da data
       if(ex.urgente) p.urgente=true; // CRITICAL: preserva flag FLEX/urgente
       if(ex.servico) p.servico=ex.servico;
-      if(ex.numeracao) p.numeracao=ex.numeracao;
+      // (A230) o que ESTA leitura trouxe fica guardado; o pacote recomeça do que já se sabia, e a leitura entra por cima
+      // pela regra única — antes o valor antigo era posto POR CIMA do recém-lido (a nota/etiqueta trocada nunca aparecia)
+      var lidoRef={ numeracao:p.numeracao, nf:p.nf, nfChave:p.nfChave };
+      var volLidos=(p.qtdVolumes>1&&Array.isArray(p.volumes))?p.volumes.slice():null;
+      p.numeracao=ex.numeracao||''; p.nf=''; p.nfChave='';
       if(ex.codigosBip&&ex.codigosBip.length) p.codigosBip=ex.codigosBip; // preserva números de envio (QR/código ML)
       if(ex.qtdVolumes>1&&!(p.qtdVolumes>1)){ p.qtdVolumes=ex.qtdVolumes; p.volumes=ex.volumes||[]; }
       if(ex.volumesDoDetalhe) p.volumesDoDetalhe=true;   /* Codex A207: o detalhe trouxe os volumes */
       if(ex.nfChave) p.nfChave=ex.nfChave;
       // Propaga NF só se for do mesmo dia (evita NF errada de dia anterior)
       if(ex.nf&&ex.date===today) p.nf=ex.nf;
+      if(ex.nfIncompleta) p.nfIncompleta=true;
+      if(ex.refsSuperadas) p.refsSuperadas=ex.refsSuperadas;
+      refsAplicarLeitura(p,lidoRef,Date.now());
+      if(volLidos) p.volumes=volLidos;   // os volumes que a própria lista trouxe são os de agora
       if(aguardaD){
         if(ex.status==='coletado' && ex.date!==today){ p._aguardaDespacho=true; console.log('📤 #'+p.numero+' coletado em '+ex.date+' com o despacho guardado — fica como está (o envio é refeito)'); return; }
         if(ex.status==='pendente'){ protegerDespachosGuardados([p]); console.log('📤 #'+p.numero+' com o despacho guardado — coletado, não pendente (o envio é refeito)'); return; }
@@ -1049,7 +1128,7 @@ toast('✅ Tudo carregado!','ok');
     }
 
     setTimeout(function(){
-      var semNFfinal=packages.filter(function(p){return p.date===todayStr()&&!p.nf;});
+      var semNFfinal=packages.filter(function(p){return p.date===todayStr()&&(!p.nf||p.nfIncompleta);});   // (A230) + a nota trocada que veio sem a chave
       if(semNFfinal.length>0) detectNF(semNFfinal,null);
     },10000);
     resetSyncBtn();
