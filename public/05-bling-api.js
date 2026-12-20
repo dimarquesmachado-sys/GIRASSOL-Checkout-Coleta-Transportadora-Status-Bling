@@ -144,7 +144,7 @@ function detectTrackingPkgs(pkgs){
           if(numLojaD&&!p.numLoja){p.numLoja=String(numLojaD).trim();}
           // (A230) o detalhe entra pela regra única: omitido fica, outro valor é substituição (o anterior sai da leitura ativa)
           var cbTrk=capturarCodigosBip(order);
-          refsAplicarLeitura(p,{ numeracao:track, nf:nfDetalhe, nfChave:nfChave, codigosBip:cbTrk },Date.now());
+          refsAplicarLeitura(p,{ numeracao:track, nf:nfDetalhe, nfChave:nfChave, codigosBip:cbTrk, volumes:volumesDoPedido(order).codigos },Date.now());   // (Codex #65) os volumes DESTA resposta continuam valendo
           if(track){ console.log('✅ Tracking '+p.mkt.toUpperCase()+' #'+p.numero+': '+p.numeracao); }
           // Captura números de envio (shipment/pack) pro matching do QR e código de barras ML
           aplicarVolumes(p,order,true);   /* Codex A207: os volumes do pedido (detalhe do Bling) */
@@ -268,7 +268,7 @@ function detectFlexML(mlPkgs, onDone){
             console.log('🔄 Desmarcado FLEX (serviço normal): #'+p.numero+' ('+allSvc.trim()+')');
           }
           if(nr){
-            refsAplicarLeitura(p,{ numeracao:nr },Date.now());   // (A230) outro rastreio = substituição: o anterior sai da leitura ativa
+            refsAplicarLeitura(p,{ numeracao:nr, volumes:volumesDoPedido(order).codigos, codigosBip:capturarCodigosBip(order) },Date.now());   // (A230) outro rastreio = substituição: o anterior sai da leitura ativa
             console.log('✅ Tracking ML'+(isFlex?' FLEX':'')+'  #'+p.numero+': '+p.numeracao);
           } else {
             // Limpa qualquer tracking inválido salvo anteriormente
@@ -696,8 +696,20 @@ function refArquivar(h,c,v,em,semTeto){ if(refNorm(v)==='') return h; var t=Math
 function refsMesclar(r,atual,novo,novoVenceSemInfo){
   var h=refsDe(atual), va=(atual&&atual.refsEm)||{}, vn=(novo&&novo.refsEm)||{}, ver={};   // refsEm: QUANDO a referência ativa foi adotada (a versão dela)
   refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em,true); });
-  h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
-  [['numeracao','rastreio'],['nf','nf'],['nfChave','chave']].forEach(function(par){
+  // (Codex #65) a NOTA é um par: se cada lado tem OUTRA nota, vence um lado INTEIRO (número e chave dele — vazio também);
+  // a chave de uma nota nunca completa o número de outra
+  var an=refNorm(atual.nf), ac=refNorm(atual.nfChave), nn=refNorm(novo.nf), nc=refNorm(novo.nfChave), campos=[['numeracao','rastreio']];
+  if((an&&nn&&!refIgual(an,nn))||(ac&&nc&&!refIgual(ac,nc))){
+    var sup=function(nf,ch){ return Math.max(nf?refSuperadaEm(h,'nf',nf):0, ch?refSuperadaEm(h,'chave',ch):0); };
+    var sA=sup(an,ac), sN=sup(nn,nc), tA=Math.max(Number(va.nf)||0,Number(va.chave)||0), tN=Math.max(Number(vn.nf)||0,Number(vn.chave)||0), lado='', sabe=true;
+    if(sA&&!sN) lado='n'; else if(sN&&!sA) lado='a'; else if(sA&&sN) lado=(sA<sN)?'a':'n'; else if(tA&&tN&&tA!==tN) lado=(tA<tN)?'n':'a'; else { lado=novoVenceSemInfo?'n':'a'; sabe=false; }
+    var vence=(lado==='n')?novo:atual, perde=(lado==='n')?atual:novo, tv2=(lado==='n')?tN:tA;
+    r.nf=refNorm(vence.nf)?vence.nf:''; r.nfChave=refNorm(vence.nfChave)?vence.nfChave:'';
+    if(sabe){ h=refArquivar(h,'nf',perde.nf,tv2||1,true); h=refArquivar(h,'chave',perde.nfChave,tv2||1,true); }
+    h=refSem(h,'nf',r.nf); h=refSem(h,'chave',r.nfChave);
+    if(tv2){ ver.nf=tv2; ver.chave=tv2; }
+  } else campos.push(['nf','nf'],['nfChave','chave']);
+  campos.forEach(function(par){
     var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, ta=Number(va[c])||0, tn=Number(vn[c])||0, fica='';
     if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else fica=novoVenceSemInfo?'n':'a'; }
     else if(a&&n) fica='a';
@@ -709,6 +721,7 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
     var tv=(fica==='n')?tn:((a&&n)?Math.max(ta,tn):ta); if(tv) ver[c]=tv;
   });
   ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });
+  h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
   if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
   if(Object.keys(ver).length) r.refsEm=ver; else delete r.refsEm;
   return r;

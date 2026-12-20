@@ -204,6 +204,17 @@ function tela() {
     c.x.pullFromBlingMkt('ml'); await vazar();
     assert.deepStrictEqual([c.pac(20).volumes, (c.pac(20).refsSuperadas || []).map((r) => r.v)], [['BR200000001BB', 'BR200000002AA'], ['BR200000001AA']], 'Codex #65: busca do cartão [NOVO1, ANTIGO2] — o ANTIGO2 que continua na resposta não fica superado (o Codex mediu o handleScan recusando o 2º volume)'); }
 
+  /* (Codex #65 r3) o DETALHE com [NOVO1, ANTIGO2] sobre [ANTIGO1, ANTIGO2] — nas duas leituras de detalhe: o 2º volume continua valendo */
+  for (const [qual, mkt] of [['detectFlexML', 'ml'], ['detectTrackingPkgs', 'tiktok']]) {
+    const d = tela(); const flexDeVerdade = vm.runInContext('detectFlexML', d.x); void flexDeVerdade;
+    for (const f of ['05-bling-api.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), d.x, { filename: f });   /* (devolve o detectFlexML de produção, que a tela de teste troca) */
+    d.x.packages = [P(23, { mkt, numeracao: 'BR230000001AA', qtdVolumes: 2, volumes: ['BR230000001AA', 'BR230000002AA'] })];
+    d.responde((c) => (c.indexOf('/bling/pedidos/vendas/23') === 0 ? resp(200, { data: { id: 23, transporte: { volumes: [{ numeracao: 'BR230000001BB' }, { numeracao: 'BR230000002AA' }] } } }) : resp(200, { ok: true })));
+    d.x[qual]([{ blingId: 23, numero: 'N23', mkt }]);
+    for (let i = 0; i < 6; i++) { d.timers.splice(0).forEach((x) => { if (x.ms <= 1500) x.fn(); }); await vazar(); }
+    assert.deepStrictEqual([d.pac(23).numeracao, d.pac(23).volumes, (d.pac(23).refsSuperadas || []).map((r) => r.v)], ['BR230000001BB', ['BR230000001BB', 'BR230000002AA'], ['BR230000001AA']], 'Codex #65 (' + qual + '): o volume que continua na resposta do detalhe não fica superado');
+  }
+
   /* ═══ 6 — o DOWNLOAD: a superada não volta, e a cópia velha adota a troca ═══ */
   const baixar = async (locais, doServidor) => { const a = tela(); a.x.packages = locais; a.x.baseConfiavel = false;
     a.responde((c) => (c.indexOf('/sync/data') === 0 ? resp(200, { ok: true, packages: doServidor, scans: [], removidos: [], retirados: [], cancelados: [], completo: true, escopo: { dias: 3 }, coletaAtiva: [], usuarios: [] }) : resp(200, { ok: true })));
@@ -225,7 +236,9 @@ function tela() {
       [P(21, { numeracao: 'BR210000001BB', qtdVolumes: 2, volumes: ['BR210000001BB', 'BR210000002BB'], codigosBip: ['47000000099'], refsSuperadas: [{ c: 'rastreio', v: 'BR210000001AA', em: 9 }, { c: 'rastreio', v: 'BR210000002AA', em: 9 }] })]);
     assert.deepStrictEqual([dl.a.pac(21).numeracao, dl.a.pac(21).volumes, dl.a.pac(21).codigosBip], ['BR210000001BB', ['BR210000001BB', 'BR210000002BB'], ['47000000099']], 'Codex #65: o download que adota o rastreio novo adota os volumes e códigos ATIVOS dele (o Codex mediu volumes: [] e codigosBip: [])');
     dl = await baixar([P(12, { nf: '1001', numeracao: 'BR111111111AA' })], [P(12, { nf: '1009', nfChave: K3, numeracao: 'BR999999999ZZ' })]);
-    assert.deepStrictEqual(dl.a.refs(12), ['1001', K3, 'BR111111111AA', []], 'download sem histórico: como sempre — só completa o que falta (o que o aparelho tem fica)');
+    assert.deepStrictEqual(dl.a.refs(12), ['1001', '', 'BR111111111AA', []], 'download sem histórico: o que o aparelho tem fica — e a chave de OUTRA nota (a 1009) não completa a 1001 daqui');
+    dl = await baixar([P(12, { nf: '1001' })], [P(12, { nf: '01001', nfChave: K3, numeracao: 'BR999999999ZZ' })]);
+    assert.deepStrictEqual(dl.a.refs(12), ['1001', K3, 'BR999999999ZZ', []], 'download sem histórico, a MESMA nota: completa a chave e o rastreio que faltam, como sempre');
   } else {
     throw new Error('o download de mentira não valeu — ajustar a resposta do /sync/data do teste');
   }
@@ -270,12 +283,31 @@ function tela() {
     dl = await baixar([P(22, { numeracao: 'BR220000001AA', qtdVolumes: 2, volumes: ['BR220000001AA', 'BR220000002AA'] })],
       [P(22, { numeracao: 'BR220000001BB', qtdVolumes: 2, volumes: ['BR220000001BB', 'BR220000002AA'], refsSuperadas: [{ c: 'rastreio', v: 'BR220000001AA', em: 9 }, { c: 'rastreio', v: 'BR220000002AA', em: 9 }] })]);
     assert.deepStrictEqual(dl.a.pac(22).volumes, ['BR220000001BB'], 'e o volume que o histórico diz superado não é adotado, nem vindo na lista do servidor');
+    dl = await baixar([P(24, { numeracao: '', refsSuperadas: [{ c: 'rastreio', v: 'BR240000001AA', em: 9 }] })], [P(24, { numeracao: 'BR240000001AA' })]);
+    assert.deepStrictEqual(dl.a.refs(24)[2], '', 'o rastreio SUPERADO não completa o campo vazio daqui');
+    /* o mesmo com o rastreio: T2 (instante 200) e depois a cópia T1 (instante 100), os dois saídos do T0 */
+    const pk6 = (o) => pk(Object.assign({ blingId: 9006, numero: '9006', etiqueta: 'E9006' }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk6({ numeracao: 'BRT2', refsSuperadas: [{ c: 'rastreio', v: 'BRT0', em: 200 }], refsEm: { rastreio: 200 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk6({ numeracao: 'BRT1', refsSuperadas: [{ c: 'rastreio', v: 'BRT0', em: 100 }], refsEm: { rastreio: 100 } })] }, B);
+    assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9006')[0].numeracao, 'BRT2', 'rastreio: a cópia da decisão mais antiga, chegando depois, não desfaz a mais nova');
+    await s.pedir('POST', '/sync/packages', { packages: [pk6({ numeracao: 'BRT3', refsSuperadas: [{ c: 'rastreio', v: 'BRT0', em: 300 }], refsEm: { rastreio: 300 } })] }, B);
+    assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9006')[0].numeracao, 'BRT3', '…e a mais nova ainda entra');
     /* (Codex #65) dois aparelhos partem da NF 1001: um lê 1002 (instante 100), o outro 1003 (instante 200); o envio de 1002 chega ATRASADO — vale a decisão mais nova */
     const pk4 = (o) => pk(Object.assign({ blingId: 9004, numero: '9004', etiqueta: 'E9004' }, o));
     await s.pedir('POST', '/sync/packages', { packages: [pk4({ nf: '1003', nfChave: K3, refsSuperadas: [{ c: 'nf', v: '1001', em: 200 }, { c: 'chave', v: K1, em: 200 }], refsEm: { nf: 200, chave: 200 } })] }, A);
     await s.pedir('POST', '/sync/packages', { packages: [pk4({ nf: '1002', nfChave: K2, refsSuperadas: [{ c: 'nf', v: '1001', em: 100 }, { c: 'chave', v: K1, em: 100 }], refsEm: { nf: 100, chave: 100 } })] }, B);
     const p4 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9004')[0];
     assert.deepStrictEqual([p4.nf, p4.nfChave], ['1003', K3], 'Codex #65: a cópia 1002 (instante 100) que chega depois da 1003 (instante 200) não a desfaz (o Codex mediu o servidor ficando com a 1002)');
+    /* (Codex #65 r3) a nota é um PAR: 1003 sem chave (instante 200) não ganha a chave da 1002 (instante 100) que chega atrasada */
+    const pk5 = (o) => pk(Object.assign({ blingId: 9005, numero: '9005', etiqueta: 'E9005' }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk5({ nf: '1003', nfIncompleta: true, refsSuperadas: [{ c: 'nf', v: '1001', em: 200 }, { c: 'chave', v: K1, em: 200 }], refsEm: { nf: 200, chave: 200 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk5({ nf: '1002', nfChave: K2, refsSuperadas: [{ c: 'nf', v: '1001', em: 100 }, { c: 'chave', v: K1, em: 100 }], refsEm: { nf: 100, chave: 100 } })] }, B);
+    const p5s = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9005')[0];
+    assert.deepStrictEqual([p5s.nf, p5s.nfChave || '', p5s.refsSuperadas.some((r) => r.c === 'chave' && r.v === K2), p5s.refsSuperadas.some((r) => r.c === 'nf' && r.v === '1002')], ['1003', '', true, true], 'Codex #65: número e chave são da MESMA nota — a chave da 1002 não completa a 1003 (o Codex mediu nf 1003 com a CHAVE2), e a nota perdedora vai pro histórico');
+    /* a MESMA nota: a chave que falta é completada (como sempre) */
+    await s.pedir('POST', '/sync/packages', { packages: [pk5({ nf: '1003', nfChave: K3 })] }, B);
+    const p5t = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9005')[0];
+    assert.deepStrictEqual([p5t.nf, p5t.nfChave], ['1003', K3], 'a chave da MESMA nota completa');
     /* o histórico não cresce sem fim */
     await manda(A, { refsSuperadas: Array.from({ length: 60 }, (_, i) => ({ c: 'rastreio', v: 'BRX' + (100000 + i), em: 300 + i })) });
     const q = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9001')[0].refsSuperadas.length;
