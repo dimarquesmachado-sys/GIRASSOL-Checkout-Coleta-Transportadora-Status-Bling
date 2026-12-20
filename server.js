@@ -2476,10 +2476,12 @@ function refIgual(a,b){ a=refNorm(a); b=refNorm(b); if(a===''||b==='') return fa
 function refsDe(p){ return (p&&Array.isArray(p.refsSuperadas))?p.refsSuperadas.filter(function(x){ return !!x&&typeof x.c==='string'&&refNorm(x.v)!==''; }):[]; }
 function refSuperadaEm(h,c,v){ var t=0; for(var i=0;i<h.length;i++){ if(h[i].c===c&&refIgual(h[i].v,v)) t=Math.max(t,Number(h[i].em)||1); } return t; }
 function refSem(h,c,v){ return h.filter(function(x){ return !(x.c===c&&refIgual(x.v,v)); }); }
-function refArquivar(h,c,v,em){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return h.slice(-REFS_MAX); }
+function refTeto(h){ return h.length<=REFS_MAX?h:h.map(function(x,i){ return {x:x,i:i}; }).sort(function(a,b){ return ((Number(a.x.em)||1)-(Number(b.x.em)||1))||(a.i-b.i); }).slice(-REFS_MAX).sort(function(a,b){ return a.i-b.i; }).map(function(o){ return o.x; }); }
+function refArquivar(h,c,v,em,semTeto){ if(refNorm(v)==='') return h; var t=Math.max(Number(em)||1,refSuperadaEm(h,c,v)); h=refSem(h,c,v); h.push({c:c,v:refNorm(v),em:t}); return semTeto?h:h.slice(-REFS_MAX); }
 function refsMesclar(r,atual,novo,novoVenceSemInfo){
   var h=refsDe(atual);
-  refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em); });
+  refsDe(novo).forEach(function(x){ h=refArquivar(h,x.c,x.v,x.em,true); });
+  h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
   [['numeracao','rastreio'],['nf','nf'],['nfChave','chave']].forEach(function(par){
     var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), sa=a?refSuperadaEm(h,c,a):0, sn=n?refSuperadaEm(h,c,n):0, fica='';
     if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else fica=novoVenceSemInfo?'n':'a'; }

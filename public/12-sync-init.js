@@ -470,6 +470,8 @@ function loadFromServer(cb, completo){
           // (20/12, A230) NF, chave e rastreio: completa o que falta, como antes — mas a referência que o histórico (daqui
           // ou do servidor) diz SUPERADA não volta, e a cópia velha deste aparelho dá lugar à troca que outro aparelho leu
           refsMesclar(localMap[sp.blingId], localMap[sp.blingId], sp, false);
+          { var lm=localMap[sp.blingId];   // (Codex #65) a marca de nota incompleta acompanha a referência adotada
+            if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)==='') lm.nfIncompleta=true; else if(refNorm(lm.nf)!==''&&refNorm(lm.nfChave)!=='') delete lm.nfIncompleta; }
           // (19/12, A219) o ESTADO não é decidido aqui: esta passagem só completa os campos de identificação (NF, rastreio,
           // volumes). Quem decide estado, dia, hora e observação é a passagem única lá embaixo (versaoDoServidorVale) —
           // completar o rastreio ou a NF não pode desfazer a volta do pacote pra pendente.
