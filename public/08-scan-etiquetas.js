@@ -472,8 +472,15 @@ function showFb(msg,type){
 }
 
 // ═══ PICKER MAGALU ═══
+// 20/12/2026 (auditoria do Codex A212 — "a escolha manual do Magalu pode deixar o pacote sem bipe e sem foto"): a escolha chamava o
+// leitor de novo com o código e SEM a foto — feita em menos de 2 s, a trava contra leitura repetida (lastCode) engolia o bipe; feita
+// depois, o bipe saía sem a foto da etiqueta. Agora a leitura fica guardada (o código, a foto, a coleta e o card em que foi lida) e
+// a escolha a CONCLUI uma vez: confere de novo a coleta, o card e o pedido (pendente, Magalu, sem rastreio, fora da coleta, não
+// cancelado), associa o rastreio e passa pela mesma leitura com a foto original. Cancelar descarta a leitura guardada.
+var magaluEscolha=null;
 function showMagaluPicker(pendentes,code,photo){
   scanPaused=true;
+  magaluEscolha={ code:String(code), photo:photo||null, ger:geracaoColeta, mkt:activeMkt };
   var html='<div style="padding:20px;max-height:70vh;overflow-y:auto">'+
     '<div style="font-size:15px;font-weight:700;color:var(--am);margin-bottom:12px">🔵 Qual pedido Magalu?</div>'+
     '<div style="font-size:11px;color:var(--tm);margin-bottom:16px">Código lido: '+code.substring(0,20)+'...</div>';
@@ -484,24 +491,30 @@ function showMagaluPicker(pendentes,code,photo){
       (p.numLoja?'<div style="font-size:10px;color:var(--bl);margin-top:4px">🛒 '+p.numLoja+'</div>':'')+
       '</div>';
   });
-  html+='<button onclick="closeTopModal();scanPaused=false;" style="width:100%;padding:12px;background:var(--b2);color:var(--tm);border:none;border-radius:8px;margin-top:8px;cursor:pointer">Cancelar</button>';
+  html+='<button onclick="magaluEscolha=null;closeTopModal();scanPaused=false;" style="width:100%;padding:12px;background:var(--b2);color:var(--tm);border:none;border-radius:8px;margin-top:8px;cursor:pointer">Cancelar</button>';
   html+='</div>';
   openModal(html);
 }
 function selectMagaluPkg(etiqueta,code){
   closeTopModal();
+  var lida=magaluEscolha; magaluEscolha=null;   // (A212) a leitura guardada é concluída UMA vez
+  scanPaused=false;
+  if(!lida||lida.code!==String(code)){ showFb('⚠ A leitura expirou — bipe a etiqueta de novo','warn'); beepError(); return; }
+  if(lida.ger!==geracaoColeta||lida.mkt!==activeMkt){ showFb('⚠ A coleta mudou desde a leitura — bipe a etiqueta de novo','warn'); beepError(); return; }
   var pkg=null;
   for(var i=0;i<packages.length;i++){
     if(packages[i].etiqueta===etiqueta){pkg=packages[i];break;}
   }
-  if(pkg){
-    pkg.numeracao=code;
-    if(pkg.refsSuperadas){ pkg.refsSuperadas=refSem(refsDe(pkg),'rastreio',code); }   // (A230) a pessoa associou: volta a valer
-    sv('expv5_pkgs',packages);
-    toast('✓ Associado: #'+pkg.numero,'ok');
-    scanPaused=false;
-    handleScan(code,null);
+  // (A212) o pedido escolhido tem que continuar elegível — o mesmo filtro que montou a lista
+  if(!pkg||pkg.mkt!=='magalu'||pkg.status!=='pendente'||(pkg.numeracao&&!refIgual(pkg.numeracao,lida.code))||colSession.indexOf(pkg.etiqueta)!==-1||pedidoCancelado(pkg)){
+    showFb('⚠ Este pedido não está mais disponível pra esta etiqueta — bipe de novo','warn'); beepError(); return;
   }
+  pkg.numeracao=lida.code;
+  if(pkg.refsSuperadas){ pkg.refsSuperadas=refSem(refsDe(pkg),'rastreio',lida.code); }   // (A230) a pessoa associou: volta a valer
+  sv('expv5_pkgs',packages);
+  toast('✓ Associado: #'+pkg.numero,'ok');
+  lastCode='';   // (A212) a trava de 2 s é contra a MESMA leitura repetida pela câmera, não contra a conclusão dela
+  handleScan(lida.code,lida.photo);
 }
 
 // ═══ VER FOTO DO SCAN ═══
