@@ -277,8 +277,9 @@ function tela() {
     const pk3 = (o) => pk(Object.assign({ blingId: 9003, numero: '9003', etiqueta: 'E9003' }, o));
     await s.pedir('POST', '/sync/packages', { packages: [pk3({ numeracao: 'LABELA', refsSuperadas: velhas })] }, A);
     await s.pedir('POST', '/sync/packages', { packages: [pk3({ numeracao: 'LABELB', refsSuperadas: velhas.slice(1).concat([{ c: 'rastreio', v: 'LABELA', em: 5000 }]) })] }, A);
-    await s.pedir('POST', '/sync/packages', { packages: [pk3({ numeracao: 'LABELA', refsSuperadas: velhas })] }, B);
+    await s.pedir('POST', '/sync/packages', { packages: [pk3({ numeracao: 'LABELA', refsSuperadas: velhas.slice().reverse() })] }, B);
     const p3 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9003')[0];
+    assert.deepStrictEqual([p3.refsSuperadas.some((r) => r.v === 'BRV100000'), p3.refsSuperadas.some((r) => r.v === 'BRV100023')], [false, true], 'o teto corta a marca mais ANTIGA (por data), não a que chegou primeiro');
     assert.deepStrictEqual([p3.numeracao, p3.refsSuperadas.length, p3.refsSuperadas.some((r) => r.v === 'LABELA')], ['LABELB', 24, true], 'Codex #65: com o histórico cheio, a cópia anterior não expulsa a troca mais nova (o Codex mediu o servidor voltando pro LABEL-A)');
     dl = await baixar([P(22, { numeracao: 'BR220000001AA', qtdVolumes: 2, volumes: ['BR220000001AA', 'BR220000002AA'] })],
       [P(22, { numeracao: 'BR220000001BB', qtdVolumes: 2, volumes: ['BR220000001BB', 'BR220000002AA'], refsSuperadas: [{ c: 'rastreio', v: 'BR220000001AA', em: 9 }, { c: 'rastreio', v: 'BR220000002AA', em: 9 }] })]);
@@ -295,7 +296,7 @@ function tela() {
     /* (Codex #65 r5) o download em que a nota do SERVIDOR vence: a nota daqui (a perdedora) tem que ir pro histórico */
     dl = await baixar([P(25, { nf: '1002', nfChave: K2, numeracao: 'BR250000001AA', refsEm: { nf: 100, chave: 100, rastreio: 100 } })],
       [P(25, { nf: '1003', nfChave: K3, numeracao: 'BR250000001BB', refsEm: { nf: 200, chave: 200, rastreio: 200 } })]);
-    assert.deepStrictEqual(dl.a.refs(25), ['1003', K3, 'BR250000001BB', ['chave:' + K2, 'nf:1002']], 'Codex #65: no download a nota perdedora daqui vai pro histórico (o Codex mediu o download sem arquivar a 1002/KEY2)');
+    assert.deepStrictEqual(dl.a.refs(25), ['1003', K3, 'BR250000001BB', ['chave:' + K2, 'nf:1002', 'rastreio:BR250000001AA']], 'Codex #65: no download a nota (e o rastreio) perdedores daqui vão pro histórico (o Codex mediu o download sem arquivar a 1002/KEY2)');
     /* (Codex #65) dois aparelhos partem da NF 1001: um lê 1002 (instante 100), o outro 1003 (instante 200); o envio de 1002 chega ATRASADO — vale a decisão mais nova */
     const pk4 = (o) => pk(Object.assign({ blingId: 9004, numero: '9004', etiqueta: 'E9004' }, o));
     await s.pedir('POST', '/sync/packages', { packages: [pk4({ nf: '1003', nfChave: K3, refsSuperadas: [{ c: 'nf', v: '1001', em: 200 }, { c: 'chave', v: K1, em: 200 }], refsEm: { nf: 200, chave: 200 } })] }, A);
@@ -350,6 +351,22 @@ function tela() {
     await s.pedir('POST', '/sync/packages', { packages: [pk11({ numeracao: 'LABELX', refsEm: { rastreio: 300 } })] }, A);
     await s.pedir('POST', '/sync/packages', { packages: [pk11({ numeracao: 'LABELY', refsSuperadas: [{ c: 'rastreio', v: 'LABELX', em: 400 }], refsEm: { rastreio: 200 } })] }, B);
     assert.strictEqual((await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9011')[0].numeracao, 'LABELY', 'a marca de superada posterior à adoção veta');
+    /* (Codex #65 r6) o rastreio PERDEDOR também vai pro histórico: BASE → B (100) e BASE → C (200); depois a cópia B sem versão */
+    const pk12 = (o) => pk(Object.assign({ blingId: 9012, numero: '9012', etiqueta: 'E9012' }, o));
+    const hb = (em) => [{ c: 'rastreio', v: 'LABELBASE', em }];
+    await s.pedir('POST', '/sync/packages', { packages: [pk12({ numeracao: 'LABELB', codigosBip: ['47000000111'], refsSuperadas: hb(100), refsEm: { rastreio: 100 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk12({ numeracao: 'LABELC', codigosBip: ['47000000222'], refsSuperadas: hb(200), refsEm: { rastreio: 200 } })] }, B);
+    let p12 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9012')[0];
+    assert.deepStrictEqual([p12.numeracao, p12.codigosBip, p12.refsSuperadas.map((r) => r.v).sort()], ['LABELC', ['47000000222'], ['47000000111', 'LABELB', 'LABELBASE']], 'Codex #65: o rastreio que perdeu (e o código só dele) vai pro histórico');
+    await s.pedir('POST', '/sync/packages', { packages: [pk12({ numeracao: 'LABELB', codigosBip: ['47000000111'] })] }, A);
+    p12 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9012')[0];
+    assert.deepStrictEqual([p12.numeracao, p12.codigosBip], ['LABELC', ['47000000222']], 'e a cópia dele que chega depois, sem versão, não o reativa (o Codex mediu o LABEL-B voltando)');
+    /* (Codex #65 r6) o volume REUSADO pela etiqueta nova (adotada em 300) não cai por uma marca antiga (150) da cópia atrasada */
+    const pk13 = (o) => pk(Object.assign({ blingId: 9013, numero: '9013', etiqueta: 'E9013', qtdVolumes: 2 }, o));
+    await s.pedir('POST', '/sync/packages', { packages: [pk13({ numeracao: 'BRNEW1', volumes: ['BRNEW1', 'BRREUSED2'], refsSuperadas: [{ c: 'rastreio', v: 'BROLD1', em: 300 }], refsEm: { rastreio: 300 } })] }, A);
+    await s.pedir('POST', '/sync/packages', { packages: [pk13({ numeracao: 'BRMID1', volumes: ['BRMID1'], refsSuperadas: [{ c: 'rastreio', v: 'BRREUSED2', em: 150 }, { c: 'rastreio', v: 'BROLD1', em: 150 }], refsEm: { rastreio: 150 } })] }, B);
+    const p13 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9013')[0];
+    assert.deepStrictEqual([p13.numeracao, p13.volumes, p13.refsSuperadas.some((r) => r.v === 'BRREUSED2'), p13.refsSuperadas.some((r) => r.v === 'BRMID1')], ['BRNEW1', ['BRNEW1', 'BRREUSED2'], false, true], 'Codex #65: o volume da etiqueta mais nova não sai por uma marca anterior à adoção dela (o Codex mediu volumes: [NEW1])');
     /* o histórico não cresce sem fim */
     await manda(A, { refsSuperadas: Array.from({ length: 60 }, (_, i) => ({ c: 'rastreio', v: 'BRX' + (100000 + i), em: 300 + i })) });
     const q = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9001')[0].refsSuperadas.length;

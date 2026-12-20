@@ -2506,7 +2506,8 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
   } else campos.push(['nf','nf'],['nfChave','chave']);
   campos.forEach(function(par){
     var f=par[0], c=par[1], a=refNorm(atual[f]), n=refNorm(novo[f]), ta=Number(va[c])||0, tn=Number(vn[c])||0, sa=veta(a?refSuperadaEm(h,c,a):0,ta), sn=veta(n?refSuperadaEm(h,c,n):0,tn), fica='';
-    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else fica=novoVenceSemInfo?'n':'a'; }
+    var soube=true;
+    if(a&&n&&!refIgual(a,n)){ if(sa&&!sn) fica='n'; else if(sn&&!sa) fica='a'; else if(sa&&sn) fica=(sa<sn)?'a':'n'; else if(ta&&tn&&ta!==tn) fica=(ta<tn)?'n':'a'; else { fica=novoVenceSemInfo?'n':'a'; soube=false; } }
     else if(a&&n) fica='a';
     else if(n) fica=sn?'':'n';
     else if(a) fica=sa?'':'a';
@@ -2515,9 +2516,19 @@ function refsMesclar(r,atual,novo,novoVenceSemInfo){
     h=refSem(h,c,r[f]);
     // (Codex #65) os rastreios eram OUTROS: os volumes e códigos de envio são os do lado que venceu (depois saem os superados)
     if(c==='rastreio'&&a&&n&&!refIgual(a,n)){ var dono=(fica==='n')?novo:atual; ['codigosBip','volumes'].forEach(function(l){ if(Array.isArray(dono[l])) r[l]=dono[l].slice(); else if(Array.isArray(r[l])) r[l]=[]; }); if(dono.qtdVolumes>1) r.qtdVolumes=dono.qtdVolumes; }
+    // (Codex #65) …e, havendo informação pra decidir, a referência que PERDEU vai pro histórico (com os códigos só dela): a cópia
+    // dela que chegar depois, sem versão, não a reativa
+    if(a&&n&&!refIgual(a,n)&&soube){
+      var perdeu=(fica==='n')?atual:novo, ganhou=(fica==='n')?novo:atual, quando=((fica==='n')?tn:ta)||1;
+      h=refArquivar(h,c,perdeu[f],quando,true);
+      if(c==='rastreio'){ var doGanhador=[ganhou.numeracao,ganhou.numLoja].concat(Array.isArray(ganhou.volumes)?ganhou.volumes:[],Array.isArray(ganhou.codigosBip)?ganhou.codigosBip:[]);
+        (Array.isArray(perdeu.volumes)?perdeu.volumes:[]).concat(Array.isArray(perdeu.codigosBip)?perdeu.codigosBip:[]).forEach(function(x){ if(!refIgual(x,perdeu.numLoja)&&!doGanhador.some(function(g){ return refIgual(g,x); })) h=refArquivar(h,'rastreio',x,quando,true); }); }
+    }
     var tv=(fica==='n')?tn:((a&&n)?Math.max(ta,tn):ta); if(tv) ver[c]=tv;
   });
-  ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ return !refSuperadaEm(h,'rastreio',v); }); });
+  // (Codex #65) nos volumes e códigos ativos vale a mesma régua: a marca anterior à adoção do rastreio não tira o código (e sai do histórico)
+  var tr=Number(ver.rastreio)||0;
+  ['codigosBip','volumes'].forEach(function(f){ if(Array.isArray(r[f])) r[f]=r[f].filter(function(v){ var sv=refSuperadaEm(h,'rastreio',v); if(sv&&tr&&sv<=tr){ h=refSem(h,'rastreio',v); return true; } return !sv; }); });
   h=refTeto(h);   // o teto corta as decisões mais ANTIGAS (por `em`), não as que chegaram por último
   if(h.length) r.refsSuperadas=h; else delete r.refsSuperadas;
   if(Object.keys(ver).length) r.refsEm=ver; else delete r.refsEm;
