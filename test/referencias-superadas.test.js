@@ -152,6 +152,7 @@ function tela() {
     b.x.packages = [P(5, { nf: '5001', nfChave: K1, numeracao: 'BR555555555EE', codigosBip: ['47384104092'], qtdVolumes: 2, volumes: ['BR555555555EE', 'BR555555556EE'] })];
     b.x.refsAplicarLeitura(b.x.packages[0], { numeracao: 'BR777777777GG', nf: '5002', nfChave: K2 }, 5);
     const p5 = b.pac(5);
+    assert.deepStrictEqual(p5.refsEm, { rastreio: 5, nf: 5, chave: 5 }, 'e a troca grava QUANDO a referência ativa foi adotada (a versão dela, pra decidir entre aparelhos)');
     assert.deepStrictEqual([p5.numeracao, p5.codigosBip, p5.volumes, p5.qtdVolumes], ['BR777777777GG', [], [], 2], 'com o rastreio trocado, os códigos da etiqueta anterior saem (os de envio e os dos volumes); a exigência dos volumes continua');
     for (const velho of ['BR555555555EE', 'BR555555556EE', '47384104092', K1, '5001']) b.bipa(velho);
     assert.deepStrictEqual(b.x.colSession.length, 0, 'o bipe da etiqueta/nota ANTERIOR (rastreio, volume, código de envio, chave, número) não confirma o pedido: ' + JSON.stringify(b.x.colSession));
@@ -266,6 +267,9 @@ function tela() {
     await s.pedir('POST', '/sync/packages', { packages: [pk3({ numeracao: 'LABELA', refsSuperadas: velhas })] }, B);
     const p3 = (await s.pedir('GET', '/sync/data', undefined, B)).j.packages.filter((x) => String(x.blingId) === '9003')[0];
     assert.deepStrictEqual([p3.numeracao, p3.refsSuperadas.length, p3.refsSuperadas.some((r) => r.v === 'LABELA')], ['LABELB', 24, true], 'Codex #65: com o histórico cheio, a cópia anterior não expulsa a troca mais nova (o Codex mediu o servidor voltando pro LABEL-A)');
+    dl = await baixar([P(22, { numeracao: 'BR220000001AA', qtdVolumes: 2, volumes: ['BR220000001AA', 'BR220000002AA'] })],
+      [P(22, { numeracao: 'BR220000001BB', qtdVolumes: 2, volumes: ['BR220000001BB', 'BR220000002AA'], refsSuperadas: [{ c: 'rastreio', v: 'BR220000001AA', em: 9 }, { c: 'rastreio', v: 'BR220000002AA', em: 9 }] })]);
+    assert.deepStrictEqual(dl.a.pac(22).volumes, ['BR220000001BB'], 'e o volume que o histórico diz superado não é adotado, nem vindo na lista do servidor');
     /* (Codex #65) dois aparelhos partem da NF 1001: um lê 1002 (instante 100), o outro 1003 (instante 200); o envio de 1002 chega ATRASADO — vale a decisão mais nova */
     const pk4 = (o) => pk(Object.assign({ blingId: 9004, numero: '9004', etiqueta: 'E9004' }, o));
     await s.pedir('POST', '/sync/packages', { packages: [pk4({ nf: '1003', nfChave: K3, refsSuperadas: [{ c: 'nf', v: '1001', em: 200 }, { c: 'chave', v: K1, em: 200 }], refsEm: { nf: 200, chave: 200 } })] }, A);
