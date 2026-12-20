@@ -250,6 +250,17 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   remoção); o envio comum não leva lista. A busca vazia concluída também leva a
   remoção que ainda está na fila (o envio dela falhou). Caminho novo que
   confirme passa a lista da consulta dele.
+- **A nota/etiqueta que o Bling trocou não volta** (20/12, A230): toda leitura do
+  Bling (lista, cartão, detalhe) entra no pacote por `refsAplicarLeitura` (05):
+  campo **omitido** fica como estava; o **mesmo** valor (régua do bipe) não muda
+  nada; **outro** valor é substituição — vale o lido, e o anterior sai da leitura
+  ativa e vai pro histórico do pacote (`refsSuperadas`: NF, chave, rastreio e os
+  códigos da etiqueta anterior). A nota é número + chave juntos (a trocada sem
+  chave fica `nfIncompleta` e entra na busca complementar). O bipe não casa com
+  referência superada (08). No download e no servidor (`refsMesclar` — o MESMO
+  bloco em 05 e no `server.js`, conferido letra por letra pelo teste) a superada
+  não volta e a cópia velha de outro aparelho não desfaz a troca; sem histórico,
+  é como era. Caminho novo que grave NF/chave/rastreio lidos do Bling usa a peça.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
