@@ -261,6 +261,13 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   bloco em 05 e no `server.js`, conferido letra por letra pelo teste) a superada
   não volta e a cópia velha de outro aparelho não desfaz a troca; sem histórico,
   é como era. Caminho novo que grave NF/chave/rastreio lidos do Bling usa a peça.
+- **A escolha manual do Magalu conclui a MESMA leitura, uma vez** (20/12, A212):
+  o QR do Magalu sem pedido que case abre a escolha (08 › `showMagaluPicker`), que
+  guarda a leitura (`magaluEscolha`: código, foto, coleta e card). O toque no
+  pedido (`selectMagaluPkg`) confere de novo a coleta, o card e o pedido
+  (pendente, Magalu, sem outro rastreio, fora da coleta, não cancelado), associa
+  o rastreio e passa pela leitura com a foto original — a trava de 2 s contra a
+  mesma leitura não engole a conclusão. Cancelar descarta; o 2º toque não faz nada.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
