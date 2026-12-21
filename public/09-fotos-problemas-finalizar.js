@@ -399,7 +399,7 @@ var obs=document.getElementById('obsLote').value.trim();
     }
   }
 });
-scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qtdEntregues,problemas:problemaPkgs.length,obs:obs,fotosVeiculo:fotosVeiculo.slice()});
+scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qtdEntregues,problemas:problemaPkgs.length,obs:obs,fotosVeiculo:fotosVeiculo.slice(),vinculo:1});   // (A234) vinculo: os bipes vão pelo loteId (o histórico nunca deduz pelo horário)
   svScans();
   svScans(); // salva loteId nos scans antes de sync
   syncToServer();
