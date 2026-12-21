@@ -164,6 +164,8 @@ function conferirVolumes(pkg,code,photo){
   var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
   if(!reg||reg.date!==hoje||reg.mkt!==activeMkt) reg={date:hoje,mkt:activeMkt,lidos:[]};
   if(!Array.isArray(reg.fotos)) reg.fotos=[];
+  /* progresso de antes das fotos por volume (ou sem a foto de algum): não dá pra contar volume sem foto — recomeça a conferência DESTE pedido (só o progresso; nenhum bipe/registro é tocado) */
+  if(reg.fotos.length!==reg.lidos.length){ reg.lidos=[]; reg.fotos=[]; showFb('📷 Conferência do pedido '+pkg.numero+' recomeçou: precisa da foto de CADA volume','warn'); }
   if(!distintos) vol='#'+(reg.lidos.length+1);   /* (as etiquetas não dizem qual é qual: conta a leitura) */
   if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
   if(reg.lidos.length+1<n){
@@ -604,7 +606,7 @@ function _showScanPhotoModal(photo, scanItem){
   infoBar+='</div>';
   var fv=scanItem&&Array.isArray(scanItem.fotosVolumes)?scanItem.fotosVolumes:[];
   if(fv.length) infoBar+='<div style="font-size:11px;color:#fff;margin-top:6px">📦 '+(fv.length+1)+' volumes — esta é a foto do volume '+(fv.length+1)+'; as outras:</div><div id="fotosVolumesModal" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"></div>';
-  openModal('<div class="modal-img-wrap">'+
+  var modalFotos=openModal('<div class="modal-img-wrap">'+
     '<img src="'+photo+'" alt="etiqueta">'+
     infoBar+
     '<button class="modal-close" onclick="closeTopModal()">✕</button>'+
@@ -613,7 +615,7 @@ function _showScanPhotoModal(photo, scanItem){
   /* (21/12) a foto de cada volume, pela chave dela (a que ainda está só no aparelho aparece quando subir) */
   fv.forEach(function(key,i){
     getPhotoFromServer(key,function(src){
-      var box=document.getElementById('fotosVolumesModal'); if(!box) return;
+      if(!modalFotos||!modalFotos.parentNode) return; var box=modalFotos.querySelector('#fotosVolumesModal'); if(!box) return;
       box.innerHTML+=src?'<a href="'+src+'" target="_blank" rel="noopener"><img src="'+src+'" alt="volume '+(i+1)+'" title="Volume '+(i+1)+'" style="width:72px;height:72px;object-fit:cover;border-radius:6px"></a>'
         :'<span style="font-size:11px;color:var(--tm)">volume '+(i+1)+': foto ainda subindo</span>';
     });
