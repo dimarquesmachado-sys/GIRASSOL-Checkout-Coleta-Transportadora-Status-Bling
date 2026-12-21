@@ -914,6 +914,50 @@ function proxyBlingPermitido(metodo, caminho) {
   return false; // POST, PUT, DELETE e o resto: nunca pelo proxy
 }
 
+// ── O DETALHE DO PEDIDO COMPARTILHADO ENTRE OS APARELHOS (21/12 — auditoria do Codex A233) ─────────────────
+// "Cada aparelho repete consultas de detalhes já carregados na hora do galpão": a busca automática (10 min) de cada tela pedia o
+// detalhe de TODO pedido ML/Shopee sem marca FLEX, um por um — três telas, 100 vendas = 300 consultas pros mesmos 100 pedidos,
+// no mesmo ritmo das operações. O aceite: "Consolidar por empresa e pedido, com prazo curto de atualização e prioridade para
+// lacunas de uma leitura ativa. Compartilhar a resposta entre aparelhos sem perder mudanças de serviço nem bloquear despachos."
+// Agora a busca automática pede com `?compartilhar=1` e o servidor (a conta do Bling deste serviço = a empresa) guarda a resposta
+// por pedido: outro aparelho que pedir o MESMO pedido dentro do prazo leva a mesma resposta, e duas telas pedindo juntas fazem
+// UMA consulta só. Os prazos: 8 min pro pedido completo (a próxima busca de 10 min de qualquer tela já lê de novo — a troca de
+// serviço, o FLEX, aparece na rodada seguinte), 1 min pro que tem lacuna (`&lacuna=1`: sem rastreio, sem NF, ML sem o número da
+// venda). Só guarda resposta boa e DO PRÓPRIO pedido. O que não passa por aqui: o despacho (lê o pedido direto,
+// situacaoDoPedidoNoBling), o completar do bipe que não casou e a busca do rastreio que falta — esses leem o Bling na hora.
+const DETALHE_PRAZO = 8 * 60 * 1000, DETALHE_PRAZO_LACUNA = 60 * 1000, DETALHE_MAX = 3000;
+const detalheGuardado = new Map();   // blingId -> { em, status, data }
+const detalheNoAr = new Map();       // blingId -> a consulta em andamento (quem pedir junto espera a mesma)
+// (Codex #72) `idadeMax`: a resposta só serve se a consulta ao Bling COMEÇOU há no máximo esse tempo — o app manda quanto passou
+// desde o início da leitura da lista que ele acabou de aplicar (idade, não horário: o relógio do aparelho não entra na conta).
+// Detalhe mais velho que a lista é anterior a ela: reaplicá-lo desfaria a NF/rastreio que a lista acabou de trazer. Sem `idadeMax`, só o prazo.
+function detalheCompartilhado(id, prazo, idadeMax) {
+  const limiteIdade = idadeMax > 0 ? idadeMax : Infinity;
+  const g = detalheGuardado.get(id);
+  if (g && Date.now() - g.em < prazo && Date.now() - g.ini <= limiteIdade) return Promise.resolve(g);
+  const noAr = detalheNoAr.get(id);
+  if (noAr && Date.now() - noAr.ini <= limiteIdade) return noAr.p;
+  const ini = Date.now();
+  const p = (async () => {
+    const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + id);
+    let data = null, ilegivel = false;
+    try { data = await r.json(); } catch (e) { ilegivel = true; }
+    const ped = data && typeof data === 'object' ? (data.data && typeof data.data === 'object' ? data.data : data) : null;
+    // (A227) o 200 que não dá pra ler não é resposta: 502, e não guarda
+    if (r.ok && (ilegivel || !ped)) return { status: 502, data: { error: 'o Bling respondeu sem os dados (resposta ilegível) — tente de novo', resposta_ilegivel: true } };
+    const out = { ini, em: Date.now(), status: r.status === 401 ? 502 : r.status, data: data || {} };
+    if (r.ok && String(ped.id) === String(id)) {   // só a resposta boa DO PRÓPRIO pedido é guardada (A232)
+      detalheGuardado.delete(id); detalheGuardado.set(id, out);
+      if (detalheGuardado.size > DETALHE_MAX) detalheGuardado.delete(detalheGuardado.keys().next().value);   // o mais antigo sai
+    }
+    return out;
+  })();
+  const reg = { ini, p };
+  detalheNoAr.set(id, reg);
+  p.then(() => { if (detalheNoAr.get(id) === reg) detalheNoAr.delete(id); }, () => { if (detalheNoAr.get(id) === reg) detalheNoAr.delete(id); });
+  return p;
+}
+
 app.all('/bling/*', requireAuth, async (req, res) => {
   const caminhoBling = req.originalUrl.replace(/^\/bling/, '');
   if (!proxyBlingPermitido(req.method, caminhoBling)) {
@@ -928,6 +972,18 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   }
 
   const blingPath = req.path.replace('/bling', '');
+  // (A233) a busca automática: o detalhe compartilhado entre os aparelhos (o recado `compartilhar`/`lacuna` não vai pro Bling)
+  const idCompartilhado = req.method === 'GET' && req.query.compartilhar === '1' ? (blingPath.match(/^\/pedidos\/vendas\/(\d+)$/) || [])[1] : null;
+  if (idCompartilhado) {
+    try {
+      const d = await detalheCompartilhado(idCompartilhado, req.query.lacuna === '1' ? DETALHE_PRAZO_LACUNA : DETALHE_PRAZO, parseInt(req.query.idade, 10));
+      return res.status(d.status).json(d.data);
+    } catch (err) {
+      if (blingPausado()) return res.status(503).json({ error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() });
+      console.error('Erro proxy Bling (detalhe compartilhado):', err.message);
+      return res.status(500).json({ error: err.message });
+    }
+  }
   // O PATCH que passa por aqui é só o DESPACHO (proxyBlingPermitido): o plano B do app. O que vem na URL depois do
   // `?` é recado do app pra cá (a marca de reconciliação, o anti-cache) — não vai pro Bling.
   const ehDespacho = req.method === 'PATCH';
