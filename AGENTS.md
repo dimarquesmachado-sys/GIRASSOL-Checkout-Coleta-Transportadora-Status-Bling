@@ -284,6 +284,7 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   verde e diz "✓ todos coletados" com TODOS coletados; com problema ele diz
   quantos (`textoDoCard`: "2 col · 1 prob"), e não fica verde.
 - NF do pedido (A231): `nfDoPedido` devolve `null` só quando o Bling respondeu O PRÓPRIO pedido sem nota vinculada (a espera de 2 h); consulta ilegível, sem `data`, de outro pedido ou a nota por id falhando = `{ erro: true }` (sem espera, tenta de novo dentro do orçamento); nota vinculada sem número = `{ incompleta: true }` (espera curta, `NF_COOLDOWN_INCOMPLETA`). O teste é `test/nf-consulta-falha.test.js`.
+- Despacho (A232): `situacaoDoPedidoNoBling` só decide pela resposta DO PRÓPRIO pedido — outro id ou sem id = `lida:false`, temporário, com o motivo (pendente na fila e 503 no plano B, sem o PATCH). O teste é `test/despacho-outro-pedido.test.js`.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

@@ -27,7 +27,7 @@ const resposta = (status, corpo) => ({ ok: status >= 200 && status < 300, status
    ele responde, e le em <pasta>/bling-chamadas.jsonl cada chamada que o servidor fez (o metodo e o caminho) — os dois arquivos sao
    lidos/gravados A CADA chamada, entao o teste muda o roteiro com o servidor no ar.
      { pedidos: { '<id>': <situacao.id> },      a situacao de cada pedido (o que nao esta aqui: 404)
-       get: null | <status> | 'rede' | 'torto' | 'ilegivel' | 'cru',  como responde a leitura de UM pedido (null = 200, com a situacao;
+       get: null | <status> | 'rede' | 'torto' | 'ilegivel' | 'cru' | 'outro' | 'semId' (A232: outro pedido / sem o id, em Verificado),  como responde a leitura de UM pedido (null = 200, com a situacao;
                                                 'torto' = 200 sem a situacao; 'ilegivel' = 200 com um corpo que nao e JSON (a leitura do
                                                 corpo falha); 'cru' = 200 com o pedido direto, sem o envelope `data`)
        notas: { '<id>': { id, numero?, chaveAcesso? } }, a nota vinculada no detalhe do pedido (A231); nfe: { '<idNota>': { numero, chaveAcesso } } e
@@ -81,6 +81,8 @@ function blingDeMentira(pasta) {
       if (st.get === 'rede') throw new Error('teste: a rede caiu');
       if (st.get === 'torto') return resposta(200, { data: { id: Number(m[1]), numero: 1 } });   /* (200, sem a situacao) */
       if (st.get === 'ilegivel') return resposta(200, '{"data":{"id":' + m[1] + ',"situacao":{"id":2');   /* (200, o JSON cortado no meio: r.json() falha) */
+      if (st.get === 'outro') return resposta(200, { data: { id: Number(m[1]) + 1, numero: 1, situacao: { id: 24, valor: 1 } } });   /* (A232) o detalhe de OUTRO pedido, em Verificado */
+      if (st.get === 'semId') return resposta(200, { data: { numero: 1, situacao: { id: 24, valor: 1 } } });   /* (A232) sem o id do pedido, em Verificado */
       if (st.get === 'cru') return resposta(200, { id: Number(m[1]), numero: 1, situacao: { id: st.pedidos[m[1]], valor: 1 } });
       if (st.get) return resposta(st.get, 'teste: o pedido nao veio');
       if (!(m[1] in st.pedidos)) return resposta(404, { error: { type: 'RESOURCE_NOT_FOUND' } });

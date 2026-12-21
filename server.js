@@ -1076,6 +1076,12 @@ async function situacaoDoPedidoNoBling(id) {
   try { d = await r.json(); }
   catch (e) { return { lida: false, erro: 'não consegui ler o corpo do pedido no Bling antes de despachar: ' + String((e && e.message) || e).slice(0, 120), transitorio: true }; }
   const ped = d && typeof d === 'object' ? (d.data && typeof d.data === 'object' ? d.data : d) : null;
+  // 21/12 (auditoria do Codex A232 — "uma resposta de outro pedido pode liberar a mudança de situação"): a situação só decide se a
+  // resposta é DESTE pedido. A resposta de outro (ou sem o id) não é a situação dele: fica PENDENTE (temporário, sem o PATCH), com o
+  // motivo na fila e na resposta do plano B — nunca despacha pelo que outro pedido diz.
+  if (ped && String(ped.id) !== String(id)) {
+    return { lida: false, erro: 'o Bling devolveu ' + (ped.id == null ? 'o pedido sem o número dele' : 'OUTRO pedido (#' + String(ped.id).slice(0, 20) + ')') + ' ao ler o #' + id + ' — não despachei sem saber; fica pendente', transitorio: true };
+  }
   const sid = ped && ped.situacao && typeof ped.situacao === 'object' ? Number(ped.situacao.id) : NaN;
   if (!(Number.isInteger(sid) && sid > 0)) return { lida: false, erro: 'o Bling devolveu o pedido sem a situação — não despachei sem saber', transitorio: false };
   return { lida: true, id: sid };
