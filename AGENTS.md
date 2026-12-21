@@ -268,6 +268,12 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   (pendente, Magalu, sem outro rastreio, fora da coleta, não cancelado), associa
   o rastreio e passa pela leitura com a foto original — a trava de 2 s contra a
   mesma leitura não engole a conclusão. Cancelar descarta; o 2º toque não faz nada.
+- **A trava das fotos do veículo é do ciclo da câmera** (20/12, A213):
+  `_tirando_fotos` (impede trocar de card) liga quando a câmera abre e desliga em
+  `fecharCameraVeiculo` — o ✕, a 3ª foto, ou o fim da coleta (`closeColeta`
+  fecha a câmera). Antes só a 3ª foto desligava: fechar antes, ou a coleta
+  expirar, travava o próximo card sem aviso. As fotos tiradas ficam pra mesma
+  coleta; com a câmera aberta, trocar de card avisa.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e

@@ -124,7 +124,7 @@ function selectMkt(mkt){
   // Evita perda acidental — ex: o funcionário reabre o app, o sistema restaura a
   // tela de bipagem onde ele parou, e ele clica no card por reflexo, zerando tudo.
   if(activeMkt===mkt){ fecharColetaManual(); return; }
-  if(_tirando_fotos) return; // Não muda de card durante captura de fotos
+  if(_tirando_fotos){ toast('Feche a câmera das fotos do veículo antes de trocar de card','warn'); return; } // Não muda de card durante captura de fotos (A213: e diz por quê)
   // PROTEÇÃO: trocar para OUTRO card com bipes não finalizados também os descarta.
   // Confirma antes (mesmo risco de perda acidental ao clicar em outro card sem querer).
   if(!confirmarDescarteColeta(true)) return; // funcionário cancelou — fica no card atual, bipes intactos
@@ -197,6 +197,7 @@ function closeColeta(){
   if(typeof limparVolumesLidos==='function') limparVolumesLidos();   // PR #46 (Codex, A207): volume lido numa coleta abandonada não vale na próxima
   clearColetaTimer();
   stopCamera();
+  if(typeof fecharCameraVeiculo==='function') fecharCameraVeiculo();   // (A213) a coleta acabou (fechada, trocada, expirada): a câmera das fotos fecha e a trava sai
   document.getElementById('coletaPanel').classList.remove('show');
   renderMktGrid();
 }

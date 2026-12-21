@@ -29,6 +29,11 @@ function abrirCameraFoto(){
       cameraStream = stream;
       video.srcObject = stream;
       overlay.classList.add('show');
+      // 20/12/2026 (auditoria do Codex A213 — "interromper as fotos do veículo bloqueia a próxima coleta"): a trava contra trocar
+      // de card vale ENQUANTO a câmera está aberta — liga aqui e desliga ao fechar a câmera por qualquer caminho
+      // (fecharCameraVeiculo: o ✕, a 3ª foto, o fim da coleta). Antes ligava na 1ª foto e só a 3ª desligava: fechar a câmera
+      // antes, ou a coleta expirar, deixava a trava ligada e o próximo card não abria, sem aviso.
+      _tirando_fotos = true;
     })
     .catch(function(err){
       console.error('Erro ao acessar câmera:', err);
@@ -68,8 +73,6 @@ function onFotoSelecionadaFallback(input){
 }
 
 function capturarFotoVeiculo(){
-  _tirando_fotos = true;
-  
   var video = document.getElementById('cameraVideo');
   var canvas = document.getElementById('cameraCanvas');
   canvas.width = video.videoWidth || 640;
@@ -96,8 +99,7 @@ function capturarFotoVeiculo(){
   toast('Foto '+total+'/3 ✓','ok');
   
   if(total >= 3){
-    _tirando_fotos = false;
-    setTimeout(fecharCameraVeiculo, 600);
+    setTimeout(fecharCameraVeiculo, 600);   // (A213) a trava desliga ao fechar
   }
 }
 
@@ -127,6 +129,7 @@ function atualizarCameraUI(){
 function fecharCameraVeiculo(){
   var overlay = document.getElementById('cameraOverlay');
   var video = document.getElementById('cameraVideo');
+  _tirando_fotos = false;   // (A213) fechou a câmera, por qualquer caminho: a trava sai (as fotos tiradas ficam pra esta coleta)
   
   if(cameraStream){
     cameraStream.getTracks().forEach(function(track){ track.stop(); });
