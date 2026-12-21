@@ -283,6 +283,7 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   `contagemDoCard`: coletado, problema, pendente pelo status). O card só fica
   verde e diz "✓ todos coletados" com TODOS coletados; com problema ele diz
   quantos (`textoDoCard`: "2 col · 1 prob"), e não fica verde.
+- Despacho (A232): `situacaoDoPedidoNoBling` só decide pela resposta DO PRÓPRIO pedido — outro id ou sem id = `lida:false`, temporário, com o motivo (pendente na fila e 503 no plano B, sem o PATCH). O teste é `test/despacho-outro-pedido.test.js`.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
