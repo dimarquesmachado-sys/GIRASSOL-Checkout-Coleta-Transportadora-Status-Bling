@@ -274,6 +274,11 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   fecha a câmera). Antes só a 3ª foto desligava: fechar antes, ou a coleta
   expirar, travava o próximo card sem aviso. As fotos tiradas ficam pra mesma
   coleta; com a câmera aberta, trocar de card avisa.
+- **"Todos coletados" só com todos coletados** (20/12, A214): os cards dos
+  marketplaces e o do FLEX contam pela mesma régua da aba Dia (06 ›
+  `contagemDoCard`: coletado, problema, pendente pelo status). O card só fica
+  verde e diz "✓ todos coletados" com TODOS coletados; com problema ele diz
+  quantos (`textoDoCard`: "2 col · 1 prob"), e não fica verde.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
