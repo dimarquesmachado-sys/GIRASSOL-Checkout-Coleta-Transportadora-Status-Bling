@@ -560,21 +560,33 @@ function renderHistContent(){
     return;
   }
 
-  // ── Associa cada scan ao seu lote por mkt + ordem temporal ───────────────
+  // ── Associa cada scan ao seu lote ─────────────────────────────────────────
+  // 21/12 (auditoria do Codex A234 — "o histórico coloca um bipe aberto dentro de um lote vazio"): sem bipe ligado ao lote, a
+  // leitura antiga por HORÁRIO deduzia os pacotes dele — inclusive no lote recente que ficou vazio depois de uma recusa (e pegava o
+  // bipe ainda aberto, ou o de outro lote). E com qualquer lote no dia a seção dos bipes sem lote sumia. Agora o vínculo é o
+  // `loteId`; o horário só vale pro REGISTRO ANTIGO identificado (loteLegado), e a tela diz que é aproximado. O bipe que não
+  // aparece em nenhum lote mostrado vai pra seção "sem lote", com ou sem lotes no dia.
+  function loteLegado(lote){
+    if(!lote||lote.vinculo) return false;   // o lote fechado por esta versão liga os bipes pelo loteId: nunca é aproximado
+    if((Array.isArray(lote.recusados)&&lote.recusados.length)||(Array.isArray(lote.descontados)&&lote.descontados.length)) return false;   // corrigido por recusa: é recente
+    if(!(Number(lote.qtd)>0)) return false;   // lote sem entregue: não há o que deduzir
+    return !scans.some(function(s){ return s&&s.tipo!=='lote'&&s.loteId===lote.id; });   // nenhum bipe (de nenhum filtro) ligado a ele
+  }
+  // → { lista, aprox } — aprox: deduzidos pelo horário (registro antigo)
   function getScansDaLote(lote, todosPkgScans, lotesOrdenados){
-    // Primeiro tenta por loteId
     var porId=todosPkgScans.filter(function(s){return s.loteId===lote.id;});
-    if(porId.length>0) return porId;
-    // Fallback: usa janela de tempo — scans do mesmo mkt entre lote anterior e este lote
+    if(porId.length>0||!loteLegado(lote)) return { lista:porId, aprox:false };
+    // registro antigo: bipes SEM lote do mesmo mkt entre o lote anterior e este
     var idxLote=lotesOrdenados.indexOf(lote);
     var lotePrev=lotesOrdenados[idxLote+1]; // lotes estão do mais recente pro mais antigo
     var tsLote=lote.time||'99:99';
     var tsPrev=lotePrev?lotePrev.time:'00:00';
-    return todosPkgScans.filter(function(s){
+    return { aprox:true, lista:todosPkgScans.filter(function(s){
+      if(s.loteId) return false;
       if(s.mkt!==lote.mkt&&!(lote.mkt==='flex'&&s.urgente)) return false;
       var ts=s.time||'';
       return ts<=tsLote&&ts>tsPrev;
-    });
+    }) };
   }
 
   // Busca com scan individual mostra pacotes + lote referente
@@ -600,13 +612,15 @@ function renderHistContent(){
     html+='</div>';
   } else {
     // ── LOTES como cards colapsáveis ─────────────────────────────────────
+    var mostradosNoLote={};   // (A234) o bipe que já apareceu num lote não vai pra seção "sem lote"
     if(lotes.length>0){
       lotes.forEach(function(l){
         var info=MKT[l.mkt]||{icon:'📦',n:l.mkt};
         var supaBase='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
         var fotosReaisLote=(l.fotosVeiculo||[]).filter(function(f){return f&&String(f).length>20;});
         var qtdFotosLote=(l.fotosVeiculo&&l.fotosVeiculo.length)||0;
-        var lotePkgs=getScansDaLote(l,pkgScans,lotes);
+        var vinc=getScansDaLote(l,pkgScans,lotes), lotePkgs=vinc.lista;
+        lotePkgs.forEach(function(s){ mostradosNoLote[scanIdOf(s)]=1; });
         // Card do lote — clica para expandir
         html+='<div style="background:var(--s1);border:1.5px solid var(--b1);border-radius:var(--rl);margin-bottom:10px;overflow:hidden">';
         // Cabeçalho clicável
@@ -618,7 +632,7 @@ function renderHistContent(){
         html+='<div style="font-size:11px;color:var(--tm);font-family:var(--mono)">'+l.time+' · '+l.qtd+' entregues'+(l.problemas>0?' · 🚫 '+l.problemas+' prob.':'')+'</div>';
         html+='</div></div>';
         html+='<div style="display:flex;align-items:center;gap:8px">';
-        html+='<span style="font-size:12px;color:var(--bl);font-family:var(--mono)">'+lotePkgs.length+' pedidos</span>';
+        html+='<span style="font-size:12px;color:var(--bl);font-family:var(--mono)"'+(vinc.aprox?' title="registro antigo: deduzido pelo horário"':'')+'>'+(vinc.aprox?'~':'')+lotePkgs.length+' pedidos</span>';
         html+='<span class="lote-arrow" style="font-size:14px;color:var(--tm);transition:.2s">▼</span>';
         html+='</div></div>';
         // Corpo colapsável
@@ -641,6 +655,7 @@ function renderHistContent(){
         }
         html+='</div>';
         // Pacotes do lote
+        if(vinc.aprox) html+='<div style="font-size:11px;color:var(--am);margin-bottom:6px">≈ Registro antigo: aproximado pelo horário</div>';
         if(lotePkgs.length>0){
           html+='<div style="font-size:11px;color:var(--tm);font-family:var(--mono);margin-bottom:6px">📦 PACOTES DESTE LOTE ('+lotePkgs.length+')</div>';
           lotePkgs.forEach(function(s){
@@ -661,11 +676,13 @@ function renderHistContent(){
         }
         html+='</div></div>';
       });
-    } else if(pkgScans.length>0){
-      // Sem lotes — mostra scans avulsos
-      html+='<div style="font-size:11px;font-family:var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--tm);margin-bottom:8px">Bipados sem lote ('+pkgScans.length+')</div>';
+    }
+    // (A234) os bipes que não aparecem em nenhum lote mostrado — com ou sem lotes no dia
+    var semLote=pkgScans.filter(function(s){ return !mostradosNoLote[scanIdOf(s)]; });
+    if(semLote.length>0){
+      html+='<div style="font-size:11px;font-family:var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--tm);margin-bottom:8px">Bipados sem lote ('+semLote.length+')</div>';
       html+='<div style="background:var(--s1);border:1px solid var(--b1);border-radius:var(--rl);padding:10px 14px">';
-      pkgScans.forEach(function(s){
+      semLote.forEach(function(s){
         var mktInfo=MKT[s.mkt]||{icon:'📦'};
         var pkg=pkgPorEtiqueta()[s.etiqueta]||null;
         var nf=pkg&&pkg.nf?'NF '+pkg.nf:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
