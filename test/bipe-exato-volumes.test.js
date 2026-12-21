@@ -31,8 +31,11 @@ function tela() {
   x.colSession = []; x.scans = []; x.problemaPkgs = [];
   const dia = x.todayStr();
   const p = (i, o) => Object.assign({ destinatario: 'TESTE', blingId: String(i), numero: String(200 + i), etiqueta: 'ETQ' + i, date: dia, mkt: 'ml', status: 'pendente' }, o || {});
-  const bipa = (cod) => { x.lastCode = ''; x.scanPaused = false; x.handleScan(cod); };
-  return { x, p, bipa, fb, store, dia, orig, timers };
+  const fotos = [];   /* (21/12) as fotos que subiram (a fila durável) */
+  x.guardarEEnviarFoto = (it) => fotos.push(it);
+  /* (21/12) o bipe da câmera vem com a foto; `semFoto` = o digitado */
+  const bipa = (cod, semFoto) => { x.lastCode = ''; x.scanPaused = false; x.handleScan(cod, semFoto ? null : 'foto-' + cod); };
+  return { x, p, bipa, fb, store, dia, orig, timers, fotos };
 }
 
 let falhas = 0;
@@ -88,13 +91,43 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     ok(t2.x.colSession[0] === 'ETQ1', 'Codex A207: os dois volumes distintos (mesmo com a tela recarregada no meio) põem o pedido na coleta');
     /* sem dar pra distinguir: conferência assistida */
     const t3 = tela(); const pk3 = t3.p(3); t3.x.aplicarVolumes(pk3, { transporte: { quantidadeVolumes: 2, volumes: [{ numeracao: 'UNICO' }] } }); pk3.numeracao = 'UNICO'; t3.x.packages = [pk3];
-    t3.x.confirm = () => false; t3.bipa('UNICO');
-    ok(t3.x.colSession.length === 0, 'Codex A207: volumes que não se distinguem — sem a conferência confirmada, não entra');
+    let perguntas = 0; t3.x.confirm = () => { perguntas++; return false; }; t3.bipa('UNICO');
+    ok(t3.x.colSession.length === 0 && perguntas === 0 && t3.fb.some((f) => /Volume 1 de 2/.test(f[0])), '21/12: volumes que não se distinguem — a 1ª leitura é o volume 1 (a foto dele), sem perguntar ainda');
+    t3.bipa('UNICO');
+    ok(t3.x.colSession.length === 0 && perguntas === 1, 'Codex A207: na 2ª leitura, sem a conferência confirmada, não entra');
     t3.x.confirm = () => true; t3.bipa('UNICO');
     ok(t3.x.colSession[0] === 'ETQ3', 'com a conferência confirmada, entra');
+    const b3 = t3.x.scans[0];
+    ok(b3 && Array.isArray(b3.fotosVolumes) && b3.fotosVolumes.length === 1 && b3.photo === 'foto-UNICO' && b3.qtdVolumes === 2, '21/12: o bipe leva a foto do volume 1 (chave) e a do 2 (a do bipe): ' + JSON.stringify(b3 && b3.fotosVolumes));
     /* um volume só: como sempre */
     const t4 = tela(); const pk4 = t4.p(4, { numeracao: 'SO1' }); t4.x.aplicarVolumes(pk4, { transporte: { volumes: [{ numeracao: 'SO1' }] } }); t4.x.packages = [pk4]; t4.bipa('SO1');
-    ok(t4.x.colSession[0] === 'ETQ4' && pk4.qtdVolumes === undefined, 'venda de um volume segue com um bipe'); }
+    ok(t4.x.colSession[0] === 'ETQ4' && pk4.qtdVolumes === undefined, 'venda de um volume segue com um bipe');
+    const t5 = tela(); const pk5 = t5.p(5, { numeracao: 'DIG1' }); t5.x.aplicarVolumes(pk5, { transporte: { volumes: [{ numeracao: 'DIG1' }] } }); t5.x.packages = [pk5]; t5.bipa('DIG1', true);
+    ok(t5.x.colSession[0] === 'ETQ5', 'venda de um volume: o digitado (sem foto) segue valendo'); }
+
+  /* ═══ 21/12 — UMA FOTO POR VOLUME (o dono: "2 fotos … pro pedido com 2 volumes. 3 fotos se forem 3") ═══ */
+  { const t = tela();
+    const pk = t.p(1, { numeracao: 'V-A' }); t.x.aplicarVolumes(pk, { transporte: { volumes: [{ numeracao: 'V-A' }, { numeracao: 'V-B' }, { numeracao: 'V-C' }] } }); t.x.packages = [pk];
+    t.bipa('V-A', true);
+    ok(t.x.colSession.length === 0 && t.fotos.length === 0 && t.fb.some((f) => /pela câmera/.test(f[0])), 'o volume digitado (sem foto) não conta: pede a câmera');
+    t.bipa('V-A');
+    ok(t.fotos.length === 1 && t.fotos[0].photo === 'foto-V-A' && t.fotos[0].tipo === 'scan' && /^scan_[A-Za-z0-9_.-]+$/.test(t.fotos[0].key) && t.fotos[0].id === 'scan:' + t.fotos[0].key,
+      'a foto do volume 1 sobe na hora, pela fila durável, com chave própria (' + (t.fotos[0] && t.fotos[0].key) + ')');
+    ok(t.x.scanPaused === true && t.timers.some((tm) => tm.ms === 3000), 'depois do volume, a câmera pausa 3 s (a mesma caixa não conta duas vezes)');
+    /* recarregar a tela no meio: o volume 1 e a chave da foto dele ficam */
+    const t2 = tela(); Object.assign(t2.store, t.store); t2.x.packages = [pk];
+    t2.bipa('V-B');
+    ok(t2.x.colSession.length === 0 && t2.fotos.length === 1 && t2.fb.some((f) => /Volume 2 de 3/.test(f[0])), 'volume 2 de 3 (depois de recarregar a tela): a foto dele também sobe');
+    t2.bipa('V-C');
+    const b = t2.x.scans[0];
+    ok(t2.x.colSession[0] === 'ETQ1' && b && b.photo === 'foto-V-C' && b.qtdVolumes === 3 && Array.isArray(b.fotosVolumes) && b.fotosVolumes.length === 2
+      && b.fotosVolumes[0] === t.fotos[0].key && b.fotosVolumes[1] === t2.fotos[0].key, '3 volumes = 3 fotos: as chaves dos dois primeiros no bipe, a do 3º é a foto do bipe');
+    ok(!('expv5_volumes_lidos' in t2.store) || JSON.stringify(JSON.parse(t2.store.expv5_volumes_lidos)) === '{}', 'o progresso do pedido sai quando ele fecha');
+    const salvo = JSON.parse(t2.store.expv5_scans)[0];
+    ok(salvo && salvo.fotosVolumes && salvo.fotosVolumes.length === 2 && !('photo' in salvo), 'as chaves ficam no bipe guardado (a foto pesada não)');
+    /* o pedido seguinte, de um volume, não herda as fotos */
+    const pk2 = t2.p(2, { numeracao: 'SOLO' }); t2.x.packages.push(pk2); t2.bipa('SOLO');
+    ok(t2.x.scans[0].etiqueta === 'ETQ2' && !t2.x.scans[0].fotosVolumes, 'o pedido de um volume seguinte não leva fotos de volume'); }
 
   /* PR #46 (Codex) — os volumes que vieram de outro aparelho; a mesma equivalência no dedup; e o progresso é desta coleta */
   { const t = tela(); const loc = t.p(1, { numeracao: 'VOL1' }); t.x.packages = [loc];
@@ -106,7 +139,7 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     const v = t.x.volumesDoPedido({ transporte: { volumes: [{ numeracao: '00012345678901' }, { numeracao: '12345678901' }] } });
     ok(v.qtd === 2 && v.codigos.length === 1, 'PR #46: códigos que só diferem nos zeros à esquerda são um volume só (vai pra conferência assistida)');
     const t2 = tela(); const pk = t2.p(5); t2.x.aplicarVolumes(pk, { transporte: { volumes: [{ numeracao: '00012345678901' }, { numeracao: '12345678901' }] } }); t2.x.packages = [pk];
-    let perguntou = 0; t2.x.confirm = () => { perguntou++; return true; }; t2.bipa('12345678901');
+    let perguntou = 0; t2.x.confirm = () => { perguntou++; return true; }; t2.bipa('12345678901'); t2.bipa('12345678901');
     ok(perguntou === 1 && t2.x.colSession[0] === 'ETQ5', 'PR #46: e a conferência assistida fecha o pedido (não trava em "já bipado")');
     const t3 = tela(); const pk3 = t3.p(6); t3.x.aplicarVolumes(pk3, { transporte: { volumes: [{ numeracao: 'VA' }, { numeracao: 'VB' }] } }); t3.x.packages = [pk3];
     t3.bipa('VA');

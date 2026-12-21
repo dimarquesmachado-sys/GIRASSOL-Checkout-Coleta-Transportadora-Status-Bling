@@ -142,6 +142,11 @@ https://github.com/dimarquesmachado-sys/Mover-Pedidos-Aguardando-x-Atendido/blob
 - Ler os volumes do produto pela busca do Mover-Pedidos (`/buscar-produto`: `volumes`, e `parte` quando o código é `SKU-parteN`) —
   nunca copiar a regra. `volumes: null` = não se sabe: não conferir como se fosse 1.
 - O volume 2 bipado não soma unidade nem custo: é o mesmo produto.
+- **Uma foto por volume (21/12/2026, o dono: "2 fotos … pro pedido com 2 volumes. 3 fotos se forem 3 volumes, do mesmo pedido").**
+  Na coleta, o pedido com `qtdVolumes` > 1 só entra com **cada volume bipado pela câmera, com a foto** (o digitado não conta). A
+  foto dos volumes antes do último sobe na hora, com chave própria, e as chaves vão no bipe (`fotosVolumes`); a do último é a
+  `photo` do bipe. A câmera pausa 3 s entre um volume e outro. A foto do bipe mostra as outras (`public/08-scan-etiquetas.js`,
+  `conferirVolumes`; teste em `test/bipe-exato-volumes.test.js`).
 
 ## Segurança (esperado, não regredir)
 
