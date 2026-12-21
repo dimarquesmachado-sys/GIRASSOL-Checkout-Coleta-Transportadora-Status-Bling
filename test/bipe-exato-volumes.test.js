@@ -127,7 +127,26 @@ const ok = (c, m) => { if (!c) falhas++; console.log((c ? 'ok  ' : 'FALHA ') + m
     ok(salvo && salvo.fotosVolumes && salvo.fotosVolumes.length === 2 && !('photo' in salvo), 'as chaves ficam no bipe guardado (a foto pesada não)');
     /* o pedido seguinte, de um volume, não herda as fotos */
     const pk2 = t2.p(2, { numeracao: 'SOLO' }); t2.x.packages.push(pk2); t2.bipa('SOLO');
-    ok(t2.x.scans[0].etiqueta === 'ETQ2' && !t2.x.scans[0].fotosVolumes, 'o pedido de um volume seguinte não leva fotos de volume'); }
+    ok(t2.x.scans[0].etiqueta === 'ETQ2' && !t2.x.scans[0].fotosVolumes, 'o pedido de um volume seguinte não leva fotos de volume');
+    /* (Codex #76) o progresso da versão anterior (volume contado, sem foto) não fecha o pedido sem as fotos */
+    const t3 = tela(); const pk3 = t3.p(3, { numeracao: 'L-A' }); t3.x.aplicarVolumes(pk3, { transporte: { volumes: [{ numeracao: 'L-A' }, { numeracao: 'L-B' }] } }); t3.x.packages = [pk3];
+    t3.store.expv5_volumes_lidos = JSON.stringify({ '3': { date: t3.dia, mkt: 'ml', lidos: ['L-A'] } });
+    t3.bipa('L-B');
+    ok(t3.x.colSession.length === 0 && t3.fotos.length === 1 && t3.fb.some((f) => /recomece/.test(f[0])), 'Codex #76: o volume contado sem foto não vale — recomeça, e este bipe é o volume 1 (com a foto)');
+    t3.bipa('L-A');
+    ok(t3.x.colSession[0] === 'ETQ3' && t3.x.scans[0].fotosVolumes.length === 1, 'e com os dois de novo pela câmera, entra com as duas fotos');
+    /* (Codex #76) a foto atrasada de um modal fechado não cai no modal seguinte */
+    const t4 = tela(); const vistos = [];
+    t4.x.packages = [t4.p(1), t4.p(2)];
+    t4.x.scans = [{ etiqueta: 'ETQ1', tipo: 'scan', numero: '201', destinatario: 'A', date: t4.dia, time: '10:00', fotosVolumes: ['KA'] }, { etiqueta: 'ETQ2', tipo: 'scan', numero: '202', destinatario: 'B', date: t4.dia, time: '10:01', fotosVolumes: ['KB'] }];
+    const pendentes = []; t4.x.getPhotoFromServer = (k, cb) => pendentes.push([k, cb]);
+    const html = []; t4.x.openModal = (h) => html.push(h);
+    t4.x._showScanPhotoModal('fA', t4.x.scans[0]); t4.x._showScanPhotoModal('fB', t4.x.scans[1]);
+    const ids = html.map((h) => (h.match(/id="(fotosVolumesModal_[^"]+)"/) || [])[1]);
+    ok(ids[0] && ids[1] && ids[0] !== ids[1], 'Codex #76: cada modal tem o SEU quadro de fotos (' + ids.join(' × ') + ')');
+    const els = {}; const gbi = t4.x.document.getElementById; t4.x.document.getElementById = (id) => (id === ids[1] ? (els[id] = els[id] || { innerHTML: '' }) : (id === ids[0] ? null : gbi(id)));
+    pendentes[0][1]('foto-de-A'); pendentes[1][1]('foto-de-B');
+    ok(els[ids[1]] && els[ids[1]].innerHTML.indexOf('foto-de-A') === -1 && els[ids[1]].innerHTML.indexOf('foto-de-B') !== -1, 'Codex #76: a foto atrasada do modal fechado (A) não aparece no aberto (B)'); }
 
   /* PR #46 (Codex) — os volumes que vieram de outro aparelho; a mesma equivalência no dedup; e o progresso é desta coleta */
   { const t = tela(); const loc = t.p(1, { numeracao: 'VOL1' }); t.x.packages = [loc];

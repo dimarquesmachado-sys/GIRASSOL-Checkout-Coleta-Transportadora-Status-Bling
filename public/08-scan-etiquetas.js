@@ -164,6 +164,11 @@ function conferirVolumes(pkg,code,photo){
   var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
   if(!reg||reg.date!==hoje||reg.mkt!==activeMkt) reg={date:hoje,mkt:activeMkt,lidos:[]};
   if(!Array.isArray(reg.fotos)) reg.fotos=[];
+  /* (Codex #76) o progresso começado antes da foto por volume (ou com a foto faltando) não fecha o pedido sem as fotos: recomeça */
+  if(reg.fotos.length!==reg.lidos.length){
+    reg={date:hoje,mkt:activeMkt,lidos:[],fotos:[]};
+    showFb('📷 O pedido '+pkg.numero+' tinha volume bipado sem foto — recomece: bipe CADA volume de novo pela câmera','warn');
+  }
   if(!distintos) vol='#'+(reg.lidos.length+1);   /* (as etiquetas não dizem qual é qual: conta a leitura) */
   if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
   if(reg.lidos.length+1<n){
@@ -603,7 +608,9 @@ function _showScanPhotoModal(photo, scanItem){
   infoBar+='<div style="font-size:10px;color:var(--th);margin-top:2px">📅 '+formatDate(scanItem.date)+' às '+scanItem.time+'</div>';
   infoBar+='</div>';
   var fv=scanItem&&Array.isArray(scanItem.fotosVolumes)?scanItem.fotosVolumes:[];
-  if(fv.length) infoBar+='<div style="font-size:11px;color:#fff;margin-top:6px">📦 '+(fv.length+1)+' volumes — esta é a foto do volume '+(fv.length+1)+'; as outras:</div><div id="fotosVolumesModal" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"></div>';
+  /* (Codex #76) o quadro é DESTE modal (id único): a resposta atrasada de um modal já fechado não cai no seguinte (o fechado sai do DOM) */
+  var idFotosVol='fotosVolumesModal_'+Date.now()+'_'+Math.floor(Math.random()*1e6);
+  if(fv.length) infoBar+='<div style="font-size:11px;color:#fff;margin-top:6px">📦 '+(fv.length+1)+' volumes — esta é a foto do volume '+(fv.length+1)+'; as outras:</div><div id="'+idFotosVol+'" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"></div>';
   openModal('<div class="modal-img-wrap">'+
     '<img src="'+photo+'" alt="etiqueta">'+
     infoBar+
@@ -613,7 +620,7 @@ function _showScanPhotoModal(photo, scanItem){
   /* (21/12) a foto de cada volume, pela chave dela (a que ainda está só no aparelho aparece quando subir) */
   fv.forEach(function(key,i){
     getPhotoFromServer(key,function(src){
-      var box=document.getElementById('fotosVolumesModal'); if(!box) return;
+      var box=document.getElementById(idFotosVol); if(!box) return;
       box.innerHTML+=src?'<a href="'+src+'" target="_blank" rel="noopener"><img src="'+src+'" alt="volume '+(i+1)+'" title="Volume '+(i+1)+'" style="width:72px;height:72px;object-fit:cover;border-radius:6px"></a>'
         :'<span style="font-size:11px;color:var(--tm)">volume '+(i+1)+': foto ainda subindo</span>';
     });
