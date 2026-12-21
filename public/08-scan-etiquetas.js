@@ -133,24 +133,57 @@ function volumesLidos(){ var v=ld(VOL_LIDOS_KEY,{}); return (v&&typeof v==='obje
 /* PR #46 (Codex): o progresso dos volumes é DESTA coleta — fechar/abandonar a coleta (closeColeta, também no fim do lote e na
    limpeza automática) o descarta; recarregar a tela no meio não (closeColeta não roda) */
 function limparVolumesLidos(){ sv(VOL_LIDOS_KEY,{}); }
-function conferirVolumes(pkg,code){
+// 21/12/2026 — UMA FOTO POR VOLUME (o dono: "Pra Expedição = é precisa pedir 2 fotos então pra o pedido com 2 volumes. 3 fotos ser
+// forem 3 volumes, do mesmo pedido, e assim vai"). Antes cada volume já era bipado, mas só a foto do ÚLTIMO bipe ficava (a dos outros
+// se perdia). Agora:
+//  · no pedido de N volumes, cada bipe de volume tem que vir pela câmera, com a foto (o digitado não traz foto: não conta);
+//  · a foto de cada volume (menos o último) sobe na hora, com chave própria, pela mesma fila durável das outras fotos; a chave fica
+//    no progresso do pedido (sobrevive a recarregar a tela) e vai no bipe final (`fotosVolumes`); a do último volume é a foto do bipe;
+//  · depois de cada volume a câmera pausa 3 s (a mesma pausa do sucesso), pra a mesma caixa não contar duas vezes;
+//  · sem dar pra distinguir os volumes (a mesma etiqueta): N leituras, cada uma com a foto, e no fim a conferência de sempre.
+// O produto que vem em mais de uma caixa (GH1T — docs do Mover-Pedidos, PRODUTO-VOLUMES.md) entra aqui pela quantidade de volumes do pedido.
+var fotosVolumesConcluidos=null;   // as chaves das fotos dos volumes do pedido que ACABOU de fechar (handleScan põe no bipe)
+function chaveFotoDoVolume(k,hoje,i){
+  return ('scan_'+EMPRESA_FOTOS+'_vol_'+k+'_'+hoje+'_'+i+'_'+Date.now()).replace(/[^A-Za-z0-9_.-]/g,'-').replace(/\.{2,}/g,'.').slice(0,200);
+}
+function pausarEntreVolumes(){
+  scanPaused=true;
+  setTimeout(function(){ scanPaused=false; },3000);
+}
+function conferirVolumes(pkg,code,photo){
   var n=pkg.qtdVolumes, c=String(code||'').toUpperCase().replace(/\s/g,''), hoje=todayStr();
+  fotosVolumesConcluidos=null;
+  if(!photo){ showFb('📷 O pedido '+pkg.numero+' tem '+n+' volumes — bipe CADA volume pela câmera (precisa da foto de cada um)','warn'); beepError(); return false; }
   var cods=(pkg.volumes||[]).map(function(v){return String(v).toUpperCase().replace(/\s/g,'');});
-  if(cods.length>=n){
-    var vol=null;
+  var distintos=cods.length>=n;
+  var vol=null;
+  if(distintos){
     for(var i=0;i<cods.length;i++){ if(cods[i]===c||mesmoNumero(cods[i],c)){ vol=cods[i]; break; } }
     if(!vol){ showFb('📦 O pedido '+pkg.numero+' tem '+n+' volumes — bipe a etiqueta de CADA volume','warn'); beepError(); return false; }
-    var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
-    if(!reg||reg.date!==hoje||reg.mkt!==activeMkt) reg={date:hoje,mkt:activeMkt,lidos:[]};
-    if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
-    reg.lidos.push(vol); mapa[k]=reg;
-    if(reg.lidos.length<n){ sv(VOL_LIDOS_KEY,mapa); showFb('📦 Volume '+reg.lidos.length+' de '+n+' do pedido '+pkg.numero+' — falta bipar '+(n-reg.lidos.length),'warn'); beepSuccess(); return false; }
-    delete mapa[k]; sv(VOL_LIDOS_KEY,mapa);
-    return true;
   }
-  if(!confirm('📦 O pedido '+pkg.numero+' tem '+n+' volumes e as etiquetas não dizem qual é qual.\n\nConfira: os '+n+' volumes deste pedido estão aqui?')){
+  var mapa=volumesLidos(), k=String(pkg.blingId||pkg.etiqueta), reg=mapa[k];
+  if(!reg||reg.date!==hoje||reg.mkt!==activeMkt) reg={date:hoje,mkt:activeMkt,lidos:[]};
+  if(!Array.isArray(reg.fotos)) reg.fotos=[];
+  /* (Codex #76) o progresso começado antes da foto por volume (ou com a foto faltando) não fecha o pedido sem as fotos: recomeça */
+  if(reg.fotos.length!==reg.lidos.length){
+    reg={date:hoje,mkt:activeMkt,lidos:[],fotos:[]};
+    showFb('📷 O pedido '+pkg.numero+' tinha volume bipado sem foto — recomece: bipe CADA volume de novo pela câmera','warn');
+  }
+  if(!distintos) vol='#'+(reg.lidos.length+1);   /* (as etiquetas não dizem qual é qual: conta a leitura) */
+  if(reg.lidos.indexOf(vol)!==-1){ showFb('⚠ Este volume do pedido '+pkg.numero+' já foi bipado ('+reg.lidos.length+' de '+n+') — bipe o outro','warn'); beepError(); return false; }
+  if(reg.lidos.length+1<n){
+    var chave=chaveFotoDoVolume(k,hoje,reg.lidos.length+1);
+    guardarEEnviarFoto({ id:'scan:'+chave, tipo:'scan', key:chave, photo:photo, criado:Date.now() });
+    reg.lidos.push(vol); reg.fotos.push(chave); mapa[k]=reg; sv(VOL_LIDOS_KEY,mapa);
+    pausarEntreVolumes();
+    showFb('📦 Volume '+reg.lidos.length+' de '+n+' do pedido '+pkg.numero+' 📷 — agora o OUTRO volume (falta '+(n-reg.lidos.length)+')','warn'); beepSuccess();
+    return false;
+  }
+  if(!distintos&&!confirm('📦 O pedido '+pkg.numero+' tem '+n+' volumes e as etiquetas não dizem qual é qual.\n\nConfira: os '+n+' volumes deste pedido estão aqui (uma foto de cada)?')){
     showFb('Pedido '+pkg.numero+' NÃO entrou: confira os '+n+' volumes','warn'); beepError(); return false;
   }
+  delete mapa[k]; sv(VOL_LIDOS_KEY,mapa);
+  fotosVolumesConcluidos=reg.fotos.slice();
   return true;
 }
 
@@ -417,7 +450,9 @@ function handleScan(rawCode,photo){
     return;
   }
   // 16/12/2026 (auditoria do Codex A207): venda com MAIS DE UM VOLUME só entra na coleta com todos eles conferidos
-  if(pkg.qtdVolumes>1&&!conferirVolumes(pkg,code)) return;
+  if(pkg.qtdVolumes>1&&!conferirVolumes(pkg,code,photo)) return;
+  var fotosVolumes=pkg.qtdVolumes>1&&fotosVolumesConcluidos&&fotosVolumesConcluidos.length?fotosVolumesConcluidos:null;   /* (21/12) as dos volumes antes do último */
+  fotosVolumesConcluidos=null;
   // SUCESSO
   scanPaused=true;
   document.getElementById('camStatus').textContent='✓ Bipado! Aguarde...';
@@ -440,6 +475,7 @@ function handleScan(rawCode,photo){
   if(colSession.indexOf(chave)===-1) colSession.push(chave);
   startColetaTimer(); // Inicia timer de 20 min no primeiro bip
   var novoBipe={etiqueta:chave,mkt:activeMkt,date:today,time:nowTS(),ts:Date.now(),user:currentUser,photo:photo,destinatario:pkg.destinatario,numero:pkg.numero};
+  if(fotosVolumes){ novoBipe.fotosVolumes=fotosVolumes; novoBipe.qtdVolumes=pkg.qtdVolumes; }   /* (21/12) uma foto por volume: a do último é a `photo` */
   if(photo&&typeof chaveFotoDoBipe==='function') novoBipe.photoKey=chaveFotoDoBipe(novoBipe);   // (PR #50, Codex) a chave da foto vai já no 1º envio do bipe
   scans.unshift(novoBipe);
   svScans();
@@ -571,12 +607,24 @@ function _showScanPhotoModal(photo, scanItem){
   infoBar+='<div style="font-size:11px;color:var(--tm);margin-top:2px">'+scanItem.destinatario+'</div>';
   infoBar+='<div style="font-size:10px;color:var(--th);margin-top:2px">📅 '+formatDate(scanItem.date)+' às '+scanItem.time+'</div>';
   infoBar+='</div>';
+  var fv=scanItem&&Array.isArray(scanItem.fotosVolumes)?scanItem.fotosVolumes:[];
+  /* (Codex #76) o quadro é DESTE modal (id único): a resposta atrasada de um modal já fechado não cai no seguinte (o fechado sai do DOM) */
+  var idFotosVol='fotosVolumesModal_'+Date.now()+'_'+Math.floor(Math.random()*1e6);
+  if(fv.length) infoBar+='<div style="font-size:11px;color:#fff;margin-top:6px">📦 '+(fv.length+1)+' volumes — esta é a foto do volume '+(fv.length+1)+'; as outras:</div><div id="'+idFotosVol+'" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"></div>';
   openModal('<div class="modal-img-wrap">'+
     '<img src="'+photo+'" alt="etiqueta">'+
     infoBar+
     '<button class="modal-close" onclick="closeTopModal()">✕</button>'+
     '</div>'+
     '<button class="modal-back" onclick="closeTopModal()">← Voltar</button>');
+  /* (21/12) a foto de cada volume, pela chave dela (a que ainda está só no aparelho aparece quando subir) */
+  fv.forEach(function(key,i){
+    getPhotoFromServer(key,function(src){
+      var box=document.getElementById(idFotosVol); if(!box) return;
+      box.innerHTML+=src?'<a href="'+src+'" target="_blank" rel="noopener"><img src="'+src+'" alt="volume '+(i+1)+'" title="Volume '+(i+1)+'" style="width:72px;height:72px;object-fit:cover;border-radius:6px"></a>'
+        :'<span style="font-size:11px;color:var(--tm)">volume '+(i+1)+': foto ainda subindo</span>';
+    });
+  });
 }
 
 // ═══ CANCELAR / DESFAZER SCAN ═══
