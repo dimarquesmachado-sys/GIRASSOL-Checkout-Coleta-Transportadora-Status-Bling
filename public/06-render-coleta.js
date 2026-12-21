@@ -60,36 +60,52 @@ function renderMktGrid(){
   });
   var cards=[];
   if(flexPkgs.length>0){
-    var fc=flexPkgs.filter(function(p){return p.status==='coletado';}).length;
-    var fp=flexPkgs.filter(function(p){return p.status==='pendente';}).length;
+    var fq=contagemDoCard(flexPkgs), fc=fq.col, fp=fq.pend;
     var fpct=flexPkgs.length?Math.round(fc/flexPkgs.length*100):0;
     var fActive=activeMkt==='flex';
-    var fDone=fp===0&&fc>0;
+    var fDone=fq.todos;
     cards.push('<div class="mkt-card '+(fActive?'active':'')+(fDone?' done':'')+'" onclick="selectMkt(\'flex\')" style="'+(fDone?'':'border-color:rgba(224,85,85,.4)')+'">'+
       '<div class="mkt-head"><span class="mkt-chip c-rd">⚡ FLEX URGENTE</span></div>'+
-      '<div class="mkt-count" style="color:'+(fDone?'var(--gr)':fp>0?'#F09090':'var(--gr)')+'">'+fp+'</div>'+
-      '<div class="mkt-sub">'+(fDone?'✓ todos coletados':fp+' pend · '+fc+' col')+'</div>'+
+      '<div class="mkt-count" style="color:'+(fDone?'var(--gr)':fp>0?'#F09090':fq.prob>0?'var(--rd)':'var(--gr)')+'">'+fp+'</div>'+
+      '<div class="mkt-sub">'+textoDoCard(fq)+'</div>'+
       '<div class="mkt-prog"><div class="mkt-prog-bar" style="width:'+fpct+'%;background:#E05555"></div></div>'+
       '</div>');
   }
   MKT_ORDER.forEach(function(m){
     var list=byMkt[m]||[];
-    var mc=list.filter(function(p){return p.status==='coletado';}).length;
-    var mp=list.filter(function(p){return p.status==='pendente';}).length;
+    var mq=contagemDoCard(list), mc=mq.col, mp=mq.pend;
     var pct=list.length?Math.round(mc/list.length*100):0;
     var isActive=activeMkt===m;
-    var isDone=list.length>0&&mp===0;
+    var isDone=mq.todos;
     var isEmpty=list.length===0;
     if(isEmpty&&ALWAYS_SHOW.indexOf(m)===-1) return;
     var info=MKT[m]||{cls:'c-outro',icon:'📦',n:m};
     cards.push('<div class="mkt-card '+(isActive?'active':'')+(isDone?' done':'')+'" onclick="selectMkt(\''+m+'\')" style="'+(isEmpty?'opacity:.45':'')+'">'+
       '<div class="mkt-head"><span class="mkt-chip '+info.cls+'">'+info.icon+' '+info.n+'</span></div>'+
-      '<div class="mkt-count" style="color:'+(isDone?'var(--gr)':isEmpty?'var(--th)':mp>0?'var(--tx)':'var(--gr)')+'">'+mp+'</div>'+
-      '<div class="mkt-sub">'+(isEmpty?'nenhum hoje':isDone?'✓ todos coletados':mp+' pend · '+mc+' col')+'</div>'+
+      '<div class="mkt-count" style="color:'+(isDone?'var(--gr)':isEmpty?'var(--th)':mp>0?'var(--tx)':mq.prob>0?'var(--rd)':'var(--gr)')+'">'+mp+'</div>'+
+      '<div class="mkt-sub">'+(isEmpty?'nenhum hoje':textoDoCard(mq))+'</div>'+
       '<div class="mkt-prog"><div class="mkt-prog-bar" style="width:'+pct+'%"></div></div>'+
       '</div>');
   });
   document.getElementById('mktGrid').innerHTML=cards.join('');
+}
+
+// 20/12/2026 (auditoria do Codex A214 — "'Todos coletados' inclui pacotes com problema"): o card ficava verde e dizia "✓ todos
+// coletados" quando não havia PENDENTE — com pacote retido por problema também. Agora as contas do card são as da aba Dia (a mesma
+// régua: coletado, problema, pendente pelo status) e o "todos coletados" é só quando TODOS foram coletados; com problema, o card diz
+// quantos ("2 col · 1 prob").
+function contagemDoCard(lista){
+  var c={ total:lista.length, col:0, pend:0, prob:0 };
+  lista.forEach(function(p){ if(p.status==='coletado') c.col++; else if(p.status==='problema') c.prob++; else if(p.status==='pendente') c.pend++; });
+  c.todos = c.total>0 && c.col===c.total;
+  return c;
+}
+function textoDoCard(c){
+  // o número fica grudado na palavra (espaço que não quebra): no celular estreito a linha quebra no " · ", nunca entre "1" e "prob"
+  var n=function(q,palavra){ return q+'\u00a0'+palavra; };
+  if(c.todos) return '✓ todos coletados';
+  if(c.pend===0&&c.prob>0) return n(c.col,'col')+' · '+n(c.prob,'prob');
+  return n(c.pend,'pend')+' · '+n(c.col,'col')+(c.prob>0?' · '+n(c.prob,'prob'):'');
 }
 
 // 16/12/2026 (auditoria do Codex A210: "O X do cartão descarta a coleta sem o aviso usado na troca de cartão"): TODA saída
