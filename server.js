@@ -3264,7 +3264,14 @@ app.get('/admin/backup', (req, res) => {
     scansRetiradosIndisponiveis: !!retiradasFalha,
     // (Codex #42, 6ª revisão) e os bipes FECHADOS que o dedup tirou da lista: sem eles, o volume recuperado do backup recusava
     // no lote o bipe fechado aqui (o aparelho apagava o registro e descontava uma entrega válida) — ver fechadosFora.
-    fechadosFora: fechadosFora
+    fechadosFora: fechadosFora,
+    // 21/12 (auditoria do Codex A235 — "o backup operacional perde os pedidos que acabaram de sair da lista"): e os CÓDIGOS do
+    // pacote pendente que saiu da lista (pacotesSaidos) — sem eles, o disco refeito do backup não reconhecia na bancada o
+    // cancelado que já saiu (canceladosInfo) nem dizia ao Mover que ele esteve aqui (/info/expedido › saiu_da_lista). Vai como
+    // está no disco ({ blingId: { em, p } }): o `em` original mantém o prazo (REMOVIDO_TTL) — restaurar não renova a validade. Só
+    // códigos, nada de cliente (codigosDoPacote). Pra restaurar: o objeto vai inteiro pra /data/pacotes-saidos.json; o
+    // loadSaidos descarta o que estiver fora do formato ou vencido.
+    pacotesSaidos: pacotesSaidos
   });
 });
 
