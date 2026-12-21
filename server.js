@@ -631,6 +631,7 @@ app.get('/health', (req, res) => {
     scans: sharedScans.length,
     retiradas_indisponiveis: retiradasFalha ? { desde: new Date(retiradasFalha.desde).toISOString(), motivo: retiradasFalha.motivo } : false,   // (A216) o arquivo existe e não deu pra ler: a sincronização e o despacho esperam
     despacho_pendente: despachoFila.length,
+    fotos_pendentes: fotosPendentesNoDisco(),   // (A223) as fotos guardadas no disco esperando o Supabase (false = nenhuma)
     bling_em_pausa: blingPausado() ? blingSegundosRestantes() + 's' : false,
     porteiro_ritmo: RITMO_ATIVO ? RITMO_URL : 'desligado (sem BLING_RITMO_URL/KEY)',
     // 28/11: a lista de pedidos cancelados no Bling que o app usa pra travar a bipagem
@@ -2310,8 +2311,12 @@ setTimeout(testSupabase, 3000);
 // 16/12/2026 (auditoria do Codex A221: "Fotos obrigatórias não sobrevivem ao recarregamento antes do envio"): antes, sem o
 // Supabase (ou com ele falhando) a foto ficava só na MEMÓRIA e a resposta dizia "salvo" — um restart a perdia. Agora o servidor
 // só confirma com a foto num lugar DURÁVEL: o Supabase, ou o disco (/data/fotos-pendentes) — e o que ficou no disco é reenviado
-// ao Supabase em segundo plano (reenviarFotosDoDisco) e só sai do disco quando ele aceitou. A memória ficou só pra leitura antiga.
-const photoStore = new Map();
+// ao Supabase em segundo plano (reenviarFotosDoDisco) e só sai do disco quando ele aceitou.
+// 21/12/2026 (auditoria do Codex A223 — "uma queda prolongada do Supabase aumenta a memória do servidor sem limite de fotos"): a
+// memória de fotos (photoStore) saiu de vez — ninguém mais grava nela desde o A221, e a leitura ainda a preferia. Com o Supabase fora
+// a foto fica SÓ no disco (a única cópia: nunca é descartada); quando ele volta, o primeiro envio que dá certo puxa o reenvio do que
+// ficou, em rodadas seguidas até esvaziar (antes: 50 a cada 10 min); e a fila aparece no /health (`fotos_pendentes`: quantas e
+// desde quando) — a indisponibilidade aparece na operação.
 const FOTOS_DIR = '/data/fotos-pendentes';
 // a chave vira nome de arquivo e caminho no Supabase: só letras, números e _ . - (A222: a chave agora leva a identidade do bipe)
 const chaveFotoValida = (k) => typeof k === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(k) && k.indexOf('..') === -1 && !/\.tmp$/.test(k);
@@ -2333,7 +2338,7 @@ function tirarFotoDoDisco(fileName) { try { const f = FOTOS_DIR + '/' + fileName
 async function supabaseUpload(fileName, base64Data) {
   if (!chaveFotoValida(fileName) || typeof base64Data !== 'string' || !base64Data) return { ok: false };
   const noSupabase = await enviarAoSupabase(fileName, base64Data);
-  if (noSupabase) { tirarFotoDoDisco(fileName); return { ok: true, url: noSupabase, duravel: true }; }
+  if (noSupabase) { tirarFotoDoDisco(fileName); if (temFotoNoDisco()) setImmediate(reenviarFotosDoDisco); return { ok: true, url: noSupabase, duravel: true }; }   // (A223) o Supabase voltou: puxa o que ficou
   if (!guardarFotoNoDisco(fileName, base64Data)) return { ok: false };
   return { ok: true, url: null, duravel: true, noDisco: true };
 }
@@ -2373,18 +2378,34 @@ async function enviarAoSupabase(fileName, base64Data) {
 }
 // (A221) o que ficou no disco vai pro Supabase quando ele voltar — e só sai do disco com ele aceitando
 let _reenviandoFotos = false;
+function nomesNoDisco() {
+  try { return fs.existsSync(FOTOS_DIR) ? fs.readdirSync(FOTOS_DIR).filter(n => chaveFotoValida(n) && !/\.tmp$/.test(n)) : []; } catch (e) { return []; }
+}
+function temFotoNoDisco() { return nomesNoDisco().length > 0; }
+/* (A223) a fila do disco, pro /health: quantas e a mais antiga (a hora do arquivo) — sem ler as fotos */
+function fotosPendentesNoDisco() {
+  const nomes = nomesNoDisco();
+  if (!nomes.length) return false;
+  let antiga = Infinity;
+  for (const n of nomes) { try { antiga = Math.min(antiga, fs.statSync(FOTOS_DIR + '/' + n).mtimeMs); } catch (e) { /* saiu agora */ } }
+  return { qtd: nomes.length, desde: isFinite(antiga) ? new Date(antiga).toISOString() : null, supabase: !!(SUPABASE_URL && SUPABASE_KEY) };
+}
 async function reenviarFotosDoDisco() {
   if (_reenviandoFotos || !SUPABASE_URL || !SUPABASE_KEY) return;
   _reenviandoFotos = true;
+  let rodadaCheia = false;
   try {
-    let nomes = [];
-    try { nomes = fs.existsSync(FOTOS_DIR) ? fs.readdirSync(FOTOS_DIR).filter(n => chaveFotoValida(n) && !/\.tmp$/.test(n)) : []; } catch (e) { nomes = []; }
+    const nomes = nomesNoDisco();
+    let foram = 0;
     for (const n of nomes.slice(0, 50)) {
       const dado = fotoNoDisco(n);
       if (!dado) continue;
-      if (await enviarAoSupabase(n, dado)) tirarFotoDoDisco(n); else break;   // (o Supabase ainda fora: tenta na próxima)
+      if (await enviarAoSupabase(n, dado)) { tirarFotoDoDisco(n); foram++; } else break;   // (o Supabase ainda fora: tenta na próxima)
     }
+    rodadaCheia = foram > 0 && nomes.length > 50 && foram === Math.min(50, nomes.length);
+    if (foram) console.log('📤 Fotos do disco reenviadas ao Supabase: ' + foram + (rodadaCheia ? ' (segue a próxima rodada)' : ''));
   } finally { _reenviandoFotos = false; }
+  if (rodadaCheia) setImmediate(reenviarFotosDoDisco);   // (A223) o Supabase está aceitando: não espera 10 min pra mandar o resto
 }
 setInterval(reenviarFotosDoDisco, 10 * 60 * 1000);
 setTimeout(reenviarFotosDoDisco, 60 * 1000);
@@ -2393,7 +2414,6 @@ async function supabaseGet(fileName) {
   if (!chaveFotoValida(fileName)) return null;
   const doDisco = fotoNoDisco(fileName);   // (A221) a que ainda não foi pro Supabase
   if (doDisco) return doDisco;
-  if (photoStore.has(fileName)) return photoStore.get(fileName);
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
     const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${fileName}`;
