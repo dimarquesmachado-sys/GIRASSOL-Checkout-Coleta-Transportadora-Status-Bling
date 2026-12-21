@@ -2333,7 +2333,8 @@ function guardarFotoNoDisco(fileName, base64Data) {
     return true;
   } catch (e) { console.error('❌ Foto não gravou no disco:', fileName, e.message); return false; }
 }
-function tirarFotoDoDisco(fileName) { try { const f = FOTOS_DIR + '/' + fileName; if (fs.existsSync(f)) fs.unlinkSync(f); } catch (e) { /* fica pro próximo reenvio */ } }
+// → true só com a foto fora do disco (ou que já não estava); false se o disco recusou a exclusão: o arquivo fica pro próximo reenvio
+function tirarFotoDoDisco(fileName) { try { const f = FOTOS_DIR + '/' + fileName; if (fs.existsSync(f)) fs.unlinkSync(f); return true; } catch (e) { return false; } }
 // → { ok, url } só com a foto num lugar durável (Supabase ou disco); { ok:false } quando nem o disco gravou
 async function supabaseUpload(fileName, base64Data) {
   if (!chaveFotoValida(fileName) || typeof base64Data !== 'string' || !base64Data) return { ok: false };
@@ -2396,13 +2397,13 @@ async function reenviarFotosDoDisco() {
   let rodadaCheia = false;
   try {
     const nomes = nomesNoDisco();
-    let foram = 0;
+    let foram = 0, semSaida = false;   // semSaida: o disco recusou a exclusão — sem progresso na fila, espera o retry periódico
     for (const n of nomes.slice(0, 50)) {
       const dado = fotoNoDisco(n);
       if (!dado) continue;
-      if (await enviarAoSupabase(n, dado)) { tirarFotoDoDisco(n); foram++; } else break;   // (o Supabase ainda fora: tenta na próxima)
+      if (await enviarAoSupabase(n, dado)) { if (tirarFotoDoDisco(n)) foram++; else semSaida = true; } else break;   // (o Supabase ainda fora: tenta na próxima)
     }
-    rodadaCheia = foram > 0 && nomes.length > 50 && foram === Math.min(50, nomes.length);
+    rodadaCheia = !semSaida && foram > 0 && nomes.length > 50 && foram === Math.min(50, nomes.length);
     if (foram) console.log('📤 Fotos do disco reenviadas ao Supabase: ' + foram + (rodadaCheia ? ' (segue a próxima rodada)' : ''));
   } finally { _reenviandoFotos = false; }
   if (rodadaCheia) setImmediate(reenviarFotosDoDisco);   // (A223) o Supabase está aceitando: não espera 10 min pra mandar o resto
