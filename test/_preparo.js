@@ -89,6 +89,19 @@ function blingDeMentira(pasta) {
   };
 }
 /* (EXPEDICAO_TESTE_INTERNET_PENDURA=1: a ida à internet nunca responde — o teste do prazo do Supabase) */
-const semInternet = process.env.EXPEDICAO_TESTE_INTERNET_PENDURA === '1' ? function () { return new Promise(() => {}); } : async function () { return resposta(503, 'teste: sem internet'); };
+const semInternet0 = process.env.EXPEDICAO_TESTE_INTERNET_PENDURA === '1' ? function () { return new Promise(() => {}); } : async function () { return resposta(503, 'teste: sem internet'); };
+/* (A223) EXPEDICAO_TESTE_SUPABASE=<arquivo>: o Storage do Supabase de mentira. O arquivo diz o modo ('falha' | 'aceita' | 'pendura') e
+   registra o que ele recebeu ({ modo, recebidos: [nome] }) — o teste muda o modo no meio */
+const supabaseDeMentira = (arq) => async function (url, opc) {
+  const m = /\/storage\/v1\/object\/[^/]+\/([^?]+)$/.exec(String(url));
+  if (!m || String((opc && opc.method) || 'GET').toUpperCase() !== 'POST') return semInternet0(url, opc);
+  const st = JSON.parse(fs.readFileSync(arq, 'utf8'));
+  if (st.modo === 'pendura') return new Promise(() => {});
+  if (st.modo !== 'aceita') return resposta(503, 'teste: supabase fora');
+  st.recebidos = (st.recebidos || []).concat([m[1]]);
+  fs.writeFileSync(arq, JSON.stringify(st));
+  return resposta(200, { Key: m[1] });
+};
+const semInternet = process.env.EXPEDICAO_TESTE_SUPABASE ? supabaseDeMentira(process.env.EXPEDICAO_TESTE_SUPABASE) : semInternet0;
 const alvo = require.resolve('node-fetch');
 require.cache[alvo] = { id: alvo, filename: alvo, loaded: true, exports: process.env.EXPEDICAO_TESTE_BLING ? blingDeMentira(process.env.EXPEDICAO_TESTE_BLING) : semInternet, children: [], paths: [] };
