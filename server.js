@@ -928,10 +928,16 @@ function proxyBlingPermitido(metodo, caminho) {
 const DETALHE_PRAZO = 8 * 60 * 1000, DETALHE_PRAZO_LACUNA = 60 * 1000, DETALHE_MAX = 3000;
 const detalheGuardado = new Map();   // blingId -> { em, status, data }
 const detalheNoAr = new Map();       // blingId -> a consulta em andamento (quem pedir junto espera a mesma)
-function detalheCompartilhado(id, prazo) {
+// (Codex #72) `idadeMax`: a resposta só serve se a consulta ao Bling COMEÇOU há no máximo esse tempo — o app manda quanto passou
+// desde o início da leitura da lista que ele acabou de aplicar (idade, não horário: o relógio do aparelho não entra na conta).
+// Detalhe mais velho que a lista é anterior a ela: reaplicá-lo desfaria a NF/rastreio que a lista acabou de trazer. Sem `idadeMax`, só o prazo.
+function detalheCompartilhado(id, prazo, idadeMax) {
+  const limiteIdade = idadeMax > 0 ? idadeMax : Infinity;
   const g = detalheGuardado.get(id);
-  if (g && Date.now() - g.em < prazo) return Promise.resolve(g);
-  if (detalheNoAr.has(id)) return detalheNoAr.get(id);
+  if (g && Date.now() - g.em < prazo && Date.now() - g.ini <= limiteIdade) return Promise.resolve(g);
+  const noAr = detalheNoAr.get(id);
+  if (noAr && Date.now() - noAr.ini <= limiteIdade) return noAr.p;
+  const ini = Date.now();
   const p = (async () => {
     const r = await blingFetch(BLING_BASE + '/pedidos/vendas/' + id);
     let data = null, ilegivel = false;
@@ -939,15 +945,16 @@ function detalheCompartilhado(id, prazo) {
     const ped = data && typeof data === 'object' ? (data.data && typeof data.data === 'object' ? data.data : data) : null;
     // (A227) o 200 que não dá pra ler não é resposta: 502, e não guarda
     if (r.ok && (ilegivel || !ped)) return { status: 502, data: { error: 'o Bling respondeu sem os dados (resposta ilegível) — tente de novo', resposta_ilegivel: true } };
-    const out = { em: Date.now(), status: r.status === 401 ? 502 : r.status, data: data || {} };
+    const out = { ini, em: Date.now(), status: r.status === 401 ? 502 : r.status, data: data || {} };
     if (r.ok && String(ped.id) === String(id)) {   // só a resposta boa DO PRÓPRIO pedido é guardada (A232)
       detalheGuardado.delete(id); detalheGuardado.set(id, out);
       if (detalheGuardado.size > DETALHE_MAX) detalheGuardado.delete(detalheGuardado.keys().next().value);   // o mais antigo sai
     }
     return out;
   })();
-  detalheNoAr.set(id, p);
-  p.then(() => { if (detalheNoAr.get(id) === p) detalheNoAr.delete(id); }, () => { if (detalheNoAr.get(id) === p) detalheNoAr.delete(id); });
+  const reg = { ini, p };
+  detalheNoAr.set(id, reg);
+  p.then(() => { if (detalheNoAr.get(id) === reg) detalheNoAr.delete(id); }, () => { if (detalheNoAr.get(id) === reg) detalheNoAr.delete(id); });
   return p;
 }
 
@@ -969,7 +976,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   const idCompartilhado = req.method === 'GET' && req.query.compartilhar === '1' ? (blingPath.match(/^\/pedidos\/vendas\/(\d+)$/) || [])[1] : null;
   if (idCompartilhado) {
     try {
-      const d = await detalheCompartilhado(idCompartilhado, req.query.lacuna === '1' ? DETALHE_PRAZO_LACUNA : DETALHE_PRAZO);
+      const d = await detalheCompartilhado(idCompartilhado, req.query.lacuna === '1' ? DETALHE_PRAZO_LACUNA : DETALHE_PRAZO, parseInt(req.query.idade, 10));
       return res.status(d.status).json(d.data);
     } catch (err) {
       if (blingPausado()) return res.status(503).json({ error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() });

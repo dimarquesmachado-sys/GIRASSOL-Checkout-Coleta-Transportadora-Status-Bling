@@ -203,6 +203,9 @@ function fimFilaDetalhe(){
 }
 // (A233) `compartilhar`: a busca automática — o servidor divide a mesma resposta entre os aparelhos (8 min; 1 min se falta algo)
 function lacunaDoDetalhe(p){ return !rastreioValido(p.numeracao) || !p.nf || (p.mkt==='ml' && !p.numLoja); }
+// (Codex #72) o início da leitura da lista que este aparelho aplicou por último: o detalhe compartilhado mais velho que ela não serve
+// (reaplicá-lo desfaria a NF/rastreio recém-lidos da lista). Vai ao servidor como IDADE (`idade`, ms), não como horário.
+var _listaLidaDesde=0;
 function detectFlexML(mlPkgs, onDone, compartilhar){
   var i=0, ant=null;
   inicioFilaDetalhe();
@@ -218,7 +221,7 @@ function detectFlexML(mlPkgs, onDone, compartilhar){
     }
     var pkg=mlPkgs[i++]; ant=pkg;
     setTimeout(function(){
-      apiFetch('/bling/pedidos/vendas/'+pkg.blingId+(compartilhar?'?compartilhar=1'+(lacunaDoDetalhe(pkg)?'&lacuna=1':''):''))
+      apiFetch('/bling/pedidos/vendas/'+pkg.blingId+(compartilhar?'?compartilhar=1'+(lacunaDoDetalhe(pkg)?'&lacuna=1':'')+(_listaLidaDesde?'&idade='+Math.max(1,Date.now()-_listaLidaDesde):''):''))
       .then(function(r){
         // NÃO engolir a falha: sem o detalhe, o pedido fica SEM rastreio e a
         // etiqueta não casa na bipagem — foi o que aconteceu no dia em que o
@@ -807,6 +810,7 @@ function lerPaginaDoBling(d){
 }
 
 function pullFromBling(){
+  _listaLidaDesde=Date.now();   // (Codex #72) a lista começa a ser lida agora
   var btn=document.getElementById('syncBtn');
   btn.disabled=true; btn.innerHTML='<span class="spin"></span> Buscando...';
   var today=todayStr();

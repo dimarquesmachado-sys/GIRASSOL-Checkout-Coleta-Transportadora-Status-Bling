@@ -65,6 +65,12 @@ const N = 40;
     const lac = await detalhe(telas[2], ids[2], '?compartilhar=1&lacuna=1');
     assert.deepStrictEqual([com.j.data.situacao.id, lac.j.data.situacao.id, lidas()], [24, 9, 1], 'depois de 61 s: o completo ainda vem guardado (prazo de 8 min); o com lacuna é lido de novo (prazo de 1 min) e traz a mudança');
 
+    /* ═══ (Codex #72) o guardado MAIS VELHO que a lista que a tela acabou de ler não serve: `idade` menor que a idade da consulta ═══ */
+    B.zerar();
+    const velho = await detalhe(telas[0], ids[3], '?compartilhar=1&idade=1');   /* guardado há > 61 s: mais velho que a lista */
+    const novo = await detalhe(telas[1], ids[3], '?compartilhar=1&idade=600000');   /* a lista é mais velha que o guardado (agora refeito): serve */
+    assert.deepStrictEqual([velho.st, novo.st, lidas()], [200, 200, 1], 'idade menor que a do guardado: lê o Bling de novo; maior: usa o guardado');
+
     /* ═══ o despacho não passa pelo guardado: lê o pedido na hora (e o guardado diz 24 do ids[1], que agora está em 9) ═══ */
     B.zerar();
     const pb = await B.planoB(ids[1]);
