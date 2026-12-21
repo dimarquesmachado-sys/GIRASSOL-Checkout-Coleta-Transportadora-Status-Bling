@@ -285,6 +285,7 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   quantos (`textoDoCard`: "2 col · 1 prob"), e não fica verde.
 - NF do pedido (A231): `nfDoPedido` devolve `null` só quando o Bling respondeu O PRÓPRIO pedido sem nota vinculada (a espera de 2 h); consulta ilegível, sem `data`, de outro pedido ou a nota por id falhando = `{ erro: true }` (sem espera, tenta de novo dentro do orçamento); nota vinculada sem número = `{ incompleta: true }` (espera curta, `NF_COOLDOWN_INCOMPLETA`). O teste é `test/nf-consulta-falha.test.js`.
 - Despacho (A232): `situacaoDoPedidoNoBling` só decide pela resposta DO PRÓPRIO pedido — outro id ou sem id = `lida:false`, temporário, com o motivo (pendente na fila e 503 no plano B, sem o PATCH). O teste é `test/despacho-outro-pedido.test.js`.
+- Detalhe compartilhado (A233): a busca automática pede o detalhe com `?compartilhar=1` (e `&lacuna=1` se falta rastreio, NF ou o número da venda ML); o servidor divide a resposta entre os aparelhos (`detalheCompartilhado`: 8 min, 1 min com lacuna, uma consulta por pedido mesmo com pedidos juntos; só guarda resposta boa do próprio pedido). O completar do bipe, a busca do rastreio que falta e o despacho leem o Bling na hora. O teste é `test/detalhe-compartilhado.test.js`.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
 - Supabase Storage guarda as fotos (bucket `expedicao`).
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
