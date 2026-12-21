@@ -695,27 +695,39 @@ app.get('/me', requireAuth, (req, res) => res.json({ usuario: req.user }));
 // (order.notaFiscal). Sem vínculo => NF fica vazia (pendente), nunca adivinhada.
 // Retorna {numero,chave} | null (Bling CONFIRMOU que não há NF) | {erro:true}
 // (falha do Bling — não é o mesmo que "sem NF", e não deve virar cooldown).
+// 21/12/2026 (auditoria do Codex A231 — "uma falha na consulta da NF pode ser guardada por duas horas como ausência"): o detalhe
+// ilegível virava `{}` (= "sem NF", 2 h de espera); e com o vínculo só pelo id da nota, a 2ª consulta falhando devolvia vazio
+// (= "sem NF") ou só a chave (= "parcial", também 2 h). Agora são TRÊS saídas diferentes, e a espera longa é só da ausência COMPROVADA:
+//   null              → o Bling respondeu o pedido (o mesmo id) e ele NÃO tem nota vinculada → a espera de 2 h;
+//   { erro: true }    → a consulta não deu resposta que se possa ler (erro, corpo ilegível, sem `data`, outro pedido, a 2ª
+//                       consulta falhou) → nada guardado, tenta de novo na próxima rodada (dentro do orçamento global);
+//   { incompleta: true, chave? } → a nota existe (o vínculo veio) mas ainda sem o número (a nota em emissão) → espera CURTA;
+//   { numero, chave } → a NF.
 async function nfDoPedido(pedidoId) {
   const r = await blingFetch(`${BLING_BASE}/pedidos/vendas/${pedidoId}`);
   if (!r.ok) return { erro: true };
-  const d = await r.json().catch(() => ({}));
-  const ped = (d && d.data) || {};
+  const d = await r.json().catch(() => null);
+  const ped = d && d.data;
+  if (!ped || typeof ped !== 'object' || (ped.id != null && String(ped.id) !== String(pedidoId))) return { erro: true };   // (A231) ilegível, sem dado, ou outro pedido: não é "sem NF"
   const nf = ped.notaFiscal || ped.nfe || null;
-  if (!nf) return null;
+  if (!nf || typeof nf !== 'object') return null;
   let numero = nf.numero || '';
   let chave  = nf.chaveAcesso || nf.chave || '';
+  const idNota = Number(nf.id) > 0 ? nf.id : null;
+  if (!idNota && !numero && !chave) return null;   // `notaFiscal: { id: 0 }` = sem nota
   // Detalhe às vezes traz só o id da nota: busca o restante por ID (vínculo exato).
-  if (nf.id && (!numero || !chave)) {
-    const r2 = await blingFetch(`${BLING_BASE}/nfe/${nf.id}`);
-    if (r2.ok) {
-      const d2 = await r2.json().catch(() => ({}));
-      const n2 = (d2 && d2.data) || {};
-      numero = numero || n2.numero || '';
-      chave  = chave  || n2.chaveAcesso || n2.chave || '';
-    }
+  if (idNota && (!numero || !chave)) {
+    const r2 = await blingFetch(`${BLING_BASE}/nfe/${idNota}`);
+    if (!r2.ok) return { erro: true };   // (A231) o vínculo existe e a nota não veio: consulta indisponível, não ausência
+    const d2 = await r2.json().catch(() => null);
+    const n2 = d2 && d2.data;
+    if (!n2 || typeof n2 !== 'object') return { erro: true };
+    numero = numero || n2.numero || '';
+    chave  = chave  || n2.chaveAcesso || n2.chave || '';
   }
-  if (!numero && !chave) return null;
-  return { numero: String(numero || ''), chave: String(chave || '').replace(/\s/g, '') };
+  chave = String(chave || '').replace(/\s/g, '');
+  if (!numero) return { incompleta: true, chave };   // (A231) a nota existe, sem número ainda: espera curta
+  return { numero: String(numero), chave };
 }
 
 // Rota especial: busca NF vinculada ao pedido testando parâmetros corretos do Bling v3
@@ -724,6 +736,7 @@ app.get('/nf-pedido/:blingId', requireAuth, async (req, res) => {
   try {
     const nf = await nfDoPedido(parseInt(req.params.blingId));
     if (!nf || nf.erro) return res.json({ numero: '', chave: '' });
+    if (nf.incompleta) return res.json({ numero: '', chave: nf.chave || '' });   // (A231) a nota sem número ainda: o formato de sempre
     res.json(nf);
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -738,10 +751,13 @@ app.get('/nf-pedido/:blingId', requireAuth, async (req, res) => {
 // despachar/buscar lentos pra todo mundo.
 const nfCache = new Map();        // blingId -> {numero, chave, ts}
 const nfSemNota = new Map();      // blingId -> ts da última confirmação "sem NF"
+const nfIncompleta = new Map();   // (A231) blingId -> ts da última vez que a nota veio sem número
 // 04/09: com 222 pedidos sem NF, reperguntar de 12 em 12 min consumia a cota o
 // dia inteiro. Pedido sem nota costuma demorar horas para ser faturado — 2h é
 // tempo de sobra, e derruba o volume de consultas em ~90%.
 const NF_COOLDOWN = 2 * 60 * 60 * 1000;  // sem NF: só repergunta depois disso
+// (A231) a nota existe mas ainda sem número (em emissão): repergunta logo — não é ausência
+const NF_COOLDOWN_INCOMPLETA = 15 * 60 * 1000;
 const NF_TTL = 4 * 60 * 60 * 1000;       // NF em cache vale 4h (nota pode ser cancelada/substituída)
 const NF_CACHE_MAX = 5000;
 // Orçamento GLOBAL de consultas: vale para o servidor inteiro, não por requisição.
@@ -773,7 +789,7 @@ app.post('/nfs-batch', requireAuth, async (req, res) => {
   const ids = pedidos.map(p => parseInt(p.blingId)).filter(id => id > 0).map(String);
   const result = {};
   const agora = Date.now();
-  let doCache = 0, consultas = 0, semNota = 0, esperando = 0, semOrcamento = 0;
+  let doCache = 0, consultas = 0, semNota = 0, esperando = 0, semOrcamento = 0, falhas = 0, incompletas = 0;
 
   // O que já está em cache sai de graça (não gasta consulta nem orçamento).
   const aConsultar = [];
@@ -783,6 +799,8 @@ app.post('/nfs-batch', requireAuth, async (req, res) => {
     if (c) nfCache.delete(k);                       // venceu: reconsulta
     const visto = nfSemNota.get(k);
     if (visto && (agora - visto) < NF_COOLDOWN) { esperando++; continue; }
+    const quase = nfIncompleta.get(k);   // (A231) a nota sem número: a espera curta
+    if (quase && (agora - quase) < NF_COOLDOWN_INCOMPLETA) { esperando++; continue; }
     aConsultar.push(k);
   }
   // RODÍZIO: quem NUNCA foi consultado vai primeiro. Sem isso, com muitos pedidos
@@ -808,14 +826,17 @@ app.post('/nfs-batch', requireAuth, async (req, res) => {
         }
         if (nf && nf.erro) {
           // Falha do Bling: NÃO marca cooldown — tenta de novo na próxima rodada.
+          falhas++;
         } else if (nf && nf.numero) {
+          nfSemNota.delete(k); nfIncompleta.delete(k);
           nfGuardar(nfCache, k, { numero: nf.numero, chave: nf.chave, ts: Date.now() });
           result[k] = { numero: nf.numero, chave: nf.chave };
-        } else if (nf) {
-          // Veio parcial (sem número): o cliente não usa, então não vira cache
-          // positivo — entra no cooldown e é tentado de novo depois.
-          nfGuardar(nfSemNota, k, Date.now());
+        } else if (nf && nf.incompleta) {
+          // (A231) a nota existe e ainda sem número: o cliente não usa — espera CURTA (antes: as 2 h da ausência)
+          nfGuardar(nfIncompleta, k, Date.now());
+          incompletas++;
         } else {
+          nfIncompleta.delete(k);
           nfGuardar(nfSemNota, k, Date.now());   // Bling confirmou: ainda sem NF
           semNota++;
         }
@@ -824,7 +845,7 @@ app.post('/nfs-batch', requireAuth, async (req, res) => {
       }
     });
     console.log('✅ NFs: ' + Object.keys(result).length + '/' + ids.length +
-                ' (cache: ' + doCache + ' | consultas: ' + consultas + ' | sem NF: ' + semNota +
+                ' (cache: ' + doCache + ' | consultas: ' + consultas + ' | sem NF: ' + semNota + ' | nota sem número: ' + incompletas + ' | falha (tenta de novo): ' + falhas +
                 ' | cooldown: ' + esperando + ' | fora do orçamento: ' + semOrcamento + ')');
     res.json({ nfs: result });
   } catch (e) {

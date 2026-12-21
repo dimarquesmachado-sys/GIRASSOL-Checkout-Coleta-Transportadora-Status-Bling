@@ -30,6 +30,8 @@ const resposta = (status, corpo) => ({ ok: status >= 200 && status < 300, status
        get: null | <status> | 'rede' | 'torto' | 'ilegivel' | 'cru' | 'outro' | 'semId' (A232: outro pedido / sem o id, em Verificado),  como responde a leitura de UM pedido (null = 200, com a situacao;
                                                 'torto' = 200 sem a situacao; 'ilegivel' = 200 com um corpo que nao e JSON (a leitura do
                                                 corpo falha); 'cru' = 200 com o pedido direto, sem o envelope `data`)
+       notas: { '<id>': { id, numero?, chaveAcesso? } }, a nota vinculada no detalhe do pedido (A231); nfe: { '<idNota>': { numero, chaveAcesso } } e
+       nfeGet: null | <status> | 'ilegivel' | 'semData', a consulta da NF por id; outroPedido: true, o detalhe vem de OUTRO pedido
        patch: null | <status> | 'sem_corpo',    como responde a mudanca de situacao (null = 200, e a situacao muda; 'sem_corpo' = a
                                                 situacao muda e a resposta e 204 SEM corpo, como o Bling de verdade responde)
        cancelados: null | <status>,             como responde a LISTA dos cancelados (null = 200, os pedidos na situacao 12)
@@ -64,6 +66,15 @@ function blingDeMentira(pasta) {
       const sit = Number(u.searchParams.get('idsSituacoes'));
       return resposta(200, { data: Object.keys(st.pedidos).filter((id) => st.pedidos[id] === sit).map((id) => ({ id: Number(id), situacao: { id: sit } })) });
     }
+    /* (A231) a NF por id: st.nfe = { '<id>': { numero, chaveAcesso } }; st.nfeGet = <status> | 'ilegivel' | 'semData' */
+    let mn = /^\/nfe\/(\d+)$/.exec(cam);
+    if (mn && metodo === 'GET') {
+      if (st.nfeGet === 'ilegivel') return resposta(200, '{"data":{"id":' + mn[1] + ',"numero":"1');
+      if (st.nfeGet === 'semData') return resposta(200, { error: { type: 'X' } });
+      if (st.nfeGet) return resposta(st.nfeGet, 'teste: a nota nao veio');
+      const n = st.nfe && st.nfe[mn[1]];
+      return n ? resposta(200, { data: Object.assign({ id: Number(mn[1]) }, n) }) : resposta(404, { error: { type: 'RESOURCE_NOT_FOUND' } });
+    }
     let m = /^\/pedidos\/vendas\/(\d+)$/.exec(cam);
     if (m && metodo === 'GET') {
       if (st.demora && st.demora[m[1]]) await new Promise((r) => setTimeout(r, Number(st.demora[m[1]])));   /* (o `st` ja foi lido: responde o de quando chegou) */
@@ -75,7 +86,9 @@ function blingDeMentira(pasta) {
       if (st.get === 'cru') return resposta(200, { id: Number(m[1]), numero: 1, situacao: { id: st.pedidos[m[1]], valor: 1 } });
       if (st.get) return resposta(st.get, 'teste: o pedido nao veio');
       if (!(m[1] in st.pedidos)) return resposta(404, { error: { type: 'RESOURCE_NOT_FOUND' } });
-      return resposta(200, { data: { id: Number(m[1]), numero: 70000 + (Number(m[1]) % 1000), situacao: { id: st.pedidos[m[1]], valor: 1 } } });
+      if (st.outroPedido) return resposta(200, { data: { id: Number(m[1]) + 1, numero: 1, situacao: { id: st.pedidos[m[1]], valor: 1 } } });   /* (A231) o detalhe de OUTRO pedido */
+      const nfDele = st.notas && st.notas[m[1]];   /* (A231) a nota vinculada: { id, numero?, chaveAcesso? } — ou nada */
+      return resposta(200, { data: Object.assign({ id: Number(m[1]), numero: 70000 + (Number(m[1]) % 1000), situacao: { id: st.pedidos[m[1]], valor: 1 } }, nfDele ? { notaFiscal: nfDele } : {}) });
     }
     m = /^\/pedidos\/vendas\/(\d+)\/situacoes\/(\d+)$/.exec(cam);
     if (m && metodo === 'PATCH') {
