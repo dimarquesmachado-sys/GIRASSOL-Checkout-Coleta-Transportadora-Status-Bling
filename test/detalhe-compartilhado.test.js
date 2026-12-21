@@ -96,6 +96,11 @@ const N = 40;
   assert.deepStrictEqual(JSON.parse(vm.runInContext('JSON.stringify(packages.map(lacunaDoDetalhe))', mundo)), [false, true, false], 'a lacuna: sem NF (ou sem rastreio, ou ML sem o número da venda)');
   vm.runInContext('detectFlexML(packages, null, true)', mundo); await esperar();
   assert.deepStrictEqual(urls.splice(0), ['/bling/pedidos/vendas/1?compartilhar=1', '/bling/pedidos/vendas/2?compartilhar=1&lacuna=1', '/bling/pedidos/vendas/3?compartilhar=1'], 'a busca automática pede o compartilhado, com a lacuna marcada');
+  /* (Codex #72) depois de ler a lista, a busca manda a IDADE da lista: o servidor não serve detalhe mais velho que ela */
+  vm.runInContext('_listaLidaDesde=Date.now()-5000; detectFlexML([packages[0]], null, true)', mundo); await esperar();
+  const comIdade = urls.splice(0)[0], idade = Number((/&idade=(\d+)$/.exec(comIdade) || [])[1]);
+  assert.ok(comIdade.indexOf('/bling/pedidos/vendas/1?compartilhar=1&idade=') === 0 && idade >= 5000 && idade < 7000, 'a idade da lista vai junto: ' + comIdade);
+  vm.runInContext('_listaLidaDesde=0;', mundo);
   vm.runInContext('detectFlexML(packages, null)', mundo); await esperar();
   assert.deepStrictEqual(urls.splice(0), ['/bling/pedidos/vendas/1', '/bling/pedidos/vendas/2', '/bling/pedidos/vendas/3'], 'o completar do bipe (sem o 3º argumento) lê o Bling na hora');
   /* a busca automática de verdade (pullFromBling): a lacuna primeiro, e compartilhada */
@@ -103,6 +108,8 @@ const N = 40;
   const ini = fonte.indexOf('var mlParaDetectar='), fimT = fonte.indexOf('} else if(semTracking.length>0){', ini);
   assert.ok(ini > 0 && fimT > ini, 'os marcadores da busca automática existem');
   const trecho = fonte.slice(ini, fimT);
+  const iniP = fonte.indexOf('function pullFromBling(){'), fimP = fonte.indexOf('var btn=', iniP);
+  assert.ok(iniP > 0 && fimP > iniP && /_listaLidaDesde=Date\.now\(\);/.test(fonte.slice(iniP, fimP)), '(Codex #72) a busca automática marca o início da leitura da lista');
   assert.ok(/mlParaDetectar=mlParaDetectar\.filter\(lacunaDoDetalhe\)\.concat\(/.test(trecho) && /\}, true\);\s*$/.test(trecho), 'a busca automática ordena pela lacuna e compartilha');
   fim = true;
   console.log('ok — o detalhe do pedido dividido entre os aparelhos (Codex A233): três telas e os mesmos pedidos = uma consulta por pedido; pedidos juntos esperam a mesma; falha, ilegível e outro pedido não são guardados; a lacuna renova em 1 min, o completo em 8; o completar do bipe e o despacho leem o Bling na hora');
