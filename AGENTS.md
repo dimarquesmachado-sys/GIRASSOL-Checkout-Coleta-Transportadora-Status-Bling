@@ -129,6 +129,20 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    `index.html` (padrão `v16/06-x`), senão o navegador do galpão serve cache
    velho.
 
+## Produto em mais de um volume (21/12/2026 — regra nova, ainda não feita aqui)
+
+O GH1T (guincho) vem em **2 caixas com o mesmo EAN**. O dono decidiu: continua **1 SKU no Bling** (um custo, um estoque); o volume
+1 é o código de sempre (EAN) e **do 2º em diante o código é `SKU-parteN`** (`GH1T-parte2`…), impresso numa etiqueta nossa (ou já
+vindo do fornecedor na caixa). Quantos volumes cada produto tem fica no Mover-Pedidos (o campo **Volumes** do cadastro do Bling
+entra sozinho; o admin marca por cima) — a regra inteira e o estado de cada app:
+https://github.com/dimarquesmachado-sys/Mover-Pedidos-Aguardando-x-Atendido/blob/main/docs/PRODUTO-VOLUMES.md
+
+- **Não é o mesmo que a venda com mais de um volume** (`qtdVolumes`, a etiqueta do marketplace por volume — já tratada aqui).
+  Este é o PRODUTO que vem em caixas: a conferência que bipar produto tem que esperar o EAN **e** o `SKU-parteN` de cada volume.
+- Ler os volumes do produto pela busca do Mover-Pedidos (`/buscar-produto`: `volumes`, e `parte` quando o código é `SKU-parteN`) —
+  nunca copiar a regra. `volumes: null` = não se sabe: não conferir como se fosse 1.
+- O volume 2 bipado não soma unidade nem custo: é o mesmo produto.
+
 ## Segurança (esperado, não regredir)
 
 - Rotas de diagnóstico/admin exigem a `ADMIN_KEY` (helper `adminOk`: no header
