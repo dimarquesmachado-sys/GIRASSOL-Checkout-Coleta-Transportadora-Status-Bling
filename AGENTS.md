@@ -120,7 +120,8 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
    `uploadLotePhotos` / `enviarFotosPendentes`) antes do envio e só sai com o `ok` do servidor; o servidor só responde `ok`
    com a foto no Supabase ou no disco (`/data/fotos-pendentes`, reenviada ao Supabase em segundo plano) — nunca só na memória.
    (21/12, A223) Não há mais mapa de fotos na memória do servidor: com o Supabase fora a foto fica SÓ no disco (a única cópia,
-   nunca descartada); o primeiro envio que dá certo puxa o reenvio do disco, em rodadas seguidas até esvaziar; e o `/health`
+   nunca descartada); o primeiro envio que dá certo puxa o reenvio do disco, em rodadas seguidas até esvaziar (só enquanto as
+   fotos enviadas SAEM do disco — com a exclusão recusada, espera o reenvio periódico); e o `/health`
    mostra a fila (`fotos_pendentes`: quantas e desde quando). O envio ao Supabase tem prazo (`FOTO_SUPABASE_PRAZO_MS`).
    A foto da etiqueta é gravada pela empresa e pela identidade do bipe (`photoKey`, `chaveFotoDoBipe`), e o histórico abre a
    foto do bipe clicado (`verFotoScan(et, sid)`); o bipe antigo, sem `photoKey`, usa a chave de antes (etiqueta + dia).
