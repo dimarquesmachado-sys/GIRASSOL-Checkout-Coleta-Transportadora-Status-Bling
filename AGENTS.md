@@ -148,6 +148,14 @@ https://github.com/dimarquesmachado-sys/Mover-Pedidos-Aguardando-x-Atendido/blob
   `photo` do bipe. A câmera pausa 3 s entre um volume e outro. A foto do bipe mostra as outras (`public/08-scan-etiquetas.js`,
   `conferirVolumes`; teste em `test/bipe-exato-volumes.test.js`).
 
+- **As caixas do pedido pelo produto (22/12/2026).** O pedido de 1 GH1T (2 caixas) pode vir do Bling com 1 volume, e a lista de
+  pedidos do Bling não traz os itens. Quem lê os itens é o checkout do Mover-Pedidos, que anota as caixas de cada pedido; aqui o
+  servidor só consulta (`caixas-do-pedido.js`: `GET <BLING_RITMO_URL>/servico/pedidos-volumes`, com a `BLING_RITMO_KEY` no header —
+  a mesma do porteiro, nenhuma variável nova) e a LISTA e o DETALHE do pedido que passam pelo proxy saem com
+  `transporte.quantidadeVolumes` = o maior entre o Bling e as caixas (nunca diminui). O app não muda: pede um bipe com foto por
+  volume. Sem conseguir consultar: vale a última lista lida, e o `/health` diz (`caixas_dos_pedidos.erro`); sem nenhuma lista, o
+  pedido segue como o Bling disse. Teste: `test/caixas-do-pedido.test.js`.
+
 ## Segurança (esperado, não regredir)
 
 - Rotas de diagnóstico/admin exigem a `ADMIN_KEY` (helper `adminOk`: no header
