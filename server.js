@@ -422,6 +422,10 @@ if (NOMES_GIRASSOL.indexOf(String(RITMO_CONTA).trim().toLowerCase()) === -1) {
     'e de um perfil de lojas e situações, que ainda não existe (auditoria do Codex, A337). Tire a variável ou volte pra girassol.');
 }
 const RITMO_ATIVO = !!(RITMO_URL && RITMO_KEY);
+// 22/12/2026 — as CAIXAS de cada pedido pelos produtos de mais de um volume (uma foto por volume): consultadas no Mover-Pedidos,
+// pelo mesmo endereço e a mesma chave do porteiro. O porquê e o contrato: caixas-do-pedido.js.
+const caixasDoPedido = require('./caixas-do-pedido').criar({ fetch, url: RITMO_URL, chave: RITMO_KEY, conta: RITMO_CONTA });
+const EH_PEDIDO_DO_BLING = /^\/pedidos\/vendas(\/\d+)?$/;   // a lista e o detalhe: as duas respostas que levam os volumes do pedido
 const RITMO_TIMEOUT = 1000;      // falha aberto: não pode travar a operação
 let ritmoAvisado = false;        // loga a indisponibilidade uma vez, não a cada chamada
 let ritmoForaAte = 0;            // circuito aberto: porteiro indisponível, não insistir
@@ -634,6 +638,7 @@ app.get('/health', (req, res) => {
     fotos_pendentes: fotosPendentesNoDisco(),   // (A223) as fotos guardadas no disco esperando o Supabase (false = nenhuma)
     bling_em_pausa: blingPausado() ? blingSegundosRestantes() + 's' : false,
     porteiro_ritmo: RITMO_ATIVO ? RITMO_URL : 'desligado (sem BLING_RITMO_URL/KEY)',
+    caixas_dos_pedidos: caixasDoPedido.estado(),   // (22/12) o produto em mais de um volume: a lista lida do Mover-Pedidos (erro = não sei)
     // 28/11: a lista de pedidos cancelados no Bling que o app usa pra travar a bipagem
     pedidos_cancelados: cancelados.ids.length,
     cancelados_lidos_em: cancelados.em ? new Date(cancelados.em).toISOString() : null,
@@ -977,6 +982,7 @@ app.all('/bling/*', requireAuth, async (req, res) => {
   if (idCompartilhado) {
     try {
       const d = await detalheCompartilhado(idCompartilhado, req.query.lacuna === '1' ? DETALHE_PRAZO_LACUNA : DETALHE_PRAZO, parseInt(req.query.idade, 10));
+      if (d.status === 200) { await caixasDoPedido.garantir(); return res.status(200).json(caixasDoPedido.aplicar(d.data)); }   // (22/12) uma foto por volume
       return res.status(d.status).json(d.data);
     } catch (err) {
       if (blingPausado()) return res.status(503).json({ error: 'Bling em pausa por limite de requisições', pausaSegundos: blingSegundosRestantes() });
@@ -1044,6 +1050,8 @@ app.all('/bling/*', requireAuth, async (req, res) => {
     }
     // Bling 401 vira 502 para não confundir com erro de sessão do nosso servidor
     const statusOut = r.status === 401 ? 502 : r.status;
+    // (22/12) a lista e o detalhe do pedido: os volumes sobem pras caixas dos produtos de mais de um volume (caixas-do-pedido.js)
+    if (req.method === 'GET' && r.ok && EH_PEDIDO_DO_BLING.test(blingPath)) { await caixasDoPedido.garantir(); data = caixasDoPedido.aplicar(data); }
     res.status(statusOut).json(data);
   } catch (err) {
     if (err && err.bipeRetirado) { const v = recusaPelaRetirada(idDespacho); return res.status(v.status).json(v.corpo); }

@@ -50,6 +50,17 @@ function blingDeMentira(pasta) {
     let st; try { st = JSON.parse(ler(arq, 'utf8')); } catch (e) { st = {}; }
     st.pedidos = st.pedidos || {};
     juntar(log, JSON.stringify({ m: metodo, c: cam + (u.search || '') }) + '\n');
+    /* (22/12) O MOVER-PEDIDOS DE MENTIRA (BLING_RITMO_URL=http://mover.teste): as caixas dos pedidos — st.mover = { '<id>': caixas }
+       (a lista) | <status> | 'torto' (200 sem a lista) | nada (503). A chave vem SÓ no header (na URL: 400, como lá). O porteiro
+       (/bling-ritmo) segue fora: 503 — o servidor cai no ritmo local, como na vida real. */
+    if (u.hostname === 'mover.teste') {
+      if (cam !== '/servico/pedidos-volumes' || metodo !== 'GET' || st.mover == null) return resposta(503, 'teste: o mover fora');
+      if (u.searchParams.get('k')) return resposta(400, { ok: false });
+      if (((opc && opc.headers) || {})['x-ritmo-key'] !== 'chave-ritmo-teste') return resposta(404, { error: 'not found' });
+      if (st.mover === 'torto') return resposta(200, { ok: true });
+      if (typeof st.mover === 'number') return resposta(st.mover, 'teste: o mover com erro');
+      return resposta(200, { ok: true, conta: u.searchParams.get('conta'), pedidos: st.mover });
+    }
     if (u.hostname !== 'api.bling.com.br') return resposta(503, 'teste: sem internet');
     if (metodo === 'GET' && cam === '/situacoes/modulos') return st.situacoes ? resposta(st.situacoes, 'x') : resposta(200, { data: [{ id: 98310, nome: 'Vendas' }] });
     if (metodo === 'GET' && cam === '/situacoes/modulos/98310') return st.situacoes ? resposta(st.situacoes, 'x')
