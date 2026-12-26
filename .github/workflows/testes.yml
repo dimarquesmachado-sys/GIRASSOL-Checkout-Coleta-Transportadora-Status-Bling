@@ -3,6 +3,12 @@ on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read
+# push novo no PR cancela a rodada do anterior; na main nenhuma e cancelada (e a verificacao depois do merge)
+concurrency:
+  group: testes-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   testes:
     runs-on: ubuntu-latest
@@ -13,8 +19,11 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      # os testes de navegador (dois aparelhos): playwright fixado; com EXIGIR_NAVEGADOR=1 pular um teste e erro
       - run: npm install --no-save playwright@1.63.0
       - run: npx playwright install --with-deps chromium
       - run: npm test
         env:
           EXIGIR_NAVEGADOR: '1'
+          # 26/12 (docs/OTIMIZACAO-ACTIONS.md do Mover-Pedidos, etapa 11): seis testes de cada vez, SO aqui
+          TESTES_PARALELOS: '6'
