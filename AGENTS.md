@@ -316,7 +316,9 @@ https://github.com/dimarquesmachado-sys/Mover-Pedidos-Aguardando-x-Atendido/blob
 - Histórico (A234): o bipe entra no lote pelo `loteId`; o horário só deduz no REGISTRO ANTIGO identificado (`loteLegado`: sem `vinculo`, sem recusa, `qtd`>0, nenhum bipe ligado), com "~" e o aviso, e só pega bipe sem lote; o lote novo nasce com `vinculo:1`; o bipe que não aparece em nenhum lote mostrado vai pra seção "sem lote" mesmo com lotes no dia. O teste é `test/historico-bipe-aberto.test.js`.
 - Backup (A235): o `/admin/backup` leva `pacotesSaidos` como está no disco (`{ blingId: { em, p } }`, só códigos) — restaurar = gravar em `/data/pacotes-saidos.json`; o `em` original mantém o prazo (7 dias) e o `loadSaidos` descarta o torto ou vencido. O teste é `test/backup-pacotes-saidos.test.js`.
 - Marketplaces: Mercado Livre, Shopee, Magalu, Amazon, TikTok, Madeira Madeira.
-- Supabase Storage guarda as fotos (bucket `expedicao`).
+- Supabase Storage guarda as fotos (bucket `expedicao`). **A foto só abre com login (25/12):** as telas pedem `/photos/ver/<chave>` ao servidor
+  (`fotos-com-login.js`: o cookie `exp_foto`, que só serve pra isso), que lê o Supabase com a chave dele — nenhuma tela usa o endereço público
+  (`enderecoDaFoto` troca o que está gravado nos bipes antigos). O bucket pode ficar privado. Teste: `test/foto-so-com-login.test.js`.
 - Chamadas ao Bling precisam tolerar 429/expiração de token com retry e
   renovação — o app roda sozinho o dia todo.
 

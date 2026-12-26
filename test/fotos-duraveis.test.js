@@ -84,7 +84,7 @@ const bipe = (etq, ts) => ({ etiqueta: etq, mkt: 'ml', date: '2026-12-16', time:
   assert.strictEqual(pediu, 'scan_ETQ9_2026-12-10', 'o bipe antigo segue com a chave de antes (etiqueta + dia)');
   const hist = fs.readFileSync(path.join(PUB, '10-dia-historico-calendario.js'), 'utf8');
   assert.strictEqual((hist.match(/onclick="verFotoScan\(this\.dataset\.et,this\.dataset\.sid\)"/g) || []).length, 3, 'as 3 listas do histórico mandam a identidade do bipe');
-  assert.strictEqual((hist.match(/supaBase\+chaveFotoScan\(s\)/g) || []).length, 3, 'e mostram a foto pela chave do bipe');
+  assert.strictEqual((hist.match(/photoSrc=fotoDoBipe\(s\)/g) || []).length, 3, 'e mostram a foto pela chave do bipe (25/12: pelo servidor, com login — test/foto-so-com-login.test.js)');
 
   /* ═══ 3 — A221: as fotos do veículo: uma por vez, cada uma guardada até a confirmação dela ═══ */
   t = tela();
