@@ -188,9 +188,12 @@ const TOKEN_FILE = '/data/bling-tokens.json';
 
 function saveTokensToDisk() {
   try {
-    fs.writeFileSync(TOKEN_FILE, JSON.stringify({
+    /* 26/12/2026: grava ao lado e troca no fim — escrito por cima, uma queda no meio deixava o login do Bling pela metade (ele é de uso único) */
+    const tmp = TOKEN_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({
       accessToken, refreshToken, tokenExpires, savedAt: new Date().toISOString()
-    }));
+    }), { mode: 0o600, flush: true });
+    fs.renameSync(tmp, TOKEN_FILE);
     console.log('💾 Tokens salvos no disco:', TOKEN_FILE);
   } catch (e) {
     console.warn('⚠ Não foi possível salvar tokens no disco:', e.message);
