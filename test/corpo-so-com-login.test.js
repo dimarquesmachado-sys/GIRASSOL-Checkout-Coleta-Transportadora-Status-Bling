@@ -40,7 +40,15 @@ const MB = 1024 * 1024;
       const r = await mandar('/sync/scans', grande, h);
       assert.ok(r.st === 401 && JSON.parse(r.t).error === 'Sessão expirada.', r.st + ' ' + r.t.slice(0, 100));
     }
-    console.log('ok  sessão vencida com envio grande: o mesmo 401 "Sessão expirada" de sempre');
+    /* em pedaços, sem tamanho anunciado, e comprimido: só dá pra saber lendo — a resposta é a mesma, e a memória não sobe */
+    const emPedacos = (n, h, comprimido) => new Promise((ok) => { const q = http.request({ host: '127.0.0.1', port: porta, method: 'POST', path: '/sync/scans', headers: Object.assign({ 'content-type': 'application/json' }, comprimido ? { 'content-encoding': 'gzip' } : {}, h) }, (r) => { let t = ''; r.on('data', (d) => { t += d; }); r.on('end', () => ok({ st: r.statusCode, t })); }); q.on('error', (e) => ok({ st: 0, t: e.code }));
+      if (comprimido) return q.end(comprimido); q.write('{"a":"'); let i = 0; const mais = () => { while (i < n) { i++; if (!q.write(Buffer.alloc(64 * 1024, 120))) return q.once('drain', mais); } q.end('"}'); }; mais(); });
+    const bomba = require('zlib').gzipSync(Buffer.concat([Buffer.from('{"a":"'), Buffer.alloc(30 * MB, 120), Buffer.from('"}')]));
+    for (const [o, r] of [['270 KB', await emPedacos(5, {})], ['6 MB com a sessão vencida', await emPedacos(96, { 'x-session-token': 'vencido.mexido' })], ['30 MB comprimidos em ' + Math.round(bomba.length / 1024) + ' KB', await emPedacos(0, {}, bomba)]]) {
+      assert.ok(r.st === 401 && JSON.parse(r.t).error === 'Sessão expirada.', 'em pedaços, ' + o + ': ' + r.st + ' ' + r.t.slice(0, 100));
+    }
+    if (pid) { const p0 = rss(); await Promise.all(Array.from({ length: 12 }, () => emPedacos(640, {}))); assert.ok(rss() - p0 < 200, 'em pedaços, 12 × 40 MB: a memória subiu ' + (rss() - p0) + ' MB'); }
+    console.log('ok  sessão vencida com envio grande (com tamanho, em pedaços ou comprimido): o mesmo 401 "Sessão expirada" de sempre');
 
     /* 3 */
     const uma = await mandar('/sync/active', JSON.stringify({ ativo: true, lixo: 'x'.repeat(15 * MB) }), { 'x-session-token': tk }), semLixo = await mandar('/sync/active', JSON.stringify({ ativo: true }), { 'x-session-token': tk });

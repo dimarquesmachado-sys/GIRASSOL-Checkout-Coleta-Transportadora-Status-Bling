@@ -19,11 +19,16 @@ function criar(express, { logado }) {
 
   return function corpoSoComLogin(req, res, next) {
     if (logado(req)) return ler(deQuemEntrou, req, res, next);
-    if (!(Number(req.headers['content-length']) > SEM_LOGIN)) return ler(deFora, req, res, next);   // sem tamanho anunciado: o leitor pequeno corta no limite
-    req.body = {};
-    req.on('error', () => { /* desistiu no meio: não há a quem responder */ });
-    req.on('end', () => next());
-    req.resume();   // recebe e joga fora
+    const semCorpo = () => {   // recebe o que falta, joga fora, e segue sem corpo
+      req.body = {};
+      if (req.complete || req.readableEnded) return next();
+      req.on('error', () => { /* desistiu no meio: não há a quem responder */ });
+      req.on('end', () => next());
+      req.resume();
+    };
+    if (Number(req.headers['content-length']) > SEM_LOGIN) return semCorpo();
+    // sem tamanho anunciado (em pedaços) ou comprimido: só se descobre lendo — passou do limite, vale o mesmo (Codex #88)
+    return ler(deFora, req, res, (e) => (e && e.type === 'entity.too.large' ? semCorpo() : next(e)));
   };
 }
 
