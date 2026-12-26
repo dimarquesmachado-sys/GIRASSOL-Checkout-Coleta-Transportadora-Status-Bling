@@ -25,6 +25,9 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
     await boas('#histContent img[data-sid]', 2); await boas('#histContent img[data-idx]', 1);
     if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, 'expedicao-historico.png') });
     for (const sel of ['#histContent img[data-sid]', '#histContent img[data-idx]']) { await p.evaluate((q) => document.querySelector(q).click(), sel); await boas('.modal-img-wrap img', 1); await p.evaluate(() => closeTopModal()); await p.waitForTimeout(150); }
+    /* (Codex #79) saiu do app no mesmo navegador: o endereço da foto já vista não abre mais */
+    const abre = (pg) => pg.evaluate(async () => (await fetch('/photos/ver/scan_girassol_N')).status), p2 = await ctx.newPage(); await p2.goto(s.url + '/health');
+    assert.strictEqual(await abre(p2), 200, 'logado, abre'); await p.evaluate(() => fetch('/logout', { method: 'POST' })); assert.strictEqual(await abre(p2), 401, 'depois de sair, a foto guardada no navegador não aparece'); await p2.close();
     assert.deepStrictEqual([publicos, erros], [[], []], 'nada vai ao endereço público, e nenhum erro de script');
     console.log('ok — com o depósito fechado, o histórico, a foto do veículo e a ampliada aparecem no celular, sem entrar de novo e sem o endereço público');
   } finally { await b.close(); await s.parar(); fs.rmSync(pasta, { recursive: true, force: true }); }

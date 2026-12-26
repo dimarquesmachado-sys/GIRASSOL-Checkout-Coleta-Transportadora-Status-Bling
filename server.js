@@ -102,7 +102,8 @@ function requireAuth(req, res, next) {
   const user = verifyToken(req.headers['x-session-token']);
   if (!user) return res.status(401).json({ error: 'Sessão expirada.' });
   req.user = user;
-  if (cookieFoto.usuario(req) !== user) cookieFoto.dar(req, res, user, validadeDoToken(req.headers['x-session-token']));   // 25/12: pra ver as fotos (fotos-com-login.js)
+  // 25/12: o cookie pra ver as fotos (fotos-com-login.js). Por aqui passa TUDO (bipe, lote, despacho): se ele falhar, falta a foto — nunca a rota
+  try { if (cookieFoto.usuario(req) !== user) cookieFoto.dar(req, res, user, validadeDoToken(req.headers['x-session-token'])); } catch (e) { console.error('cookie da foto:', e.message); }
   next();
 }
 
@@ -685,7 +686,7 @@ app.post('/login', (req, res) => {
 
   tentativasLogin.delete(chave); // acertou: zera o contador
   const token = generateToken(usuario);
-  cookieFoto.dar(req, res, usuario, validadeDoToken(token));
+  try { cookieFoto.dar(req, res, usuario, validadeDoToken(token)); } catch (e) { console.error('cookie da foto:', e.message); }   // (sem a foto, mas entra)
   res.json({ token, usuario });
 });
 
@@ -2518,7 +2519,16 @@ async function supabaseGet(fileName) {
   return CAMINHO_FOTO + '/' + encodeURIComponent(fileName);   // 25/12: o endereço DAQUI, com login — não mais o público do Supabase
 }
 // → { buf } | { status: 404 } (não existe) | { status: 502 } (o Supabase não respondeu: não é "não existe")
+// (o dono, 25/12: "Expedição não pode falhar em hipótese alguma!") as fotos agora passam por este servidor, o mesmo da bipagem: no máximo
+// FOTOS_JUNTAS por vez vindo do Supabase; as outras esperam a vez, e nenhuma rota da operação entra nessa fila
+const FOTOS_JUNTAS = 4;
+let _fotosVindo = 0; const _fotosEspera = [];
 async function bytesDaFoto(fileName) {
+  if (_fotosVindo >= FOTOS_JUNTAS) await new Promise((vai) => _fotosEspera.push(vai)); else _fotosVindo++;
+  try { return await buscarFoto(fileName); }
+  finally { const proxima = _fotosEspera.shift(); if (proxima) proxima(); else _fotosVindo--; }   // (a vez passa direto pra próxima)
+}
+async function buscarFoto(fileName) {
   const doDisco = fotoNoDisco(fileName);
   if (doDisco) return { buf: Buffer.from(doDisco.replace(/^data:image\/\w+;base64,/, ''), 'base64') };
   if (!SUPABASE_URL || !SUPABASE_KEY) return { status: 404 };
@@ -3046,12 +3056,17 @@ app.get(CAMINHO_FOTO + '/:key', async (req, res) => {
   if (!cookieFoto.usuario(req) && !verifyToken(req.headers['x-session-token'])) return res.status(401).json({ error: 'Sessão expirada.' });
   res.setHeader('Cache-Control', 'no-store');   // erro não fica guardado
   if (!chaveFotoValida(req.params.key)) return res.status(400).json({ error: 'chave da foto inválida' });
+  // (Codex #79) o navegador guarda a foto, mas PERGUNTA a cada uso (no-cache): saiu do app, a pergunta volta 401 e a foto guardada não
+  // aparece. Não é `no-store` porque o Histórico se redesenha a cada 30 s: a foto guardada há menos de 1 h responde 304, sem baixar de novo.
+  const marca = /^(?:W\/)?"foto-(\d{13})"$/.exec(String(req.headers['if-none-match'] || '')), idade = marca ? Date.now() - Number(marca[1]) : -1;
+  if (idade >= 0 && idade < 3600000) { res.setHeader('Cache-Control', 'private, no-cache'); res.setHeader('ETag', 'W/"foto-' + marca[1] + '"'); return res.status(304).end(); }
   const f = await bytesDaFoto(req.params.key);
+  if (res.destroyed) return;   // (a tela já saiu)
   if (!f.buf) return res.status(f.status).json({ error: f.status === 404 ? 'Foto não encontrada' : 'O depósito das fotos não respondeu' });
   const tipo = tipoDaFoto(f.buf);
   if (!tipo) return res.status(415).json({ error: 'O arquivo guardado não é uma imagem' });
   res.setHeader('Content-Type', tipo); res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('Cache-Control', 'private, no-cache'); res.setHeader('ETag', 'W/"foto-' + Date.now() + '"');
   res.end(f.buf);
 });
 
@@ -3076,7 +3091,7 @@ app.get('/photos/lote/:loteId/:idx', requireAuth, async (req, res) => {
   const key = 'lote_'+req.params.loteId+'_'+req.params.idx;
   const photo = await supabaseGet(key);
   if(!photo) return res.status(404).json({ error: 'Foto não encontrada' });
-  if(photo.startsWith(CAMINHO_FOTO)) return res.json({ url: photo });
+  if(photo.startsWith(CAMINHO_FOTO)) return res.json({ url: photo, photo });   // (`photo`: a tela antiga, ainda aberta num celular, só aceita `url` que começa com http)
   res.json({ photo });
 });
 
