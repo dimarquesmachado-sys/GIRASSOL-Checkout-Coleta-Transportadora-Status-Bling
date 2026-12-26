@@ -19,7 +19,7 @@ const mundo = { console: { log() {}, warn() {}, error() {} }, navigator: {}, loc
 mundo.window = mundo; vm.createContext(mundo);
 for (const f of ['01-constantes.js', '02-state.js', '03-storage-helpers-som.js', '10-dia-historico-calendario.js']) vm.runInContext(fs.readFileSync(path.join(PUB, f), 'utf8'), mundo, { filename: f });
 const f12 = fs.readFileSync(path.join(PUB, '12-sync-init.js'), 'utf8');
-for (const nome of ['chaveFotoAntiga', 'chaveFotoScan']) {   /* (as duas funções do 12, de verdade, sem o resto do arquivo) */
+for (const nome of ['chaveFotoAntiga', 'chaveFotoScan', 'fotoDoServidor', 'enderecoDaFoto', 'fotoDoBipe']) {   /* (as funções do 12, de verdade, sem o resto do arquivo) */
   const i = f12.indexOf('function ' + nome + '('); assert.ok(i >= 0, 'achei ' + nome);
   const fim = f12.indexOf('\nfunction ', i + 1); vm.runInContext(f12.slice(i, fim), mundo);
 }

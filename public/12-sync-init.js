@@ -17,6 +17,15 @@ function chaveFotoDoBipe(s){
 }
 function chaveFotoAntiga(s){ return 'scan_'+(s&&s.etiqueta)+'_'+(s&&s.date); }
 function chaveFotoScan(s){ return (s&&s.photoKey)||chaveFotoAntiga(s); }
+// 25/12/2026 — a foto sai pelo NOSSO servidor, com o login (antes: o endereço público do Supabase, que abria sem login). O bipe antigo
+// tem o endereço público gravado nele: a chave é tirada de lá. O que não é endereço de foto (a foto em si, base64) fica como está.
+function fotoDoServidor(key){ return '/photos/ver/'+encodeURIComponent(key); }
+function enderecoDaFoto(u){
+  var m=/^https?:\/\/[^\/]+\/storage\/v1\/object\/public\/expedicao\/([^\/?#]+)/.exec(String(u||''));
+  if(!m) return u||'';
+  try{ return fotoDoServidor(decodeURIComponent(m[1])); }catch(e){ return fotoDoServidor(m[1]); }
+}
+function fotoDoBipe(s){ return enderecoDaFoto(s.photo||s.photoUrl)||fotoDoServidor(chaveFotoScan(s)); }
 // o armazenamento da fila: IndexedDB (cabe muita foto) — sem ele (navegador antigo, aba privada), o localStorage; e a foto que nem
 // assim gravou fica numa lista em MEMÓRIA, que entra nos envios e tenta gravar de novo a cada vez (PR #50, Codex: antes ela tinha
 // uma tentativa só). Quem pede o banco enquanto ele ainda está abrindo ESPERA a abertura (antes recebia "sem banco" e a foto ia
@@ -157,8 +166,8 @@ function getPhotoFromServer(key, cb){
   .then(function(r){return r.ok?r.json():null;})
   .then(function(d){
     if(!d) return cb(null);
-    // Supabase retorna URL pública; memória retorna base64
-    cb(d.url||d.photo||null);
+    // o endereço dela no servidor, ou a foto em si (a que ainda está no disco dele)
+    cb(enderecoDaFoto(d.url||d.photo)||null);
   })
   .catch(function(){cb(null);});
 }
