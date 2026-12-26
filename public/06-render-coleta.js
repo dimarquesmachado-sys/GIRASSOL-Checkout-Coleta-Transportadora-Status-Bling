@@ -299,7 +299,7 @@ function renderPkgList(){
     var fotoHtml='';
     if(ativo){
       if(scanItem&&scanItem.photo){
-        fotoHtml='<img class="pkg-photo" src="'+scanItem.photo+'" data-et="'+p.etiqueta+'" onclick="verFotoScan(this.dataset.et)" title="Ver foto da etiqueta">';
+        fotoHtml='<img class="pkg-photo" src="'+enderecoDaFoto(scanItem.photo)+'" data-et="'+p.etiqueta+'" onclick="verFotoScan(this.dataset.et)" title="Ver foto da etiqueta">';
       } else {
         fotoHtml='<div class="pkg-photo-placeholder" title="Sem foto">📷</div>';
       }

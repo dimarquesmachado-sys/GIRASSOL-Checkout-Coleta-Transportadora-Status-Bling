@@ -120,6 +120,14 @@ const semInternet0 = process.env.EXPEDICAO_TESTE_INTERNET_PENDURA === '1' ? func
    registra o que ele recebeu ({ modo, recebidos: [nome] }) — o teste muda o modo no meio */
 const supabaseDeMentira = (arq) => async function (url, opc) {
   const m = /\/storage\/v1\/object\/[^/]+\/([^?]+)$/.exec(String(url));
+  /* (25/12) a LEITURA, com o depósito FECHADO: só com a chave do servidor; st.fotos = { '<nome>': base64 }; o que não existe é 400 com o 404 dentro, como o Storage */
+  if (m && String((opc && opc.method) || 'GET').toUpperCase() === 'GET') {
+    const st = JSON.parse(fs.readFileSync(arq, 'utf8'));
+    if (st.modo === 'pendura') return new Promise(() => {});
+    if (st.modo !== 'aceita') return resposta(503, 'teste: supabase fora');
+    if (((opc && opc.headers) || {}).Authorization !== 'Bearer ' + process.env.SUPABASE_KEY || !(st.fotos || {})[m[1]]) return resposta(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+    return Object.assign(resposta(200, ''), { buffer: async () => Buffer.from(st.fotos[m[1]], 'base64') });
+  }
   if (!m || String((opc && opc.method) || 'GET').toUpperCase() !== 'POST') return semInternet0(url, opc);
   const st = JSON.parse(fs.readFileSync(arq, 'utf8'));
   if (st.modo === 'pendura') return new Promise(() => {});

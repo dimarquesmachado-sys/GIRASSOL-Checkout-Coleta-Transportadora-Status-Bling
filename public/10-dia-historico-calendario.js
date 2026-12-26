@@ -168,7 +168,6 @@ function renderDia(){
       var fotosReaisD=(l.fotosVeiculo||[]).filter(function(f){return f&&String(f).length>20;});
       var qtdFotosD=(l.fotosVeiculo&&l.fotosVeiculo.length)||0;
       if(qtdFotosD>0){
-        var supaBaseD='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
         html+='<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">';
         if(fotosReaisD.length>0){
           fotosReaisD.forEach(function(f,idx){
@@ -176,7 +175,7 @@ function renderDia(){
           });
         } else {
           for(var fiD=0;fiD<qtdFotosD;fiD++){
-            html+='<img src="'+supaBaseD+'lote_'+l.id+'_'+fiD+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+l.id+'\','+fiD+')" onerror="this.outerHTML=\'<div style=&quot;width:60px;height:60px;border-radius:6px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:18px&quot;>🚛</div>\'" alt="foto">';
+            html+='<img loading="lazy" src="'+fotoDoServidor('lote_'+l.id+'_'+fiD)+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+l.id+'\','+fiD+')" onerror="this.outerHTML=\'<div style=&quot;width:60px;height:60px;border-radius:6px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:18px&quot;>🚛</div>\'" alt="foto">';
           }
         }
         html+='</div>';
@@ -224,7 +223,7 @@ function verFotoLote(loteId,idx){
   apiFetch('/photos/lote/'+encodeURIComponent(loteId)+'/'+idx)
   .then(function(r){return r.ok?r.json():null;})
   .then(function(d){
-    if(d&&d.url&&d.url.startsWith('http')){
+    if(d&&d.url){
       // Testa se a URL realmente existe no Supabase antes de abrir
       var img=new Image();
       img.onload=function(){_showLotePhotoModal(d.url);};
@@ -597,10 +596,9 @@ function renderHistContent(){
       var mktInfo=MKT[s.mkt]||{icon:'📦'};
       var pkg=pkgPorEtiqueta()[s.etiqueta]||null;
       var nf=pkg&&pkg.nf?pkg.nf:''; var numLoja=pkg&&pkg.numLoja?pkg.numLoja:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
-      var supaBase='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
-      var photoSrc=s.photo||(s.photoUrl?s.photoUrl:(supaBase+chaveFotoScan(s)));   /* (A222) a foto DESTE bipe */
+      var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
       html+='<div class="hist-pkg">';
-      html+='<img src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+      html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
       html+='<div class="hist-pkg-info">';
       if(nf) html+='<div style="font-size:12px;font-weight:700;color:var(--gr);font-family:var(--mono)">'+highlight('NF '+nf,q)+'</div>';
       html+='<div class="hist-pkg-num">'+mktInfo.icon+' '+highlight(s.numero,q)+'</div>';
@@ -616,7 +614,6 @@ function renderHistContent(){
     if(lotes.length>0){
       lotes.forEach(function(l){
         var info=MKT[l.mkt]||{icon:'📦',n:l.mkt};
-        var supaBase='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
         var fotosReaisLote=(l.fotosVeiculo||[]).filter(function(f){return f&&String(f).length>20;});
         var qtdFotosLote=(l.fotosVeiculo&&l.fotosVeiculo.length)||0;
         var vinc=getScansDaLote(l,pkgScans,lotes), lotePkgs=vinc.lista;
@@ -650,7 +647,7 @@ function renderHistContent(){
         } else if(qtdFotosLote>0){
           // Lote recebido por sync (fotos viraram strings vazias) — busca do Supabase
           for(var fi=0;fi<qtdFotosLote;fi++){
-            html+='<img src="'+supaBase+'lote_'+l.id+'_'+fi+'" data-id="'+l.id+'" data-idx="'+fi+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" onerror="this.outerHTML=\'<div style=&quot;width:80px;height:80px;border-radius:8px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:20px&quot;>🚛</div>\'" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
+            html+='<img loading="lazy" src="'+fotoDoServidor('lote_'+l.id+'_'+fi)+'" data-id="'+l.id+'" data-idx="'+fi+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" onerror="this.outerHTML=\'<div style=&quot;width:80px;height:80px;border-radius:8px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:20px&quot;>🚛</div>\'" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
           }
         }
         html+='</div>';
@@ -661,9 +658,9 @@ function renderHistContent(){
           lotePkgs.forEach(function(s){
             var pkg=pkgPorEtiqueta()[s.etiqueta]||null;
             var nf=pkg&&pkg.nf?pkg.nf:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
-            var photoSrc=s.photo||(s.photoUrl?s.photoUrl:(supaBase+chaveFotoScan(s)));   /* (A222) a foto DESTE bipe */
+            var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
             html+='<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--b1)">';
-            html+='<img src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" style="width:48px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+            html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" style="width:48px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
             html+='<div style="flex:1;min-width:0">';
             if(nf) html+='<div style="font-size:11px;font-weight:700;color:var(--gr);font-family:var(--mono)">NF '+nf+'</div>';
             html+='<div style="font-size:13px;font-weight:700">'+s.numero+'</div>';
@@ -686,10 +683,9 @@ function renderHistContent(){
         var mktInfo=MKT[s.mkt]||{icon:'📦'};
         var pkg=pkgPorEtiqueta()[s.etiqueta]||null;
         var nf=pkg&&pkg.nf?'NF '+pkg.nf:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
-        var supaBase='https://wexikjzztxpfdbzjfnxl.supabase.co/storage/v1/object/public/expedicao/';
-        var photoSrc=s.photo||(s.photoUrl?s.photoUrl:(supaBase+chaveFotoScan(s)));   /* (A222) a foto DESTE bipe */
+        var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
         html+='<div class="hist-pkg">';
-        html+='<img src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+        html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
         html+='<div class="hist-pkg-info">';
         if(nf) html+='<div style="font-size:12px;font-weight:700;color:var(--gr);font-family:var(--mono)">'+nf+'</div>';
         html+='<div class="hist-pkg-num">'+mktInfo.icon+' '+s.numero+'</div>';

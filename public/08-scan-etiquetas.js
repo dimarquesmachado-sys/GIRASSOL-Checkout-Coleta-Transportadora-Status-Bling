@@ -566,7 +566,7 @@ function verFotoScan(etiqueta,sid){
     }
   }
   // Tenta buscar foto: 1) localStorage, 2) servidor
-  var localPhoto=scanItem&&scanItem.photo?scanItem.photo:null;
+  var localPhoto=scanItem&&scanItem.photo?enderecoDaFoto(scanItem.photo):null;   // (25/12) o bipe antigo trazia o endereço público aqui
   var scanDate=scanItem?scanItem.date:today;
   if(!localPhoto){
     // Busca no servidor
