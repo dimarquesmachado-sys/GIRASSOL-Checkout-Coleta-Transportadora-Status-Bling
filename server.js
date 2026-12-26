@@ -3051,8 +3051,7 @@ app.get(CAMINHO_FOTO + '/:key', async (req, res) => {
   const tipo = tipoDaFoto(f.buf);
   if (!tipo) return res.status(415).json({ error: 'O arquivo guardado não é uma imagem' });
   res.setHeader('Content-Type', tipo); res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, max-age=3600');
-  res.end(f.buf);
+  res.end(f.buf);   // Cache-Control: no-store (já posto acima) — depois do logout o navegador não reabre a foto do cache
 });
 
 // ─── Upload de fotos do veículo (lote) ─────────────────────────────────────

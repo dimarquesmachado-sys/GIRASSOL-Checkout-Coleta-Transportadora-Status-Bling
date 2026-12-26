@@ -27,7 +27,7 @@ const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('a
     /* 1 e 2 */
     assert.ok(/^exp_foto=[\w-]+\.[\w-]+; Path=\/photos\/ver; Max-Age=(86400|86399); HttpOnly; SameSite=Strict; Secure$/.test(linha), linha);
     let r = await ver('scan_girassol_A', { cookie: ck });
-    assert.ok(r.st === 200 && r.b.equals(JPG) && r.h.get('content-type') === 'image/jpeg' && r.h.get('x-content-type-options') === 'nosniff' && /^private/.test(r.h.get('cache-control')), 'logado vê a foto: ' + r.st);
+    assert.ok(r.st === 200 && r.b.equals(JPG) && r.h.get('content-type') === 'image/jpeg' && r.h.get('x-content-type-options') === 'nosniff' && r.h.get('cache-control') === 'no-store', 'logado vê a foto: ' + r.st);
     assert.strictEqual((await ver('lote_ml_1_0', { cookie: 'outro=1; ' + ck })).h.get('content-type'), 'image/png', 'a do veículo também');
     assert.strictEqual((await ver('scan_girassol_A', { 'x-session-token': tk })).st, 200, 'a sessão no cabeçalho também vale');
     const segredo = 'segredo-do-teste', falso = (exp, seg) => { let v = ''; criar({ segredo: seg }).dar({ headers: {} }, { append: (_, x) => { v = x.split(';')[0]; } }, 'ana', exp); return v; };
