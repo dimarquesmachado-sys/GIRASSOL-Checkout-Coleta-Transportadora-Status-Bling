@@ -118,16 +118,18 @@ function blingDeMentira(pasta) {
 const semInternet0 = process.env.EXPEDICAO_TESTE_INTERNET_PENDURA === '1' ? function () { return new Promise(() => {}); } : async function () { return resposta(503, 'teste: sem internet'); };
 /* (A223) EXPEDICAO_TESTE_SUPABASE=<arquivo>: o Storage do Supabase de mentira. O arquivo diz o modo ('falha' | 'aceita' | 'pendura') e
    registra o que ele recebeu ({ modo, recebidos: [nome] }) — o teste muda o modo no meio */
-let emCurso = 0, maximo = 0;
+let emCurso = 0, maximo = 0, pedidas = 0;
 const supabaseDeMentira = (arq) => async function (url, opc) {
   const m = /\/storage\/v1\/object\/[^/]+\/([^?]+)$/.exec(String(url));
   /* (25/12) a LEITURA, com o depósito FECHADO: só com a chave do servidor; st.fotos = { '<nome>': base64 }; o que não existe é 400 com o 404 dentro, como o Storage */
   if (m && String((opc && opc.method) || 'GET').toUpperCase() === 'GET') {
-    const st = JSON.parse(fs.readFileSync(arq, 'utf8'));
-    if (st.modo === 'pendura') return new Promise(() => {});
+    const st = JSON.parse(fs.readFileSync(arq, 'utf8')), sinal = opc && opc.signal;
+    /* (quantas leituras vivas ao mesmo tempo, e quantas foram pedidas: a que não é CANCELADA continua viva) */
+    emCurso++; maximo = Math.max(maximo, emCurso); pedidas++; fs.writeFileSync(arq + '.leituras', JSON.stringify({ maximo, pedidas }));
+    const cancelada = new Promise((_, nao) => { if (sinal) sinal.addEventListener('abort', () => nao(new Error('The user aborted a request.'))); });
+    try { await Promise.race([cancelada, st.modo === 'pendura' ? new Promise(() => {}) : new Promise((r) => setTimeout(r, st.demora || 0))]); } finally { emCurso--; }
     if (st.modo !== 'aceita') return resposta(503, 'teste: supabase fora');
     if (((opc && opc.headers) || {}).Authorization !== 'Bearer ' + process.env.SUPABASE_KEY || !(st.fotos || {})[m[1]]) return resposta(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
-    if (st.demora) { emCurso++; maximo = Math.max(maximo, emCurso); await new Promise((r) => setTimeout(r, st.demora)); emCurso--; fs.writeFileSync(arq + '.maximo', String(maximo)); }   /* (quantas leituras ao mesmo tempo) */
     return Object.assign(resposta(200, ''), { buffer: async () => Buffer.from(st.fotos[m[1]], 'base64') });
   }
   if (!m || String((opc && opc.method) || 'GET').toUpperCase() !== 'POST') return semInternet0(url, opc);

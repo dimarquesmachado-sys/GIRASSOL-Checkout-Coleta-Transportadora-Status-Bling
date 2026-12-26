@@ -7,25 +7,40 @@
    O <img> não manda o cabeçalho da sessão (x-session-token); por isso o login vai também num COOKIE que só serve pra ver foto:
      · assinado com o segredo da sessão, mas de OUTRO jeito: não vale como sessão, nem a sessão vale como ele;
      · HttpOnly e SameSite=Strict, só no caminho /photos/ver, e vence junto com a sessão;
-     · nasce em qualquer resposta a quem já está logado (requireAuth): a tela que estava aberta não precisa entrar de novo. */
+     · nasce no login, no /me (toda abertura do app) e quando a tela pede o endereço de uma foto: quem já estava logado não entra de novo.
+       As rotas da operação (bipe, lote, despacho, sincronização) NÃO passam por aqui — ficam como sempre foram;
+     · é DAQUELA sessão: saiu do app, os cookies dela deixam de valer, inclusive o de uma resposta que chegou depois do "Sair" (Codex #79). */
 const crypto = require('crypto');
 const NOME = 'exp_foto', CAMINHO = '/photos/ver';
 
 function criar({ segredo, agora = Date.now }) {
   const assinar = (p) => crypto.createHmac('sha256', segredo).update('foto.' + p).digest('base64url');
   const igual = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
-  /* → o usuário, ou null (sem cookie, mexido, vencido) */
+  const daSessao = (tok) => crypto.createHash('sha256').update(String(tok)).digest('base64url').slice(0, 22);
+  const sairam = new Map();   /* a sessão de quem saiu → quando ela venceria (só em memória: a resposta atrasada não sobrevive a um reinício) */
+  /* → o usuário, ou null (sem cookie, mexido, vencido, ou de uma sessão que saiu) */
   function usuario(req) {
     const m = new RegExp('(?:^|;\\s*)' + NOME + '=([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)(?:;|$)').exec(String(req.headers.cookie || ''));
     if (!m || !igual(m[2], assinar(m[1]))) return null;
-    try { const d = JSON.parse(Buffer.from(m[1], 'base64url').toString()); return d.exp > agora() && d.u ? d.u : null; } catch (e) { return null; }
+    try { const d = JSON.parse(Buffer.from(m[1], 'base64url').toString()); return d.exp > agora() && d.u && !sairam.has(d.s) ? d.u : null; } catch (e) { return null; }
   }
   const seguro = (req) => (req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' ? '; Secure' : '');
-  function dar(req, res, u, exp) {
-    const p = Buffer.from(JSON.stringify({ u, exp })).toString('base64url'), seg = Math.max(0, Math.floor((exp - agora()) / 1000));
-    res.append('Set-Cookie', NOME + '=' + p + '.' + assinar(p) + '; Path=' + CAMINHO + '; Max-Age=' + seg + '; HttpOnly; SameSite=Strict' + seguro(req));
+  /* sem o cookie falta a FOTO, nunca o login nem a resposta: erro aqui é dito no log e a rota segue */
+  function dar(req, res, tok) {
+    try {
+      const { u, exp } = JSON.parse(Buffer.from(String(tok).split('.')[0], 'base64url').toString());   /* (o token já conferido por quem chama) */
+      const p = Buffer.from(JSON.stringify({ u, exp, s: daSessao(tok) })).toString('base64url'), seg = Math.max(0, Math.floor((exp - agora()) / 1000));
+      res.append('Set-Cookie', NOME + '=' + p + '.' + assinar(p) + '; Path=' + CAMINHO + '; Max-Age=' + seg + '; HttpOnly; SameSite=Strict' + seguro(req));
+    } catch (e) { console.error('cookie da foto:', e.message); }
   }
-  function tirar(req, res) { res.append('Set-Cookie', NOME + '=; Path=' + CAMINHO + '; Max-Age=0; HttpOnly; SameSite=Strict' + seguro(req)); }
+  /* `tok`: a sessão que saiu, só se ela é de verdade (quem chama confere) */
+  function tirar(req, res, tok) {
+    try {
+      for (const [k, exp] of sairam) if (exp <= agora()) sairam.delete(k);
+      if (tok) sairam.set(daSessao(tok), JSON.parse(Buffer.from(String(tok).split('.')[0], 'base64url').toString()).exp);
+      res.append('Set-Cookie', NOME + '=; Path=' + CAMINHO + '; Max-Age=0; HttpOnly; SameSite=Strict' + seguro(req));
+    } catch (e) { console.error('cookie da foto:', e.message); }
+  }
   return { usuario, dar, tirar };
 }
 

@@ -90,7 +90,6 @@ function verifyToken(tok) {
 // 25/12/2026 — as fotos só com login: o cookie que o <img> manda (fotos-com-login.js) vence junto com a sessão
 const { criar: criarCookieFoto, tipoDaFoto, CAMINHO: CAMINHO_FOTO } = require('./fotos-com-login.js');
 const cookieFoto = criarCookieFoto({ segredo: SESSION_SECRET });
-const validadeDoToken = (tok) => JSON.parse(Buffer.from(String(tok).split('.')[0], 'base64url').toString()).exp;   // só depois do verifyToken
 
 function requireAuth(req, res, next) {
   // Sem USERS configurada não existe usuário válido — nem para tokens que já
@@ -102,8 +101,6 @@ function requireAuth(req, res, next) {
   const user = verifyToken(req.headers['x-session-token']);
   if (!user) return res.status(401).json({ error: 'Sessão expirada.' });
   req.user = user;
-  // 25/12: o cookie pra ver as fotos (fotos-com-login.js). Por aqui passa TUDO (bipe, lote, despacho): se ele falhar, falta a foto — nunca a rota
-  try { if (cookieFoto.usuario(req) !== user) cookieFoto.dar(req, res, user, validadeDoToken(req.headers['x-session-token'])); } catch (e) { console.error('cookie da foto:', e.message); }
   next();
 }
 
@@ -686,18 +683,19 @@ app.post('/login', (req, res) => {
 
   tentativasLogin.delete(chave); // acertou: zera o contador
   const token = generateToken(usuario);
-  try { cookieFoto.dar(req, res, usuario, validadeDoToken(token)); } catch (e) { console.error('cookie da foto:', e.message); }   // (sem a foto, mas entra)
+  cookieFoto.dar(req, res, token);
   res.json({ token, usuario });
 });
 
 app.post('/logout', (req, res) => {
   // Sessão stateless: não há estado no servidor para remover.
   // O cliente apaga o token do localStorage; o token expira sozinho em 24h.
-  cookieFoto.tirar(req, res);
+  const tok = req.headers['x-session-token'];
+  cookieFoto.tirar(req, res, verifyToken(tok) ? tok : null);
   res.json({ ok: true });
 });
 
-app.get('/me', requireAuth, (req, res) => res.json({ usuario: req.user }));
+app.get('/me', requireAuth, (req, res) => { cookieFoto.dar(req, res, req.headers['x-session-token']); res.json({ usuario: req.user }); });
 
 
 // ── NF do pedido pelo VÍNCULO REAL (11/08) ──────────────────────────────────
@@ -2519,32 +2517,36 @@ async function supabaseGet(fileName) {
   return CAMINHO_FOTO + '/' + encodeURIComponent(fileName);   // 25/12: o endereço DAQUI, com login — não mais o público do Supabase
 }
 // → { buf } | { status: 404 } (não existe) | { status: 502 } (o Supabase não respondeu: não é "não existe")
-// (o dono, 25/12: "Expedição não pode falhar em hipótese alguma!") as fotos agora passam por este servidor, o mesmo da bipagem: no máximo
-// FOTOS_JUNTAS por vez vindo do Supabase; as outras esperam a vez, e nenhuma rota da operação entra nessa fila
-const FOTOS_JUNTAS = 4;
-let _fotosVindo = 0; const _fotosEspera = [];
-async function bytesDaFoto(fileName) {
-  if (_fotosVindo >= FOTOS_JUNTAS) await new Promise((vai) => _fotosEspera.push(vai)); else _fotosVindo++;
-  try { return await buscarFoto(fileName); }
-  finally { const proxima = _fotosEspera.shift(); if (proxima) proxima(); else _fotosVindo--; }   // (a vez passa direto pra próxima)
-}
-async function buscarFoto(fileName) {
+// (o dono, 25/12: "Expedição não pode falhar em hipótese alguma!") as fotos agora passam por este servidor, o mesmo da bipagem. Por isso:
+//  · no máximo FOTOS_JUNTAS leituras ao mesmo tempo; as outras esperam a vez, e nenhuma rota da operação entra nessa fila;
+//  · cada pedido de foto tem um prazo SÓ, contando a espera: o Supabase lento não deixa pedido pendurado ocupando a conexão do celular;
+//  · o prazo CANCELA a leitura (Codex #79): a vaga só passa adiante com a transferência encerrada;
+//  · estourou o prazo, por FOTOS_FOLGA_MS as fotos respondem "não veio" na hora, sem insistir (só se a leitura teve ao menos metade
+//    do prazo: a que gastou o tempo na fila não prova que o Supabase está fora).
+const FOTOS_JUNTAS = 4, FOTOS_FOLGA_MS = 15000;
+let _fotosVindo = 0, _fotosForaAte = 0; const _fotosEspera = [];
+function soltarVaga() { const proxima = _fotosEspera.shift(); if (proxima) proxima(); else _fotosVindo--; }   // (a vez passa direto pra próxima)
+async function bytesDaFoto(fileName, desistiu) {
   const doDisco = fotoNoDisco(fileName);
   if (doDisco) return { buf: Buffer.from(doDisco.replace(/^data:image\/\w+;base64,/, ''), 'base64') };
   if (!SUPABASE_URL || !SUPABASE_KEY) return { status: 404 };
-  let prazo;
+  if (Date.now() < _fotosForaAte) return { status: 502 };
+  const prazo = Number(process.env.FOTO_LEITURA_PRAZO_MS) || 8000, fim = Date.now() + prazo;
+  // (a fila não precisa de relógio: quem ocupa a vaga chegou ANTES, então o prazo dele, que a solta, vence antes do de quem espera)
+  if (_fotosVindo >= FOTOS_JUNTAS) await new Promise((ok) => _fotosEspera.push(ok)); else _fotosVindo++;
+  const corte = new AbortController(), resta = fim - Date.now(); let venceu = false;
+  const t = setTimeout(() => { venceu = true; corte.abort(); }, Math.max(1, resta));
   try {
-    return await Promise.race([
-      (async () => {
-        const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, { headers: { 'Authorization': `Bearer ${SUPABASE_KEY}` } });
-        if (r.ok) return { buf: await r.buffer() };
-        const txt = await r.text().catch(() => '');
-        return { status: r.status === 404 || (r.status === 400 && /not.?found|"404"/i.test(txt)) ? 404 : 502 };   // (o Storage responde 400 com o 404 dentro)
-      })(),
-      new Promise((_, nao) => { prazo = setTimeout(() => nao(new Error('Supabase sem resposta no prazo')), Number(process.env.FOTO_SUPABASE_PRAZO_MS) || 30000); }),
-    ]);
-  } catch (e) { console.error('Foto ' + fileName + ' não veio do Supabase:', e.message); return { status: 502 }; }
-  finally { clearTimeout(prazo); }
+    if (desistiu() || Date.now() < _fotosForaAte) return { status: 502 };
+    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, { headers: { 'Authorization': `Bearer ${SUPABASE_KEY}` }, signal: corte.signal });
+    if (r.ok) return { buf: await r.buffer() };
+    const txt = await r.text().catch(() => '');
+    return { status: r.status === 404 || (r.status === 400 && /not.?found|"404"/i.test(txt)) ? 404 : 502 };   // (o Storage responde 400 com o 404 dentro)
+  } catch (e) {
+    if (venceu && resta >= prazo / 2) _fotosForaAte = Date.now() + FOTOS_FOLGA_MS;
+    console.error('Foto ' + fileName + ' não veio do Supabase:', venceu ? 'sem resposta no prazo' : e.message);
+    return { status: 502 };
+  } finally { clearTimeout(t); soltarVaga(); }
 }
 
 // Estado de quem está fazendo expedição agora
@@ -3043,6 +3045,7 @@ app.post('/photos/scan', requireAuth, async (req, res) => {
 });
 
 app.get('/photos/scan/:key', requireAuth, async (req, res) => {
+  cookieFoto.dar(req, res, req.headers['x-session-token']);   // quem recebe o endereço da foto pode abri-la
   const photo = await supabaseGet(req.params.key);
   if(!photo) return res.status(404).json({ error: 'Foto não encontrada' });
   // o endereço da foto aqui no servidor (25/12, só com login) — ou a foto em si, a que ainda está no disco
@@ -3060,7 +3063,7 @@ app.get(CAMINHO_FOTO + '/:key', async (req, res) => {
   // aparece. Não é `no-store` porque o Histórico se redesenha a cada 30 s: a foto guardada há menos de 1 h responde 304, sem baixar de novo.
   const marca = /^(?:W\/)?"foto-(\d{13})"$/.exec(String(req.headers['if-none-match'] || '')), idade = marca ? Date.now() - Number(marca[1]) : -1;
   if (idade >= 0 && idade < 3600000) { res.setHeader('Cache-Control', 'private, no-cache'); res.setHeader('ETag', 'W/"foto-' + marca[1] + '"'); return res.status(304).end(); }
-  const f = await bytesDaFoto(req.params.key);
+  const f = await bytesDaFoto(req.params.key, () => res.destroyed);
   if (res.destroyed) return;   // (a tela já saiu)
   if (!f.buf) return res.status(f.status).json({ error: f.status === 404 ? 'Foto não encontrada' : 'O depósito das fotos não respondeu' });
   const tipo = tipoDaFoto(f.buf);
@@ -3088,6 +3091,7 @@ app.post('/photos/lote', requireAuth, async (req, res) => {
 });
 
 app.get('/photos/lote/:loteId/:idx', requireAuth, async (req, res) => {
+  cookieFoto.dar(req, res, req.headers['x-session-token']);   // quem recebe o endereço da foto pode abri-la
   const key = 'lote_'+req.params.loteId+'_'+req.params.idx;
   const photo = await supabaseGet(key);
   if(!photo) return res.status(404).json({ error: 'Foto não encontrada' });
