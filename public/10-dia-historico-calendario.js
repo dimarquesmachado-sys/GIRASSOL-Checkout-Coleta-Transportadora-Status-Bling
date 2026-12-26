@@ -1,15 +1,15 @@
 // ═══ DIA ═══
 function diaPkgRow(p){
   var statusColor=p.status==='coletado'?'var(--gr)':p.status==='problema'?'var(--rd)':'var(--am)';
-  var colT=p.colT?'<span class="dia-pkg-time">'+p.colT+'</span>':'';
+  var colT=p.colT?'<span class="dia-pkg-time">'+esc(p.colT)+'</span>':'';
   return '<div class="dia-pkg-row">'+
     '<div class="dia-pkg-status" style="background:'+statusColor+'"></div>'+
     '<div class="dia-pkg-info">'+
-      '<div class="dia-pkg-num">'+p.numero+
-        (p.nf?'<span class="dia-pkg-nf"> · NF '+p.nf+'</span>':'')+
-        (p.numLoja?'<span style="font-size:10px;font-family:var(--mono);color:var(--bl)"> · 🛒'+p.numLoja+'</span>':'')+
+      '<div class="dia-pkg-num">'+esc(p.numero)+
+        (p.nf?'<span class="dia-pkg-nf"> · NF '+esc(p.nf)+'</span>':'')+
+        (p.numLoja?'<span style="font-size:10px;font-family:var(--mono);color:var(--bl)"> · 🛒'+esc(p.numLoja)+'</span>':'')+
       '</div>'+
-      '<div class="dia-pkg-dest">'+p.destinatario+'</div>'+
+      '<div class="dia-pkg-dest">'+esc(p.destinatario)+'</div>'+
     '</div>'+
     colT+
   '</div>';
@@ -121,9 +121,9 @@ function renderDia(){
     var uid='dia_mkt_'+m;
     var html='<div class="dia-section-box">';
     // Cabeçalho clicável
-    html+='<button class="dia-toggle" id="btn_'+uid+'" data-uid="'+uid+'" onclick="diaToggle(this.dataset.uid)">';
+    html+='<button class="dia-toggle" id="btn_'+esc(uid)+'" data-uid="'+esc(uid)+'" onclick="diaToggle(this.dataset.uid)">';
     html+='<div style="display:flex;align-items:center;gap:8px">';
-    html+='<span class="mkt-chip '+info.cls+'">'+info.icon+' '+info.n+'</span>';
+    html+='<span class="mkt-chip '+info.cls+'">'+info.icon+' '+esc(info.n)+'</span>';
     html+='<span style="font-family:var(--mono);font-size:11px;color:var(--tm)">'+
       '<span style="color:var(--gr)">'+mc.length+' exp.</span> · '+
       '<span style="color:var(--am)">'+mpp.length+' pend.</span>'+
@@ -134,7 +134,7 @@ function renderDia(){
     // Barra de progresso
     html+='<div class="prog-bar-wrap" style="margin:8px 0 0"><div class="prog-bar" style="width:'+pct+'%"></div></div>';
     // Lista de pedidos (colapsada por padrão)
-    html+='<div id="'+uid+'" style="display:none;margin-top:10px">';
+    html+='<div id="'+esc(uid)+'" style="display:none;margin-top:10px">';
     // Expedidos
     if(mc.length>0){
       html+='<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--gr);margin-bottom:4px">✓ Expedidos ('+mc.length+')</div>';
@@ -161,21 +161,21 @@ function renderDia(){
       var info=MKT[l.mkt]||{icon:'📦',n:l.mkt};
       html+='<div style="background:var(--s1);border:1px solid var(--b1);border-radius:var(--rl);padding:12px;margin-bottom:10px">';
       html+='<div style="display:flex;justify-content:space-between;margin-bottom:6px">';
-      html+='<span style="font-size:12px;font-weight:600">'+info.icon+' '+info.n+'</span>';
-      html+='<span style="font-size:11px;color:var(--tm)">'+l.time+'</span></div>';
+      html+='<span style="font-size:12px;font-weight:600">'+info.icon+' '+esc(info.n)+'</span>';
+      html+='<span style="font-size:11px;color:var(--tm)">'+esc(l.time)+'</span></div>';
       html+='<div style="font-size:11px;font-family:var(--mono);color:var(--tm);margin-bottom:'+(l.obs?'6':'0')+'px">✓ '+l.qtd+' entregues'+(l.problemas>0?' · 🚫 '+l.problemas+' prob.':'')+'</div>';
-      if(l.obs) html+='<div style="font-size:11px;color:var(--am);background:var(--am2);border-radius:6px;padding:6px 8px;margin-bottom:6px">📝 '+l.obs+'</div>';
+      if(l.obs) html+='<div style="font-size:11px;color:var(--am);background:var(--am2);border-radius:6px;padding:6px 8px;margin-bottom:6px">📝 '+esc(l.obs)+'</div>';
       var fotosReaisD=(l.fotosVeiculo||[]).filter(function(f){return f&&String(f).length>20;});
       var qtdFotosD=(l.fotosVeiculo&&l.fotosVeiculo.length)||0;
       if(qtdFotosD>0){
         html+='<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">';
         if(fotosReaisD.length>0){
           fotosReaisD.forEach(function(f,idx){
-            html+='<img src="'+f+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+l.id+'\','+idx+')" alt="foto">';
+            html+='<img src="'+esc(f)+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+escJs(l.id)+'\','+idx+')" alt="foto">';
           });
         } else {
           for(var fiD=0;fiD<qtdFotosD;fiD++){
-            html+='<img loading="lazy" src="'+fotoDoServidor('lote_'+l.id+'_'+fiD)+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+l.id+'\','+fiD+')" onerror="this.outerHTML=\'<div style=&quot;width:60px;height:60px;border-radius:6px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:18px&quot;>🚛</div>\'" alt="foto">';
+            html+='<img loading="lazy" src="'+esc(fotoDoServidor('lote_'+l.id+'_'+fiD))+'" style="width:60px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--b2)" onclick="verFotoLote(\''+escJs(l.id)+'\','+fiD+')" onerror="this.outerHTML=\'<div style=&quot;width:60px;height:60px;border-radius:6px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:18px&quot;>🚛</div>\'" alt="foto">';
           }
         }
         html+='</div>';
@@ -255,7 +255,7 @@ function _showLoteMsgNaoDisp(){
 
 function _showLotePhotoModal(src){
   openModal('<div class="modal-img-wrap">'+
-    '<img src="'+src+'" alt="foto veículo" style="max-width:100%;max-height:82vh;border-radius:8px;display:block">'+
+    '<img src="'+esc(src)+'" alt="foto veículo" style="max-width:100%;max-height:82vh;border-radius:8px;display:block">'+
     '<button class="modal-close" onclick="closeTopModal()">✕</button>'+
     '</div>'+
     '<button class="modal-back" onclick="closeTopModal()">← Voltar</button>');
@@ -284,7 +284,7 @@ function buildCal(containerId, selectedDate, onSelect, datesWithData){
   html+='<button class="cal-nav" '+(isCurrentMonthYear?'style="opacity:.3" disabled':'')+' data-dir="1" data-cid="'+containerId+'" data-os="'+onSelect+'" onclick="calNav(Number(this.dataset.dir),this.dataset.cid,this.dataset.os)">›</button>';
   html+='</div>';
   html+='<div class="cal-grid">';
-  dias.forEach(function(d){html+='<div class="cal-dow">'+d+'</div>';});
+  dias.forEach(function(d){html+='<div class="cal-dow">'+esc(d)+'</div>';});
   for(var i=0;i<firstDay;i++) html+='<div class="cal-day empty"></div>';
   for(var day=1;day<=daysInMonth;day++){
     var dateStr=y+'-'+String(m+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
@@ -293,7 +293,7 @@ function buildCal(containerId, selectedDate, onSelect, datesWithData){
     var isFuture=dateStr>today;
     var hasData=datesWithData&&datesWithData.indexOf(dateStr)!==-1;
     var cls='cal-day'+(isSel?' selected':isToday2?' today':'')+(isFuture?' future':'')+(hasData?' has-data':'');
-    html+='<div class="'+cls+'" data-date="'+dateStr+'" data-cid="'+containerId+'" data-os="'+onSelect+'" onclick="calSelect(this.dataset.date,this.dataset.cid,this.dataset.os)">'+day+'</div>';
+    html+='<div class="'+cls+'" data-date="'+esc(dateStr)+'" data-cid="'+containerId+'" data-os="'+onSelect+'" onclick="calSelect(this.dataset.date,this.dataset.cid,this.dataset.os)">'+day+'</div>';
   }
   html+='</div>';
   html+='<div style="text-align:center;margin-top:8px"><button data-date="'+today+'" data-cid="'+containerId+'" data-os="'+onSelect+'" onclick="calSelect(this.dataset.date,this.dataset.cid,this.dataset.os)" style="font-size:11px;color:var(--bl);background:none;border:none;cursor:pointer;font-family:var(--sans)">Hoje</button></div>';
@@ -416,9 +416,10 @@ function formatDate(dateStr){
 }
 
 function highlight(text, q){
-  if(!q||!text) return String(text||'');
+  if(!q||!text) return esc(text||'');
   var re=new RegExp('('+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi');
-  return String(text).replace(re,'<span class="hist-highlight">$1</span>');
+  // (26/12) corta no que a busca achou e escapa cada pedaço: os ímpares são os achados
+  return String(text).split(re).map(function(t,i){ return i%2?'<span class="hist-highlight">'+esc(t)+'</span>':esc(t); }).join('');
 }
 
 // Índice etiqueta → pacote, montado UMA vez por render. Antes, cada bipagem
@@ -456,7 +457,7 @@ function renderHistorico(){
     var label=d===today?'Hoje':d===ontemStr?'Ontem':(pBR.length===3?pBR[2]+'/'+pBR[1]:d); // DD/MM (padrão BR)
     var on=histFilterDate===d||(!histFilterDate&&d===today);
     if(on&&!histFilterDate) histFilterDate=today;
-    return '<button class="filter-chip'+(on?' on':'')+'" data-d="'+d+'" onclick="setHistDate(this.dataset.d)">'+label+'</button>';
+    return '<button class="filter-chip'+(on?' on':'')+'" data-d="'+esc(d)+'" onclick="setHistDate(this.dataset.d)">'+esc(label)+'</button>';
   }).join('');
 
   // Chips de marketplace — gerado dos scans reais da data selecionada
@@ -480,7 +481,7 @@ function renderHistorico(){
     var on=(!histFilterMkt&&m==='todos')||(histFilterMkt===m);
     var info=MKT[m]||{icon:'📦',n:m};
     var label=m==='todos'?'Todos':info.icon+' '+info.n;
-    return '<button class="filter-chip'+(on?' on-am':'')+'" data-m="'+m+'" onclick="setHistMkt(this.dataset.m)">'+label+'</button>';
+    return '<button class="filter-chip'+(on?' on-am':'')+'" data-m="'+esc(m)+'" onclick="setHistMkt(this.dataset.m)">'+esc(label)+'</button>';
   }).join('');
 
   renderHistContent();
@@ -550,7 +551,7 @@ function renderHistContent(){
     statsHtml+='<div class="hist-stat-card"><div class="hist-stat-val" style="color:var(--bl)">'+totalLotes+'</div><div class="hist-stat-lbl">Lotes</div></div>';
     Object.keys(mktCount).forEach(function(m){
       var info=MKT[m]||{icon:'📦',n:m};
-      statsHtml+='<div class="hist-stat-card"><div class="hist-stat-val">'+mktCount[m]+'</div><div class="hist-stat-lbl">'+info.icon+' '+info.n+'</div></div>';
+      statsHtml+='<div class="hist-stat-card"><div class="hist-stat-val">'+mktCount[m]+'</div><div class="hist-stat-lbl">'+info.icon+' '+esc(info.n)+'</div></div>';
     });
   }
   document.getElementById('histStats').innerHTML=statsHtml;
@@ -602,13 +603,13 @@ function renderHistContent(){
       var nf=pkg&&pkg.nf?pkg.nf:''; var numLoja=pkg&&pkg.numLoja?pkg.numLoja:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
       var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
       html+='<div class="hist-pkg">';
-      html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+      html+='<img loading="lazy" src="'+esc(photoSrc)+'" data-et="'+esc(s.etiqueta)+'" data-sid="'+esc(scanIdOf(s))+'" data-key="'+esc(chaveFotoScan(s))+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
       html+='<div class="hist-pkg-info">';
       if(nf) html+='<div style="font-size:12px;font-weight:700;color:var(--gr);font-family:var(--mono)">'+highlight('NF '+nf,q)+'</div>';
       html+='<div class="hist-pkg-num">'+mktInfo.icon+' '+highlight(s.numero,q)+'</div>';
       html+='<div class="hist-pkg-dest">'+highlight(s.destinatario,q)+'</div>';
       if(track) html+='<div style="font-size:10px;font-family:var(--mono);color:var(--tm)">📦 '+highlight(track,q)+'</div>';
-      html+='<div style="font-size:10px;color:var(--th);margin-top:2px">'+s.time+'</div>';
+      html+='<div style="font-size:10px;color:var(--th);margin-top:2px">'+esc(s.time)+'</div>';
       html+='</div></div>';
     });
     html+='</div>';
@@ -625,33 +626,33 @@ function renderHistContent(){
         // Card do lote — clica para expandir
         html+='<div style="background:var(--s1);border:1.5px solid var(--b1);border-radius:var(--rl);margin-bottom:10px;overflow:hidden">';
         // Cabeçalho clicável
-        html+='<div onclick="toggleHistLote(\'lh_'+l.id+'\',this)" style="padding:12px 14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center">';
+        html+='<div onclick="toggleHistLote(\'lh_'+escJs(l.id)+'\',this)" style="padding:12px 14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center">';
         html+='<div style="display:flex;align-items:center;gap:10px">';
         html+='<span style="font-size:22px">'+info.icon+'</span>';
         html+='<div>';
-        html+='<div style="font-size:14px;font-weight:700">'+info.n+'</div>';
-        html+='<div style="font-size:11px;color:var(--tm);font-family:var(--mono)">'+l.time+' · '+l.qtd+' entregues'+(l.problemas>0?' · 🚫 '+l.problemas+' prob.':'')+'</div>';
+        html+='<div style="font-size:14px;font-weight:700">'+esc(info.n)+'</div>';
+        html+='<div style="font-size:11px;color:var(--tm);font-family:var(--mono)">'+esc(l.time)+' · '+l.qtd+' entregues'+(l.problemas>0?' · 🚫 '+l.problemas+' prob.':'')+'</div>';
         html+='</div></div>';
         html+='<div style="display:flex;align-items:center;gap:8px">';
         html+='<span style="font-size:12px;color:var(--bl);font-family:var(--mono)"'+(vinc.aprox?' title="registro antigo: deduzido pelo horário"':'')+'>'+(vinc.aprox?'~':'')+lotePkgs.length+' pedidos</span>';
         html+='<span class="lote-arrow" style="font-size:14px;color:var(--tm);transition:.2s">▼</span>';
         html+='</div></div>';
         // Corpo colapsável
-        html+='<div id="lh_'+l.id+'" style="display:none;border-top:1px solid var(--b1);padding:12px 14px">';
+        html+='<div id="lh_'+esc(l.id)+'" style="display:none;border-top:1px solid var(--b1);padding:12px 14px">';
         // Obs
-        if(l.obs) html+='<div style="font-size:11px;color:var(--am);background:var(--am2);border-radius:6px;padding:6px 10px;margin-bottom:10px">📝 '+l.obs+'</div>';
+        if(l.obs) html+='<div style="font-size:11px;color:var(--am);background:var(--am2);border-radius:6px;padding:6px 10px;margin-bottom:10px">📝 '+esc(l.obs)+'</div>';
         // Fotos do veículo
         html+='<div style="font-size:11px;color:var(--tm);font-family:var(--mono);margin-bottom:6px">📸 FOTOS DO VEÍCULO</div>';
         html+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">';
         if(fotosReaisLote.length>0){
           // Fotos base64 disponíveis localmente (no aparelho que bipou) — mostra direto
           fotosReaisLote.forEach(function(f,idx){
-            html+='<img src="'+f+'" data-id="'+l.id+'" data-idx="'+idx+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
+            html+='<img src="'+esc(f)+'" data-id="'+esc(l.id)+'" data-idx="'+idx+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
           });
         } else if(qtdFotosLote>0){
           // Lote recebido por sync (fotos viraram strings vazias) — busca do Supabase
           for(var fi=0;fi<qtdFotosLote;fi++){
-            html+='<img loading="lazy" src="'+fotoDoServidor('lote_'+l.id+'_'+fi)+'" data-id="'+l.id+'" data-idx="'+fi+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" onerror="this.outerHTML=\'<div style=&quot;width:80px;height:80px;border-radius:8px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:20px&quot;>🚛</div>\'" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
+            html+='<img loading="lazy" src="'+esc(fotoDoServidor('lote_'+l.id+'_'+fi))+'" data-id="'+esc(l.id)+'" data-idx="'+fi+'" onclick="verFotoLote(this.dataset.id,this.dataset.idx)" onerror="this.outerHTML=\'<div style=&quot;width:80px;height:80px;border-radius:8px;background:var(--s2);border:1px dashed var(--b2);display:flex;align-items:center;justify-content:center;font-size:20px&quot;>🚛</div>\'" style="width:80px;height:80px;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid var(--b2)">';
           }
         }
         html+='</div>';
@@ -664,12 +665,12 @@ function renderHistContent(){
             var nf=pkg&&pkg.nf?pkg.nf:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
             var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
             html+='<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--b1)">';
-            html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" style="width:48px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+            html+='<img loading="lazy" src="'+esc(photoSrc)+'" data-et="'+esc(s.etiqueta)+'" data-sid="'+esc(scanIdOf(s))+'" data-key="'+esc(chaveFotoScan(s))+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" style="width:48px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
             html+='<div style="flex:1;min-width:0">';
-            if(nf) html+='<div style="font-size:11px;font-weight:700;color:var(--gr);font-family:var(--mono)">NF '+nf+'</div>';
-            html+='<div style="font-size:13px;font-weight:700">'+s.numero+'</div>';
-            html+='<div style="font-size:11px;color:var(--tm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+s.destinatario+'</div>';
-            if(track) html+='<div style="font-size:10px;font-family:var(--mono);color:var(--bl)">📦 '+track+'</div>';
+            if(nf) html+='<div style="font-size:11px;font-weight:700;color:var(--gr);font-family:var(--mono)">NF '+esc(nf)+'</div>';
+            html+='<div style="font-size:13px;font-weight:700">'+esc(s.numero)+'</div>';
+            html+='<div style="font-size:11px;color:var(--tm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(s.destinatario)+'</div>';
+            if(track) html+='<div style="font-size:10px;font-family:var(--mono);color:var(--bl)">📦 '+esc(track)+'</div>';
             html+='</div></div>';
           });
         } else {
@@ -689,12 +690,12 @@ function renderHistContent(){
         var nf=pkg&&pkg.nf?'NF '+pkg.nf:''; var track=pkg&&pkg.numeracao?pkg.numeracao:'';
         var photoSrc=fotoDoBipe(s);   /* (A222) a foto DESTE bipe */
         html+='<div class="hist-pkg">';
-        html+='<img loading="lazy" src="'+photoSrc+'" data-et="'+s.etiqueta+'" data-sid="'+scanIdOf(s)+'" data-key="'+chaveFotoScan(s)+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
+        html+='<img loading="lazy" src="'+esc(photoSrc)+'" data-et="'+esc(s.etiqueta)+'" data-sid="'+esc(scanIdOf(s))+'" data-key="'+esc(chaveFotoScan(s))+'" onclick="verFotoScan(this.dataset.et,this.dataset.sid)" onerror="onScanImgError(this)" alt="etiqueta" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;border:1px solid var(--b2)">';
         html+='<div class="hist-pkg-info">';
-        if(nf) html+='<div style="font-size:12px;font-weight:700;color:var(--gr);font-family:var(--mono)">'+nf+'</div>';
-        html+='<div class="hist-pkg-num">'+mktInfo.icon+' '+s.numero+'</div>';
-        html+='<div class="hist-pkg-dest">'+s.destinatario+'</div>';
-        if(track) html+='<div style="font-size:10px;font-family:var(--mono);color:var(--tm)">📦 '+track+'</div>';
+        if(nf) html+='<div style="font-size:12px;font-weight:700;color:var(--gr);font-family:var(--mono)">'+esc(nf)+'</div>';
+        html+='<div class="hist-pkg-num">'+mktInfo.icon+' '+esc(s.numero)+'</div>';
+        html+='<div class="hist-pkg-dest">'+esc(s.destinatario)+'</div>';
+        if(track) html+='<div style="font-size:10px;font-family:var(--mono);color:var(--tm)">📦 '+esc(track)+'</div>';
         html+='</div></div>';
       });
       html+='</div>';

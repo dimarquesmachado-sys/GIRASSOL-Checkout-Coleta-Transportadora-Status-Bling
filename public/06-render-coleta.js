@@ -15,11 +15,11 @@ function bolinhaMkt(mkt){
   var m=MKT[mkt]; if(!m) return '';
   var H=24; // altura padrão de todos os logos (px)
   if(MKT_LOGOS[mkt]){
-    return '<img src="'+MKT_LOGOS[mkt]+'" alt="'+m.n+'" title="'+m.n+'" style="height:'+H+'px;width:auto;max-width:74px;object-fit:contain;vertical-align:middle;margin-right:8px;border-radius:3px">';
+    return '<img src="'+MKT_LOGOS[mkt]+'" alt="'+esc(m.n)+'" title="'+esc(m.n)+'" style="height:'+H+'px;width:auto;max-width:74px;object-fit:contain;vertical-align:middle;margin-right:8px;border-radius:3px">';
   }
   var cor=m.dot||'#8E8E93';
   var borda=m.ring?'border:2px solid #fff;':'border:1px solid rgba(255,255,255,.22);';
-  return '<span title="'+m.n+'" style="display:inline-flex;align-items:center;justify-content:center;height:'+H+'px;margin-right:8px;vertical-align:middle"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:'+cor+';'+borda+'box-sizing:border-box"></span></span>';
+  return '<span title="'+esc(m.n)+'" style="display:inline-flex;align-items:center;justify-content:center;height:'+H+'px;margin-right:8px;vertical-align:middle"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:'+cor+';'+borda+'box-sizing:border-box"></span></span>';
 }
 function renderMktGrid(){
   var today=todayPkgs();
@@ -43,7 +43,7 @@ function renderMktGrid(){
     fb.classList.add('show');
     document.getElementById('flexCount').textContent=urgentes.length;
     document.getElementById('flexList').innerHTML=urgentes.map(function(p){
-      return '<span class="flex-tag">'+p.numero+' · '+p.servico+'</span>';
+      return '<span class="flex-tag">'+esc(p.numero)+' · '+esc(p.servico)+'</span>';
     }).join('');
   } else {fb.classList.remove('show');}
   if(today.length===0){
@@ -80,8 +80,8 @@ function renderMktGrid(){
     var isEmpty=list.length===0;
     if(isEmpty&&ALWAYS_SHOW.indexOf(m)===-1) return;
     var info=MKT[m]||{cls:'c-outro',icon:'📦',n:m};
-    cards.push('<div class="mkt-card '+(isActive?'active':'')+(isDone?' done':'')+'" onclick="selectMkt(\''+m+'\')" style="'+(isEmpty?'opacity:.45':'')+'">'+
-      '<div class="mkt-head"><span class="mkt-chip '+info.cls+'">'+info.icon+' '+info.n+'</span></div>'+
+    cards.push('<div class="mkt-card '+(isActive?'active':'')+(isDone?' done':'')+'" onclick="selectMkt(\''+escJs(m)+'\')" style="'+(isEmpty?'opacity:.45':'')+'">'+
+      '<div class="mkt-head"><span class="mkt-chip '+info.cls+'">'+info.icon+' '+esc(info.n)+'</span></div>'+
       '<div class="mkt-count" style="color:'+(isDone?'var(--gr)':isEmpty?'var(--th)':mp>0?'var(--tx)':mq.prob>0?'var(--rd)':'var(--gr)')+'">'+mp+'</div>'+
       '<div class="mkt-sub">'+(isEmpty?'nenhum hoje':textoDoCard(mq))+'</div>'+
       '<div class="mkt-prog"><div class="mkt-prog-bar" style="width:'+pct+'%"></div></div>'+
@@ -299,29 +299,29 @@ function renderPkgList(){
     var fotoHtml='';
     if(ativo){
       if(scanItem&&scanItem.photo){
-        fotoHtml='<img class="pkg-photo" src="'+enderecoDaFoto(scanItem.photo)+'" data-et="'+p.etiqueta+'" onclick="verFotoScan(this.dataset.et)" title="Ver foto da etiqueta">';
+        fotoHtml='<img class="pkg-photo" src="'+esc(enderecoDaFoto(scanItem.photo))+'" data-et="'+esc(p.etiqueta)+'" onclick="verFotoScan(this.dataset.et)" title="Ver foto da etiqueta">';
       } else {
         fotoHtml='<div class="pkg-photo-placeholder" title="Sem foto">📷</div>';
       }
     }
-    return '<div class="pkg-row '+(ativo?'scanned':'')+'" data-etiqueta="'+p.etiqueta+'"'+(canc?' style="border-color:var(--rd)"':'')+'>'+
+    return '<div class="pkg-row '+(ativo?'scanned':'')+'" data-etiqueta="'+esc(p.etiqueta)+'"'+(canc?' style="border-color:var(--rd)"':'')+'>'+
       fotoHtml+
       '<div style="flex:1;min-width:0">'+
       // Linha 1: número do pedido Bling (principal). No card FLEX (que mistura vários
       // marketplaces), mostra uma bolinha colorida da origem pra identificar de bater o olho.
-      '<div class="pkg-num">'+(activeMkt==='flex'?bolinhaMkt(p.mkt):'')+p.numero+'</div>'+
+      '<div class="pkg-num">'+(activeMkt==='flex'?bolinhaMkt(p.mkt):'')+esc(p.numero)+'</div>'+
       // Linha 2: NF · marketplace · tracking (tudo visível)
       '<div class="pkg-sub">'+
-        (p.nf?'<span style="color:var(--gr)">NF '+p.nf+'</span>':
+        (p.nf?'<span style="color:var(--gr)">NF '+esc(p.nf)+'</span>':
               '<span style="color:var(--th);font-style:italic">NF ...</span>')+
-        (p.numLoja?'<span style="color:var(--bl)"> · 🛒 '+p.numLoja+'</span>':'')+
-        (p.numeracao?'<span style="color:var(--tm)"> · 📦 '+p.numeracao+'</span>':'')+
+        (p.numLoja?'<span style="color:var(--bl)"> · 🛒 '+esc(p.numLoja)+'</span>':'')+
+        (p.numeracao?'<span style="color:var(--tm)"> · 📦 '+esc(p.numeracao)+'</span>':'')+
       '</div>'+
-      '<div class="pkg-dest">'+p.destinatario+'</div>'+
+      '<div class="pkg-dest">'+esc(p.destinatario)+'</div>'+
       '</div>'+
       (canc?'<span class="pkg-badge" style="background:var(--rd2);color:var(--rd);border:1px solid var(--rd);font-weight:800">🚫 CANCELADO</span>':
             '<span class="pkg-badge '+(ativo?'b-scan':'b-pend')+'">'+(ativo?'✓':'—')+'</span>')+
-      (sc?'<button class="unscan-btn" data-et="'+p.etiqueta+'" onclick="cancelarScan(this.dataset.et)" title="Cancelar bipagem">✕</button>':'')+
+      (sc?'<button class="unscan-btn" data-et="'+esc(p.etiqueta)+'" onclick="cancelarScan(this.dataset.et)" title="Cancelar bipagem">✕</button>':'')+
       '</div>';
   }).join('');
   renderProgress();
@@ -362,7 +362,7 @@ function showConfirm(){
   var jaVisivel = confirmArea.classList.contains('show');
   
   confirmArea.classList.add('show');
-  document.getElementById('confirmText').innerHTML='Todos os <b style="color:var(--gr)">'+colSession.length+'</b> pacotes de '+(MKT[activeMkt]||{}).icon+' '+(MKT[activeMkt]||{n:activeMkt}).n+' foram bipados.<br><span style="color:var(--tm);font-size:12px">Preencha abaixo para finalizar.</span>';
+  document.getElementById('confirmText').innerHTML='Todos os <b style="color:var(--gr)">'+colSession.length+'</b> pacotes de '+(MKT[activeMkt]||{}).icon+' '+esc((MKT[activeMkt]||{n:activeMkt}).n)+' foram bipados.<br><span style="color:var(--tm);font-size:12px">Preencha abaixo para finalizar.</span>';
   document.getElementById('missingArea').classList.remove('show');
   document.getElementById('fotoAlert').style.display='none';
   

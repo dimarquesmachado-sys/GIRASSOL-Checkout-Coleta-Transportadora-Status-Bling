@@ -52,7 +52,7 @@ function canceladosNoLote(){
 }
 function avisoCancelado(p){
   var t=document.getElementById('wrongTitle'); if(t) t.textContent='🚫 PEDIDO CANCELADO!';
-  document.getElementById('wrongBody').innerHTML='O pedido <b>'+numLimpo(p.numero)+'</b> está <b>CANCELADO</b> no Bling.<br><span style="font-size:14px">NÃO ENTREGAR — separe o pacote.</span>';
+  document.getElementById('wrongBody').innerHTML='O pedido <b>'+esc(numLimpo(p.numero))+'</b> está <b>CANCELADO</b> no Bling.<br><span style="font-size:14px">NÃO ENTREGAR — separe o pacote.</span>';
   document.getElementById('wrongAlert').classList.add('show');
   showFb('🚫 CANCELADO: '+numLimpo(p.numero)+' — não entregar','err');
   toast('CANCELADO: '+numLimpo(p.numero)+' — NÃO ENTREGAR!','err');
@@ -348,7 +348,7 @@ function handleScan(rawCode,photo){
   if(wrongPkg){
     var wInfo=MKT[wrongPkg.mkt]||{icon:'?',n:wrongPkg.mkt};
     var _wt=document.getElementById('wrongTitle'); if(_wt) _wt.textContent='🚫 MARKETPLACE ERRADO!';
-    document.getElementById('wrongBody').innerHTML='Este pacote é de <b>'+wInfo.icon+' '+wInfo.n+'</b><br><span style="font-size:14px">'+wrongPkg.numero+'</span>';
+    document.getElementById('wrongBody').innerHTML='Este pacote é de <b>'+wInfo.icon+' '+esc(wInfo.n)+'</b><br><span style="font-size:14px">'+esc(wrongPkg.numero)+'</span>';
     document.getElementById('wrongAlert').classList.add('show');
     toast('ERRADO: '+wrongPkg.numero+' é '+wInfo.n+'!','err');
     beepError(); return;
@@ -519,12 +519,12 @@ function showMagaluPicker(pendentes,code,photo){
   magaluEscolha={ code:String(code), photo:photo||null, ger:geracaoColeta, mkt:activeMkt };
   var html='<div style="padding:20px;max-height:70vh;overflow-y:auto">'+
     '<div style="font-size:15px;font-weight:700;color:var(--am);margin-bottom:12px">🔵 Qual pedido Magalu?</div>'+
-    '<div style="font-size:11px;color:var(--tm);margin-bottom:16px">Código lido: '+code.substring(0,20)+'...</div>';
+    '<div style="font-size:11px;color:var(--tm);margin-bottom:16px">Código lido: '+esc(code.substring(0,20))+'...</div>';
   pendentes.forEach(function(p){
-    html+='<div onclick="selectMagaluPkg(\''+p.etiqueta+'\',\''+code+'\')" style="background:var(--s1);border:1px solid var(--b2);border-radius:8px;padding:12px;margin-bottom:8px;cursor:pointer">'+
-      '<div style="font-weight:700;color:var(--th)">#'+p.numero+'</div>'+
-      '<div style="font-size:11px;color:var(--tm)">'+p.destinatario+'</div>'+
-      (p.numLoja?'<div style="font-size:10px;color:var(--bl);margin-top:4px">🛒 '+p.numLoja+'</div>':'')+
+    html+='<div onclick="selectMagaluPkg(\''+escJs(p.etiqueta)+'\',\''+escJs(code)+'\')" style="background:var(--s1);border:1px solid var(--b2);border-radius:8px;padding:12px;margin-bottom:8px;cursor:pointer">'+
+      '<div style="font-weight:700;color:var(--th)">#'+esc(p.numero)+'</div>'+
+      '<div style="font-size:11px;color:var(--tm)">'+esc(p.destinatario)+'</div>'+
+      (p.numLoja?'<div style="font-size:10px;color:var(--bl);margin-top:4px">🛒 '+esc(p.numLoja)+'</div>':'')+
       '</div>';
   });
   html+='<button onclick="magaluEscolha=null;closeTopModal();scanPaused=false;" style="width:100%;padding:12px;background:var(--b2);color:var(--tm);border:none;border-radius:8px;margin-top:8px;cursor:pointer">Cancelar</button>';
@@ -580,7 +580,7 @@ function verFotoScan(etiqueta,sid){
           '<div style="font-size:52px;margin-bottom:14px">📷</div>'+
           '<div style="color:var(--tx);font-size:15px;font-weight:700;margin-bottom:8px">Foto não disponível</div>'+
           '<div style="color:var(--tm);font-size:12px;line-height:1.8">'+
-            (msg?'<div style="color:var(--tm);margin-bottom:8px">'+msg+'</div>':'')+
+            (msg?'<div style="color:var(--tm);margin-bottom:8px">'+esc(msg)+'</div>':'')+
             'Fotos bipadas antes de 02/04/2026<br>não foram sincronizadas com o servidor.<br><br>'+
             '📱 Acesse pelo celular da expedição<br>para ver imagens antigas.'+
           '</div>'+
@@ -599,20 +599,20 @@ function _showScanPhotoModal(photo, scanItem){
   if(scanItem) for(var i=0;i<packages.length;i++){if(packages[i].etiqueta===scanItem.etiqueta){p=packages[i];break;}}
   var infoBar='<div class="modal-info">';
   // Ordem: NF | #Bling | #Marketplace | destinatário | data/hora
-  if(p&&p.nf)   infoBar+='<div style="font-size:13px;font-weight:700;color:var(--gr)">NF '+p.nf+'</div>';
+  if(p&&p.nf)   infoBar+='<div style="font-size:13px;font-weight:700;color:var(--gr)">NF '+esc(p.nf)+'</div>';
   infoBar+='<div style="font-size:12px;font-family:var(--mono);color:#fff;margin-top:2px">';
-  infoBar+='Pedido '+scanItem.numero;
-  if(p&&p.numLoja) infoBar+=' · <span style="color:var(--bl)">🛒 '+p.numLoja+'</span>';
+  infoBar+='Pedido '+esc(scanItem.numero);
+  if(p&&p.numLoja) infoBar+=' · <span style="color:var(--bl)">🛒 '+esc(p.numLoja)+'</span>';
   infoBar+='</div>';
-  infoBar+='<div style="font-size:11px;color:var(--tm);margin-top:2px">'+scanItem.destinatario+'</div>';
-  infoBar+='<div style="font-size:10px;color:var(--th);margin-top:2px">📅 '+formatDate(scanItem.date)+' às '+scanItem.time+'</div>';
+  infoBar+='<div style="font-size:11px;color:var(--tm);margin-top:2px">'+esc(scanItem.destinatario)+'</div>';
+  infoBar+='<div style="font-size:10px;color:var(--th);margin-top:2px">📅 '+esc(formatDate(scanItem.date))+' às '+esc(scanItem.time)+'</div>';
   infoBar+='</div>';
   var fv=scanItem&&Array.isArray(scanItem.fotosVolumes)?scanItem.fotosVolumes:[];
   /* (Codex #76) o quadro é DESTE modal (id único): a resposta atrasada de um modal já fechado não cai no seguinte (o fechado sai do DOM) */
   var idFotosVol='fotosVolumesModal_'+Date.now()+'_'+Math.floor(Math.random()*1e6);
   if(fv.length) infoBar+='<div style="font-size:11px;color:#fff;margin-top:6px">📦 '+(fv.length+1)+' volumes — esta é a foto do volume '+(fv.length+1)+'; as outras:</div><div id="'+idFotosVol+'" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"></div>';
   openModal('<div class="modal-img-wrap">'+
-    '<img src="'+photo+'" alt="etiqueta">'+
+    '<img src="'+esc(photo)+'" alt="etiqueta">'+
     infoBar+
     '<button class="modal-close" onclick="closeTopModal()">✕</button>'+
     '</div>'+
@@ -621,7 +621,7 @@ function _showScanPhotoModal(photo, scanItem){
   fv.forEach(function(key,i){
     getPhotoFromServer(key,function(src){
       var box=document.getElementById(idFotosVol); if(!box) return;
-      box.innerHTML+=src?'<a href="'+src+'" target="_blank" rel="noopener"><img src="'+src+'" alt="volume '+(i+1)+'" title="Volume '+(i+1)+'" style="width:72px;height:72px;object-fit:cover;border-radius:6px"></a>'
+      box.innerHTML+=src?'<a href="'+esc(src)+'" target="_blank" rel="noopener"><img src="'+esc(src)+'" alt="volume '+(i+1)+'" title="Volume '+(i+1)+'" style="width:72px;height:72px;object-fit:cover;border-radius:6px"></a>'
         :'<span style="font-size:11px;color:var(--tm)">volume '+(i+1)+': foto ainda subindo</span>';
     });
   });

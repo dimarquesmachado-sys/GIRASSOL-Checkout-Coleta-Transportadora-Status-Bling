@@ -23,3 +23,9 @@ var ALWAYS_SHOW = ['melhorenvio','velozz','lalamove'];
 // caíam no card normal. 'entrega direta' cobre os dois formatos e não pega
 // serviço comum (Shopee Xpress, Correios, Loggi, Amazon seguem normais).
 var FLEX_KEYWORDS = ['mercado envios flex','entrega local','vapt','shopee entrega direta','entrega direta'];
+
+// 26/12/2026 — O TEXTO DE FORA NÃO VIRA CÓDIGO. O nome do cliente, o nº do pedido na loja, o rastreio e a observação vêm de fora e entravam direto no
+// HTML da tela: um nome escrito de propósito rodava com o login de quem está na coleta. Tudo o que entra em HTML passa por aqui:
+//   esc(v)   — texto e atributo;   escJs(v) — o valor dentro de um onclick="f('…')" (o navegador desfaz o esc antes de rodar o código)
+function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function escJs(v){ return String(v==null?'':v).replace(/[^0-9A-Za-z _.:\-]/g,function(c){ return '\\u'+('000'+c.charCodeAt(0).toString(16)).slice(-4); }); }

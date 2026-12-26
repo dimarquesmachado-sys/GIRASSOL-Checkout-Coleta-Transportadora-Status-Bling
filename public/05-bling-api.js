@@ -406,20 +406,20 @@ function mostrarResultadoBusca(pkg, scan, termo){
   
   if(pkg){
     html += '<div style="background:var(--s1);padding:14px;border-radius:12px;margin-bottom:12px">';
-    html += '<div style="font-size:18px;font-weight:700;color:var(--am)">'+mktInfo.icon+' Pedido #'+pkg.numero+'</div>';
-    html += '<div style="margin-top:8px;color:var(--tx)">'+pkg.destinatario+'</div>';
+    html += '<div style="font-size:18px;font-weight:700;color:var(--am)">'+mktInfo.icon+' Pedido #'+esc(pkg.numero)+'</div>';
+    html += '<div style="margin-top:8px;color:var(--tx)">'+esc(pkg.destinatario)+'</div>';
     
     // Status
     var statusColor = pkg.status==='coletado' ? 'var(--gr)' : pkg.status==='problema' ? 'var(--rd)' : 'var(--am)';
     var statusText = pkg.status==='coletado' ? '✅ Coletado' : pkg.status==='problema' ? '⚠️ Problema' : '⏳ Pendente';
-    html += '<div style="margin-top:10px;padding:8px 12px;background:'+statusColor+'22;color:'+statusColor+';border-radius:8px;font-weight:600;display:inline-block">'+statusText+'</div>';
+    html += '<div style="margin-top:10px;padding:8px 12px;background:'+statusColor+'22;color:'+statusColor+';border-radius:8px;font-weight:600;display:inline-block">'+esc(statusText)+'</div>';
     
     // Detalhes
     html += '<div style="margin-top:12px;font-size:13px;color:var(--th)">';
-    if(pkg.nf) html += '<div>📄 NF: <span style="color:var(--gr)">'+pkg.nf+'</span></div>';
-    if(pkg.numeracao) html += '<div>📦 Tracking: '+pkg.numeracao+'</div>';
-    if(pkg.servico) html += '<div>🚚 '+pkg.servico+'</div>';
-    html += '<div>📅 Data: '+pkg.date+'</div>';
+    if(pkg.nf) html += '<div>📄 NF: <span style="color:var(--gr)">'+esc(pkg.nf)+'</span></div>';
+    if(pkg.numeracao) html += '<div>📦 Tracking: '+esc(pkg.numeracao)+'</div>';
+    if(pkg.servico) html += '<div>🚚 '+esc(pkg.servico)+'</div>';
+    html += '<div>📅 Data: '+esc(pkg.date)+'</div>';
     html += '</div>';
     html += '</div>';
   }
@@ -429,7 +429,7 @@ function mostrarResultadoBusca(pkg, scan, termo){
     html += '<div style="background:var(--gr)22;padding:12px;border-radius:10px;margin-bottom:12px">';
     html += '<div style="font-weight:600;color:var(--gr)">✅ Bipado no lote</div>';
     html += '<div style="font-size:13px;color:var(--th);margin-top:6px">';
-    html += '📅 '+loteInfo.date+' às '+loteInfo.time+'<br>';
+    html += '📅 '+esc(loteInfo.date)+' às '+esc(loteInfo.time)+'<br>';
     html += '📦 '+loteInfo.qtd+' pacotes no lote';
     html += '</div></div>';
   } else if(scan){
@@ -442,7 +442,7 @@ function mostrarResultadoBusca(pkg, scan, termo){
   
   // Botão para ir ao pedido se estiver pendente hoje
   if(pkg && pkg.status==='pendente' && pkg.date===todayStr()){
-    html += '<button onclick="irParaPedido(\''+pkg.mkt+'\',\''+pkg.etiqueta+'\','+pkg.urgente+')" style="width:100%;padding:14px;background:var(--am);color:#000;border:none;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer;margin-top:8px">📍 Ir para o pedido</button>';
+    html += '<button onclick="irParaPedido(\''+escJs(pkg.mkt)+'\',\''+escJs(pkg.etiqueta)+'\','+(pkg.urgente?'true':'false')+')" style="width:100%;padding:14px;background:var(--am);color:#000;border:none;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer;margin-top:8px">📍 Ir para o pedido</button>';
   }
   
   html += '<button onclick="fecharModal()" style="width:100%;padding:12px;background:var(--s2);color:var(--th);border:none;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;margin-top:8px">Fechar</button>';
@@ -461,22 +461,22 @@ function mostrarResultadoBling(o){
   html += '<div style="font-size:20px;font-weight:700;margin-bottom:16px">🔍 Resultado do Bling</div>';
   
   html += '<div style="background:var(--s1);padding:14px;border-radius:12px;margin-bottom:12px">';
-  html += '<div style="font-size:18px;font-weight:700;color:var(--am)">'+mktInfo.icon+' Pedido #'+o.numero+'</div>';
-  html += '<div style="margin-top:8px;color:var(--tx)">'+(o.contato&&o.contato.nome||'—')+'</div>';
+  html += '<div style="font-size:18px;font-weight:700;color:var(--am)">'+mktInfo.icon+' Pedido #'+esc(o.numero)+'</div>';
+  html += '<div style="margin-top:8px;color:var(--tx)">'+esc((o.contato&&o.contato.nome||'—'))+'</div>';
   
   // Status no Bling
   var statusColor = situacaoId===24 ? 'var(--am)' : situacaoId===743515 ? 'var(--gr)' : 'var(--th)';
-  html += '<div style="margin-top:10px;padding:8px 12px;background:'+statusColor+'22;color:'+statusColor+';border-radius:8px;font-weight:600;display:inline-block">'+situacaoNome+'</div>';
+  html += '<div style="margin-top:10px;padding:8px 12px;background:'+statusColor+'22;color:'+statusColor+';border-radius:8px;font-weight:600;display:inline-block">'+esc(situacaoNome)+'</div>';
   
   html += '<div style="margin-top:12px;font-size:13px;color:var(--th)">';
-  html += '<div>🏪 '+mktInfo.n+'</div>';
-  if(o.data) html += '<div>📅 '+o.data.substring(0,10)+'</div>';
+  html += '<div>🏪 '+esc(mktInfo.n)+'</div>';
+  if(o.data) html += '<div>📅 '+esc(o.data.substring(0,10))+'</div>';
   html += '</div>';
   html += '</div>';
   
   // Se está em VERIFICADO, oferece adicionar
   if(situacaoId===24){
-    html += '<button onclick="adicionarPedidoBling('+o.id+')" style="width:100%;padding:14px;background:var(--gr);color:#fff;border:none;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer;margin-top:8px">➕ Adicionar para bipar</button>';
+    html += '<button onclick="adicionarPedidoBling('+(Number(o.id)||0)+')" style="width:100%;padding:14px;background:var(--gr);color:#fff;border:none;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer;margin-top:8px">➕ Adicionar para bipar</button>';
   }
   
   html += '<button onclick="fecharModal()" style="width:100%;padding:12px;background:var(--s2);color:var(--th);border:none;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;margin-top:8px">Fechar</button>';
