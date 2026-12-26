@@ -269,7 +269,8 @@ function buildCal(containerId, selectedDate, onSelect, datesWithData){
   var today=todayStr();
   var sel=selectedDate||today;
   var d=new Date(sel+'T12:00:00');
-  if(!calState.month){calState.month=d.getMonth();calState.year=d.getFullYear();}
+  // (26/12) quem diz "nenhum mês escolhido" é o ANO zerado: janeiro é o mês 0, e com ele a agenda pulava pro mês do dia marcado
+  if(!calState.year){calState.month=d.getMonth();calState.year=d.getFullYear();}
   var m=calState.month, y=calState.year;
   var meses=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
   var dias=['D','S','T','Q','Q','S','S'];
@@ -363,7 +364,10 @@ document.addEventListener('click',function(e){
     var cal=document.getElementById(id);
     if(!cal) return;
     var btn=cal.previousElementSibling;
-    if(!cal.contains(e.target)&&(!btn||!btn.contains(e.target))){
+    // (26/12) a setinha do mês redesenha a agenda: o botão tocado já saiu da página quando o clique chega aqui, e "não está dentro"
+    // fechava a agenda na cara de quem trocava de mês. Vale o caminho que o clique FEZ (guardado quando ele aconteceu).
+    var dentro=e.composedPath?e.composedPath().indexOf(cal)!==-1:(cal.contains(e.target)||!document.body.contains(e.target));
+    if(!dentro&&(!btn||!btn.contains(e.target))){
       cal.style.display='none';
     }
   });
