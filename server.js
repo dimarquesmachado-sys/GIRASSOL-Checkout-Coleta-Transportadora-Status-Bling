@@ -117,8 +117,8 @@ app.use((req, res, next) => {
 
 /* 26/12/2026: a volta da autorização do Bling só troca o login depois que o admin confirma (autorizacao-confirmada.js) */
 app.all('/callback', require('./autorizacao-confirmada.js').naFrente({ chave: () => ADMIN_KEY }));
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+/* 26/12/2026: até 50 MB só de quem está logado; sem login, o pouco que o login precisa (corpo-so-com-login.js) */
+app.use(require('./corpo-so-com-login.js').criar(express, { logado: (req) => !!verifyToken(req.headers['x-session-token']) }));
 // Arquivos estáticos. JS e HTML são servidos com "no-cache" (o navegador pode
 // guardar, mas DEVE revalidar com o servidor antes de usar) — assim todo deploy
 // novo é pego automaticamente, sem precisar limpar cache no celular.
