@@ -84,8 +84,10 @@ function verifyToken(tok) {
   let payload;
   try { payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString()); } catch (e) { return null; }
   if (!payload.exp || Date.now() > payload.exp) return null; // expirado
-  return payload.u;
+  return estaNaLista(payload.u) ? payload.u : null;
 }
+// 26/12/2026 — quem saiu da lista (USERS) perde o acesso na hora: antes a sessão dele valia até vencer (24 h). Vale também pra foto.
+const estaNaLista = (nome) => typeof nome === 'string' && parseUsers().some(u => u.nome === nome);
 
 // 25/12/2026 — as fotos só com login: o cookie que o <img> manda (fotos-com-login.js) vence junto com a sessão
 const { criar: criarCookieFoto, tipoDaFoto, CAMINHO: CAMINHO_FOTO } = require('./fotos-com-login.js');
@@ -614,10 +616,15 @@ async function blingFetch(url, opcoes = {}, retries = 3) {
 // IP+usuário (não por IP puro) pra um funcionário errando a senha não travar o
 // login dos colegas, que saem do mesmo IP do galpão.
 const LOGIN_MAX = 10;                    // tentativas erradas...
+const LOGIN_MAX_NOME = 30;               // ...ou estas no MESMO NOME, de qualquer lugar (26/12: quem troca de rede a cada tentativa)
 const LOGIN_JANELA = 10 * 60 * 1000;     // ...dentro de 10 min
 const LOGIN_BLOQUEIO = 3 * 60 * 1000;    // bloqueio de 3 min
 const tentativasLogin = new Map();
 function ipDe(req) {
+  // 26/12/2026 — o endereço que o Cloudflare do Render põe (quem pede não forja) vem primeiro: o começo do x-forwarded-for é de quem pede,
+  // e bastava trocá-lo a cada tentativa pra nunca chegar no limite. É a mesma regra do Mover-Pedidos (lib/checkout/login-tentativas)
+  const cf = String(req.headers['cf-connecting-ip'] || req.headers['true-client-ip'] || '').split(',')[0].trim();
+  if (cf) return cf;
   const xf = req.headers['x-forwarded-for'];
   return (xf ? String(xf).split(',')[0] : '').trim() || req.socket.remoteAddress || '?';
 }
@@ -654,10 +661,11 @@ app.post('/login', (req, res) => {
   const { usuario, senha } = req.body;
   const chave = ipDe(req) + '|' + String(usuario || '').slice(0, 60);
   const agora = Date.now();
-  const reg = tentativasLogin.get(chave);
+  const chaveNome = 'nome|' + String(usuario || '').slice(0, 60);
+  const bloqueio = Math.max(...[chave, chaveNome].map(k => (tentativasLogin.get(k) || {}).bloqueadoAte || 0));
 
-  if (reg && reg.bloqueadoAte && agora < reg.bloqueadoAte) {
-    const faltam = Math.ceil((reg.bloqueadoAte - agora) / 1000);
+  if (agora < bloqueio) {
+    const faltam = Math.ceil((bloqueio - agora) / 1000);
     console.warn('⛔ login bloqueado (' + chave + ') — faltam ' + faltam + 's');
     res.setHeader('Retry-After', String(faltam));
     return res.status(429).json({ error: 'Muitas tentativas. Tente de novo em ' + Math.ceil(faltam / 60) + ' min.' });
@@ -670,18 +678,23 @@ app.post('/login', (req, res) => {
   }
   const found = usuarios.find(u => u.nome === usuario && u.senha === senha);
   if (!found) {
-    const base = (reg && agora < reg.expira) ? reg : { n: 0, expira: agora + LOGIN_JANELA };
-    base.n++;
-    if (base.n >= LOGIN_MAX) {
-      base.bloqueadoAte = agora + LOGIN_BLOQUEIO;
-      base.n = 0;
-      console.warn('⛔ login BLOQUEADO por ' + (LOGIN_BLOQUEIO / 60000) + ' min — ' + chave);
+    // o nome só conta se existe: nome inventado não enche a lista
+    for (const [k, max] of [[chave, LOGIN_MAX]].concat(estaNaLista(usuario) ? [[chaveNome, LOGIN_MAX_NOME]] : [])) {
+      const reg = tentativasLogin.get(k);
+      const base = (reg && agora < reg.expira) ? reg : { n: 0, expira: agora + LOGIN_JANELA };
+      base.n++;
+      if (base.n >= max) {
+        base.bloqueadoAte = agora + LOGIN_BLOQUEIO;
+        base.n = 0;
+        console.warn('⛔ login BLOQUEADO por ' + (LOGIN_BLOQUEIO / 60000) + ' min — ' + k);
+      }
+      tentativasLogin.set(k, base);
     }
-    tentativasLogin.set(chave, base);
     return res.status(401).json({ error: 'Usuário ou senha incorretos.' });
   }
 
   tentativasLogin.delete(chave); // acertou: zera o contador
+  tentativasLogin.delete(chaveNome);
   const token = generateToken(usuario);
   cookieFoto.dar(req, res, token);
   res.json({ token, usuario });
@@ -3056,7 +3069,7 @@ app.get('/photos/scan/:key', requireAuth, async (req, res) => {
 // ─── A foto em si, só pra quem está logado (25/12) — o <img> das telas aponta pra cá ───
 app.get(CAMINHO_FOTO + '/:key', async (req, res) => {
   if (parseUsers().length === 0) return res.status(503).json({ error: 'Login indisponível: usuários não configurados.' });
-  if (!cookieFoto.usuario(req) && !verifyToken(req.headers['x-session-token'])) return res.status(401).json({ error: 'Sessão expirada.' });
+  if (!estaNaLista(cookieFoto.usuario(req)) && !verifyToken(req.headers['x-session-token'])) return res.status(401).json({ error: 'Sessão expirada.' });
   res.setHeader('Cache-Control', 'no-store');   // erro não fica guardado
   if (!chaveFotoValida(req.params.key)) return res.status(400).json({ error: 'chave da foto inválida' });
   // (Codex #79) o navegador guarda a foto, mas PERGUNTA a cada uso (no-cache): saiu do app, a pergunta volta 401 e a foto guardada não
