@@ -89,7 +89,7 @@ function capturarFotoVeiculo(){
   
   // Atualiza thumbs no overlay
   document.getElementById('cameraThumbs').innerHTML = fotosVeiculo.map(function(f){
-    return '<img src="'+f+'" style="width:50px;height:50px;margin:4px;border:2px solid lime;border-radius:6px">';
+    return '<img src="'+esc(f)+'" style="width:50px;height:50px;margin:4px;border:2px solid lime;border-radius:6px">';
   }).join('');
   
   // Atualiza área de confirmação
@@ -121,7 +121,7 @@ function atualizarCameraUI(){
   // Thumbnails
   var html = '';
   fotosVeiculo.forEach(function(f, i){
-    html += '<img class="camera-thumb" src="'+f+'" alt="foto '+(i+1)+'">';
+    html += '<img class="camera-thumb" src="'+esc(f)+'" alt="foto '+(i+1)+'">';
   });
   thumbs.innerHTML = html;
 }
@@ -156,7 +156,7 @@ function renderFotosVeiculo(){
   if(!container) return;
   container.innerHTML=fotosVeiculo.map(function(f,i){
     return '<div class="vthumb-wrap">'+
-      '<img src="'+f+'" onclick="verFoto('+i+')" alt="foto '+(i+1)+'">'+
+      '<img src="'+esc(f)+'" onclick="verFoto('+i+')" alt="foto '+(i+1)+'">'+
       '<button class="vthumb-del" onclick="delFoto('+i+')">✕</button>'+
       '</div>';
   }).join('');
@@ -170,7 +170,7 @@ function delFoto(i){
 function verFoto(i){
   var src=fotosVeiculo[i];
   if(!src) return;
-  openModal('<div class="modal-img-wrap"><img src="'+src+'" alt="foto" style="max-width:100%;max-height:82vh;border-radius:8px;display:block"><button class="modal-close" onclick="closeTopModal()">✕</button></div><button class="modal-back" onclick="closeTopModal()">← Voltar</button>');
+  openModal('<div class="modal-img-wrap"><img src="'+esc(src)+'" alt="foto" style="max-width:100%;max-height:82vh;border-radius:8px;display:block"><button class="modal-close" onclick="closeTopModal()">✕</button></div><button class="modal-back" onclick="closeTopModal()">← Voltar</button>');
 }
 
 // ═══ PROBLEMAS ═══
@@ -182,7 +182,7 @@ function renderProblemaSelect(){
   var pkgs=getPkgsAtivos().filter(function(p){return problemaPkgs.indexOf(p.etiqueta)===-1;});
   document.getElementById('problemaSelect').innerHTML=pkgs.length===0?
     '<div style="padding:12px;font-size:12px;color:var(--tm);text-align:center">Nenhum disponível</div>':
-    pkgs.map(function(p){return '<div class="problema-select-item" data-et="'+p.etiqueta+'" onclick="addProblema(this.dataset.et)">'+p.numero+' · '+p.destinatario+'</div>';}).join('');
+    pkgs.map(function(p){return '<div class="problema-select-item" data-et="'+esc(p.etiqueta)+'" onclick="addProblema(this.dataset.et)">'+esc(p.numero)+' · '+esc(p.destinatario)+'</div>';}).join('');
 }
 function addProblema(et){
   if(problemaPkgs.indexOf(et)===-1) problemaPkgs.push(et);
@@ -200,8 +200,8 @@ function renderProblemaList(){
     var p=null;
     for(var i=0;i<packages.length;i++){if(packages[i].etiqueta===et){p=packages[i];break;}}
     return '<div class="problema-item">'+
-      '<div><b>🚫 '+(p?p.numero:et)+'</b>'+(p&&p.nf?' <span style="font-size:10px">NF '+p.nf+'</span>':'')+(p&&p.numLoja?' <span style="font-size:10px;color:var(--bl)">🛒'+p.numLoja+'</span>':'')+'<br><span style="font-size:10px;opacity:.7">'+(p?p.destinatario:'')+'</span></div>'+
-      '<button onclick="delProblema(\''+et+'\')">✕</button>'+
+      '<div><b>🚫 '+esc((p?p.numero:et))+'</b>'+(p&&p.nf?' <span style="font-size:10px">NF '+esc(p.nf)+'</span>':'')+(p&&p.numLoja?' <span style="font-size:10px;color:var(--bl)">🛒'+esc(p.numLoja)+'</span>':'')+'<br><span style="font-size:10px;opacity:.7">'+esc((p?p.destinatario:''))+'</span></div>'+
+      '<button onclick="delProblema(\''+escJs(et)+'\')">✕</button>'+
       '</div>';
   }).join('');
 }
@@ -215,7 +215,7 @@ function showEncerrar(){
   document.getElementById('motivoAlert').style.display='none';
   document.getElementById('motivoPendList').innerHTML=
     '<div style="font-size:11px;color:var(--am);margin-bottom:8px;font-family:var(--mono)">'+pend.length+' pacote(s) que NÃO serão despachados:</div>'+
-    pend.map(function(p){return '<div style="font-size:11px;font-family:var(--mono);color:var(--tm);padding:4px 0;border-bottom:1px solid var(--b1)">• '+p.numero+(p.nf?' · NF '+p.nf:'')+(p.numLoja?' · 🛒'+p.numLoja:'')+'<br><span style="color:var(--th);font-size:10px">'+p.destinatario+'</span></div>';}).join('');
+    pend.map(function(p){return '<div style="font-size:11px;font-family:var(--mono);color:var(--tm);padding:4px 0;border-bottom:1px solid var(--b1)">• '+esc(p.numero)+(p.nf?' · NF '+esc(p.nf):'')+(p.numLoja?' · 🛒'+esc(p.numLoja):'')+'<br><span style="color:var(--th);font-size:10px">'+esc(p.destinatario)+'</span></div>';}).join('');
   document.getElementById('motivoArea').scrollIntoView({behavior:'smooth',block:'start'});
 }
 
@@ -319,7 +319,7 @@ function finalizeColeta(conferido){
     openModal('<div style="padding:20px">'+
       '<div style="font-size:17px;font-weight:800;color:var(--rd);margin-bottom:10px">🚫 '+cancLote.length+' pedido(s) CANCELADO(S) neste lote</div>'+
       '<div style="font-size:13px;color:var(--th);margin-bottom:12px">Foram cancelados no Bling. <b>NÃO ENTREGAR</b> — tire do carro:</div>'+
-      cancLote.map(function(p){return '<div style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--rd);padding:6px 0;border-bottom:1px solid var(--b1)">• '+numLimpo(p.numero)+(p.nf?' · NF '+numLimpo(p.nf):'')+(p.semIdentificacao?' <span style="font-size:11px;font-weight:600">(saiu da lista do Bling — confira)</span>':'')+'</div>';}).join('')+
+      cancLote.map(function(p){return '<div style="font-family:var(--mono);font-size:15px;font-weight:700;color:var(--rd);padding:6px 0;border-bottom:1px solid var(--b1)">• '+esc(numLimpo(p.numero))+(p.nf?' · NF '+numLimpo(p.nf):'')+(p.semIdentificacao?' <span style="font-size:11px;font-weight:600">(saiu da lista do Bling — confira)</span>':'')+'</div>';}).join('')+
       '<button onclick="closeTopModal();tirarCanceladosDoLote();" style="width:100%;padding:14px;background:var(--rd);color:#fff;border:none;border-radius:8px;margin-top:16px;font-weight:800;font-size:14px;cursor:pointer">Tirei do carro — tirar do lote</button>'+
       '<button onclick="closeTopModal();" style="width:100%;padding:12px;background:var(--b2);color:var(--tm);border:none;border-radius:8px;margin-top:8px;cursor:pointer">Voltar</button>'+
       '</div>');
@@ -331,7 +331,7 @@ function finalizeColeta(conferido){
   // Só bloqueia se NÃO for encerramento parcial (com motivo já informado)
   if(pend.length>0&&!encerrandoParcial){
     document.getElementById('missingArea').classList.add('show');
-    document.getElementById('missingList').innerHTML=pend.map(function(p){return '<div class="missing-item">⚠ '+p.numero+(p.nf?' · NF '+p.nf:'')+(p.numLoja?' · 🛒'+p.numLoja:'')+'<br><span style="font-size:10px;color:#F09090">'+p.destinatario+'</span></div>';}).join('');
+    document.getElementById('missingList').innerHTML=pend.map(function(p){return '<div class="missing-item">⚠ '+esc(p.numero)+(p.nf?' · NF '+esc(p.nf):'')+(p.numLoja?' · 🛒'+esc(p.numLoja):'')+'<br><span style="font-size:10px;color:#F09090">'+esc(p.destinatario)+'</span></div>';}).join('');
     document.getElementById('confirmArea').classList.remove('show');
     toast(pend.length+' pacote(s) faltando!','err'); beepError(); return;
   }
