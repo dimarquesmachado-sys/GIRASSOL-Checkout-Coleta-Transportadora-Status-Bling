@@ -176,9 +176,14 @@ function acertarLoteDepoisDaRetirada(fora,semAviso){   // (semAviso: quem chamou
 }
 
 // ═══ HELPERS ═══
-function todayStr(){return new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});}
+// 26/12/2026 (o dono: "é como se tivesse lerdo travando … demora uns 2seg até virar mãozinha"): `toLocaleDateString` com fuso monta um
+// formatador novo A CADA chamada, e quem filtra os pedidos de hoje a chamava uma vez POR PEDIDO. Com o histórico inteiro na memória
+// (12.500 pedidos) cada redesenho prendia a tela 0,7 s (2 s num aparelho 3x mais lento) — e a busca do Bling redesenha a cada pedido lido. O formatador agora é um
+// só (o texto que sai é o mesmo: AAAA-MM-DD em São Paulo) e a lista de hoje pergunta a data uma vez.
+var FORMATO_DIA_SP=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo'});
+function todayStr(){return FORMATO_DIA_SP.format(new Date());}
 function nowTS(){return new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
-function todayPkgs(){return packages.filter(function(p){return p.date===todayStr();});}
+function todayPkgs(){var hoje=todayStr();return packages.filter(function(p){return p.date===hoje;});}
 function lojaToMkt(id){return LOJA_MAP[String(id)]||null;}
 function svcToMkt(s){
   if(!s) return 'melhorenvio';
