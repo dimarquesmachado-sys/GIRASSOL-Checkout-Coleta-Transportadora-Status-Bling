@@ -113,6 +113,8 @@ app.use((req, res, next) => {
   next();
 });
 
+/* 26/12/2026: a volta da autorização do Bling só troca o login depois que o admin confirma (autorizacao-confirmada.js) */
+app.all('/callback', require('./autorizacao-confirmada.js').naFrente({ chave: () => ADMIN_KEY }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // Arquivos estáticos. JS e HTML são servidos com "no-cache" (o navegador pode
