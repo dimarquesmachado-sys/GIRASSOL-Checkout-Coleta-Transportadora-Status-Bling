@@ -90,6 +90,7 @@ function verifyToken(tok) {
 // 25/12/2026 — as fotos só com login: o cookie que o <img> manda (fotos-com-login.js) vence junto com a sessão
 const { criar: criarCookieFoto, tipoDaFoto, CAMINHO: CAMINHO_FOTO } = require('./fotos-com-login.js');
 const cookieFoto = criarCookieFoto({ segredo: SESSION_SECRET });
+const sessoesEncerradas = new Map();   // token -> vencimento: quem deu "Sair" (só na memória)
 const validadeDoToken = (tok) => JSON.parse(Buffer.from(String(tok).split('.')[0], 'base64url').toString()).exp;   // só depois do verifyToken
 
 function requireAuth(req, res, next) {
@@ -103,7 +104,18 @@ function requireAuth(req, res, next) {
   if (!user) return res.status(401).json({ error: 'Sessão expirada.' });
   req.user = user;
   // 25/12: o cookie pra ver as fotos (fotos-com-login.js). Por aqui passa TUDO (bipe, lote, despacho): se ele falhar, falta a foto — nunca a rota
-  try { if (cookieFoto.usuario(req) !== user) cookieFoto.dar(req, res, user, validadeDoToken(req.headers['x-session-token'])); } catch (e) { console.error('cookie da foto:', e.message); }
+  // (Codex #79) o cookie sai só na hora de escrever a resposta, e só se a sessão não saiu (/logout) nesse meio-tempo: o upload demorado
+  // que termina depois do "Sair" não reinstala o acesso às fotos
+  try {
+    const tok = req.headers['x-session-token'];
+    if (cookieFoto.usuario(req) !== user) {
+      const exp = validadeDoToken(tok), escreve = res.writeHead;
+      res.writeHead = function () {
+        try { if (!res.headersSent && !sessoesEncerradas.has(tok)) cookieFoto.dar(req, res, user, exp); } catch (e) { console.error('cookie da foto:', e.message); }
+        return escreve.apply(this, arguments);
+      };
+    }
+  } catch (e) { console.error('cookie da foto:', e.message); }
   next();
 }
 
@@ -693,6 +705,13 @@ app.post('/login', (req, res) => {
 app.post('/logout', (req, res) => {
   // Sessão stateless: não há estado no servidor para remover.
   // O cliente apaga o token do localStorage; o token expira sozinho em 24h.
+  try {
+    const tok = req.headers['x-session-token'];
+    if (verifyToken(tok)) {
+      const agora = Date.now(); sessoesEncerradas.forEach((v, k) => { if (v < agora) sessoesEncerradas.delete(k); });
+      sessoesEncerradas.set(tok, validadeDoToken(tok));
+    }
+  } catch (e) { console.error('logout:', e.message); }
   cookieFoto.tirar(req, res);
   res.json({ ok: true });
 });
@@ -2533,15 +2552,16 @@ async function buscarFoto(fileName) {
   if (doDisco) return { buf: Buffer.from(doDisco.replace(/^data:image\/\w+;base64,/, ''), 'base64') };
   if (!SUPABASE_URL || !SUPABASE_KEY) return { status: 404 };
   let prazo;
+  const corta = new AbortController();   // (Codex #79) estourou o prazo: a requisição e a leitura do corpo são abortadas ANTES da vaga voltar
   try {
     return await Promise.race([
       (async () => {
-        const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, { headers: { 'Authorization': `Bearer ${SUPABASE_KEY}` } });
+        const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${fileName}`, { headers: { 'Authorization': `Bearer ${SUPABASE_KEY}` }, signal: corta.signal });
         if (r.ok) return { buf: await r.buffer() };
         const txt = await r.text().catch(() => '');
         return { status: r.status === 404 || (r.status === 400 && /not.?found|"404"/i.test(txt)) ? 404 : 502 };   // (o Storage responde 400 com o 404 dentro)
       })(),
-      new Promise((_, nao) => { prazo = setTimeout(() => nao(new Error('Supabase sem resposta no prazo')), Number(process.env.FOTO_SUPABASE_PRAZO_MS) || 30000); }),
+      new Promise((_, nao) => { prazo = setTimeout(() => { corta.abort(); nao(new Error('Supabase sem resposta no prazo')); }, Number(process.env.FOTO_SUPABASE_PRAZO_MS) || 30000); }),
     ]);
   } catch (e) { console.error('Foto ' + fileName + ' não veio do Supabase:', e.message); return { status: 502 }; }
   finally { clearTimeout(prazo); }
