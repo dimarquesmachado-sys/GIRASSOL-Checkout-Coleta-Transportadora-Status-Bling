@@ -4,6 +4,8 @@
    nome de segredo (ADMIN_KEY, SESSION_SECRET, SUPABASE_KEY, BLING_*, BLING_RITMO_KEY) e os tokens do Bling guardados em
    /data/bling-tokens.json (relido a cada minuto); o log, também a senha de cada usuário do USERS. Emergência:
    SEGREDOS_SAIDA=desligado. */
+/* 27/12/2026 — a senha da equipe num lugar só (EQUIPE_SENHAS): antes do login ler o USERS, e da rede da saída */
+require('./senhas-da-equipe').aplicar();
 const saidaSemSegredo = require('./saida-sem-segredo');
 saidaSemSegredo.instalar({ pastasDeToken: [{ pasta: '/data', fundo: 0 }] });
 const express = require('express');
