@@ -6,7 +6,8 @@ const { subir, pastaNova } = require('./_servidor');
 const S = require('../senhas-da-equipe');
 { const env = { EQUIPE_SENHAS: 'ana:x:admin,bia:meia,senha,eva:nova', USERS: 'ana:v,bia:v,eva:v,gil:' }, t = [];
   S.aplicar(env, { log: (x) => t.push(x), warn: (x) => t.push(x) });
-  assert.strictEqual(env.USERS, 'ana:v,bia:v,eva:nova,gil:'); assert.ok(!/nova|meia/.test(t.join())); }
+  assert.strictEqual(env.USERS, 'ana:v,bia:v,eva:nova,gil:'); assert.ok(!/nova|meia/.test(t.join()));
+  const e2 = { EQUIPE_SENHAS: 'ana:nova', USERS: 'ana::admin' }; S.aplicar(e2, { log() {}, warn() {} }); assert.strictEqual(e2.USERS, 'ana::admin', 'sem senha pro login (Codex #89): continua sem entrar'); }
 (async () => {
   const s = await subir(pastaNova(), { env: { EQUIPE_SENHAS: 'Ana:nova-da-ana,estranho:nova-do-estranho' } });
   try {

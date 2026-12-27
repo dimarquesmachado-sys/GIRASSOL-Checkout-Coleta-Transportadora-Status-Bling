@@ -47,9 +47,12 @@ function trocarNaLista(nomeEnv, texto, senhas, trocou) {
     if (corte < 0) return par;
     const k = chave(par.slice(0, corte)), nova = senhas.get(k), resto = par.slice(corte + 1);
     if (nova === undefined) return par;
-    /* nas listas …_USUARIOS (menos a do Frágil) a 3ª parte é o perfil; nas outras, tudo depois do nome é a senha */
-    const comPerfil = /_USUARIOS$/.test(nomeEnv) && !/^FRAGIL_/.test(nomeEnv);
-    const partes = resto.split(':'), atual = (comPerfil ? partes[0] : resto).trim();
+    /* a senha de hoje, lida como o LOGIN daquela lista lê: no checkout (…OPERADORES) e no Frágil é tudo depois do nome; nas outras
+       (…_USUARIOS e …USERS) é só até o próximo dois-pontos — "Ana::admin" não entra lá, e tem que continuar não entrando (Codex, Expedição #89).
+       O Devoluções da AMB e o da Girassol leriam ali a senha ":admin": na dúvida entre as duas leituras, não troca — nunca abre porta nova.
+       O perfil depois da senha só existe nas …_USUARIOS */
+    const senhaInteira = /(?:^|_)OPERADORES/.test(nomeEnv) || /^FRAGIL_/.test(nomeEnv), comPerfil = !senhaInteira && /_USUARIOS$/.test(nomeEnv);
+    const partes = resto.split(':'), atual = (senhaInteira ? resto : partes[0]).trim();
     if (!atual) return par;   /* sem senha = não entra aqui: continua não entrando */
     const perfil = comPerfil && PERFIS.includes((partes[1] || '').trim().toLowerCase()) ? ':' + partes[1].trim() : '';
     if (trocou) trocou(k);
