@@ -707,6 +707,28 @@ app.post('/login', (req, res) => {
   res.json({ token, usuario });
 });
 
+/* 27/12/2026 — O LOGIN ÚNICO DO ADMIN (passe-admin.js): quem é admin da GIRASSOL no Mover ou no Devoluções abre a Expedição já logado. Aqui não existe
+   perfil de admin: só entra quem está no USERS com senha, com o mesmo acesso do login de sempre. A Expedição só RECEBE — não dá passe pra
+   ninguém, porque daqui não dá pra saber quem é admin. */
+const passeAdmin = require('./passe-admin.js'), passesAdmin = passeAdmin.criar(), SISTEMA_PASSE = 'expedicao-girassol';
+app.post('/passe', async (req, res) => {
+  const r = passesAdmin.conferir(await passeAdmin.passeDoCorpo(req), SISTEMA_PASSE);
+  const nome = r.ok && /-girassol$/.test(r.de) ? passeAdmin.nomeNaLista(parseUsers().map(u => u.nome), r.nome) : null;
+  if (!nome) {
+    console.warn('[PASSE] recusado — ' + (r.ok ? 'não está no USERS, ou não veio da Girassol' : r.motivo));
+    return passesAdmin.chegou(res, '/');
+  }
+  const token = generateToken(nome), nonce = crypto.randomBytes(16).toString('base64');
+  cookieFoto.dar(req, res, token);
+  console.log('[PASSE] ' + nome + ' entrou vindo de ' + r.de);
+  // a sessão desta tela mora no navegador (public/04-auth.js › doLogin): as mesmas três chaves que o login grava
+  const js = (v) => JSON.stringify(JSON.stringify(v)).replace(/</g, '\\u003c');
+  res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; script-src 'nonce-" + nonce + "'; frame-ancestors 'none'; base-uri 'none'" });
+  res.send('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Abrindo…</title></head><body><script nonce="' + nonce + '">try{localStorage.setItem("expv5_session",' + js(token)
+    + ');localStorage.setItem("expv5_user",' + js(nome) + ');localStorage.setItem("expv5_login_time",String(Date.now()))}catch(e){}location.replace("/")</script></body></html>');
+});
+
 app.post('/logout', (req, res) => {
   // Sessão stateless: não há estado no servidor para remover.
   // O cliente apaga o token do localStorage; o token expira sozinho em 24h.
