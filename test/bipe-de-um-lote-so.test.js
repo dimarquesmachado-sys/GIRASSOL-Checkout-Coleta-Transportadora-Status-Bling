@@ -40,6 +40,8 @@ const T = require('./_servidor.js');
     const patchesDe = (pid) => chamadas().filter((c) => c.m === 'PATCH' && c.c.indexOf('/pedidos/vendas/' + pid + '/') === 0).length;
     const situacao = (pid) => JSON.parse(fs.readFileSync(path.join(bling, 'bling.json'), 'utf8')).pedidos[pid];
     const esperar = async (cond, ms) => { const ate = Date.now() + (ms || 12000); while (Date.now() < ate) { if (await cond()) return true; await new Promise((ok) => setTimeout(ok, 100)); } return false; };
+    /* os lotes do recibo do despacho (gravado depois do PATCH: espera por ele) */
+    const recibosDe = async (pid) => { let l = []; await esperar(() => { try { l = JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')).recibos.filter((x) => String(x.id) === String(pid)).map((x) => x.lotes); } catch (e) { l = []; } return l.length > 0; }); return l; };
     await s.pedir('POST', '/sync/packages', { packages: ids.map((i) => pacote(i)), confirmado: true, idsBling: ids }, A);
 
     /* os dois celulares da mesma pessoa tem os bipes 9701 e 9702 abertos; o 9703 so o B tem */
@@ -77,6 +79,7 @@ const T = require('./_servidor.js');
     r = await s.pedir('POST', '/despachar', { blingIds: ['9701', '9702'], lote: X, bipes: { 9701: id(b1), 9702: id(b2) } }, A);
     assert.deepStrictEqual([r.st, r.j.total], [200, 2], 'o despacho do X');
     assert.ok(await esperar(() => situacao(9701) === 743515 && situacao(9702) === 743515), 'despachados');
+    assert.deepStrictEqual([await recibosDe(9701), await recibosDe(9702)], [[[X]], [[X]]]);
     r = await s.pedir('POST', '/despachar', { blingIds: ['9701', '9702', '9703'], lote: Y, bipes: { 9701: id(b1), 9702: id(b2), 9703: id(b3) } }, B);
     assert.deepStrictEqual([r.st, r.j.total, r.j.ja_despachados], [200, 1, ['9701', '9702']], 'o do Y: os dois ja foram (o recibo do X); so o 9703 entra');
     assert.ok(await esperar(() => situacao(9703) === 743515), 'o 9703 saiu');
@@ -99,8 +102,7 @@ const T = require('./_servidor.js');
     assert.deepStrictEqual((await dados()).filter((x) => x.etiqueta === 'E9704').map((x) => [x.user, x.ts]), [['bia', cB.ts]], 'o bipe do B ficou guardado (o dedup mostra o mais novo dos dois, os dois do X)');
     r = await s.pedir('POST', '/despachar', { blingIds: ['9704'], lote: Y, bipes: { 9704: id(cB) } }, B);
     assert.ok(await esperar(() => situacao(9704) === 743515), 'despachado uma vez');
-    const recibos = JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')).recibos.filter((x) => String(x.id) === '9704');
-    assert.deepStrictEqual(recibos.map((x) => x.lotes), [[X]], 'a operacao ficou no lote X');
+    assert.deepStrictEqual(await recibosDe(9704), [[X]], 'a operacao ficou no lote X');
     /* a reconciliacao do B chega antes dos bipes dele: a coleta fechada e a do X, com o bipe do A */
     await mandar([com(bipe(9710, '10:03', M + 3 * min), X), com(bipe(9711, '10:04', M + 4 * min), X)], A);
     await s.pedir('POST', '/sync/packages', { packages: [col(9710, M + 10 * min), col(9711, M + 10 * min)] }, A);
@@ -139,7 +141,7 @@ const T = require('./_servidor.js');
     r = await mandar([lote(P, 0, { problemas: 1, retidos: ['9708'] }), com(f, P)], A);
     assert.deepStrictEqual([r.j.fechados_em_outro_lote, await cabecalho(P), await loteDe(9708)], [[{ id: id(f), lote: Q }], [0, ['9708'], []], [Q]], 'o A repete a copia dele: fica sabendo, e nada muda');
     assert.ok(await esperar(() => situacao(9708) === 743515));
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')).recibos.filter((x) => String(x.id) === '9708').map((x) => x.lotes), [[Q]], 'a operacao e a do Q');
+    assert.deepStrictEqual(await recibosDe(9708), [[Q]], 'a operacao e a do Q');
     /* duas pessoas: uma reteve com problema, a outra entregou — cada bipe fica no lote dele, e a entrega e de quem entregou */
     const h1 = bipe(9712, '11:02', M + 62 * min), h2 = bipe(9712, '11:03', M + 63 * min, { user: 'bia' });
     await mandar([lote(P, 0, { problemas: 2, retidos: ['9708', '9712'] }), com(h1, P)], A);
@@ -156,7 +158,7 @@ const T = require('./_servidor.js');
     assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(i3), id(i1)] }, B)).j.fechados, [{ id: id(i3), lote: Q }, { id: id(i1), lote: Q }], 'antes de fechar: e do Q');
     r = await s.pedir('POST', '/despachar', { blingIds: ['9713'], lote: S3, bipes: { 9713: id(i3) } }, B);
     assert.ok(await esperar(() => situacao(9713) === 743515));
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')).recibos.filter((x) => String(x.id) === '9713').map((x) => x.lotes), [[Q]], 'a operacao e a do Q');
+    assert.deepStrictEqual(await recibosDe(9713), [[Q]], 'a operacao e a do Q');
     r = await mandar([lote(S3, 2), com(i3, S3), com(i1, S3)], B);
     assert.deepStrictEqual([r.j.fechados_em_outro_lote, await cabecalho(S3), (await cabecalho(Q))[0]], [[{ id: id(i3), lote: Q }, { id: id(i1), lote: Q }], [1, ['9713'], ['9713']], 3], 'o terceiro lote perde o pacote, uma vez');
     /* o bipe retido no P que ja estava FORA da lista (o pacote bipado de novo, outra entrega) e entregue no S4: passa pro S4 */
