@@ -24,7 +24,7 @@ const T = require('./_servidor.js');
   try {
     let A = await s.entrar('ana'), B = await s.entrar('bia');
     const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-    const ids = [9701, 9702, 9703, 9704, 9705, 9706, 9707, 9708, 9709, 9710, 9711, 9712];
+    const ids = [9701, 9702, 9703, 9704, 9705, 9706, 9707, 9708, 9709, 9710, 9711, 9712, 9713, 9714];
     const pacote = (id, extra) => Object.assign({ blingId: id, numero: String(id), etiqueta: 'E' + id, mkt: 'ml', status: 'pendente', date: hoje }, extra || {});
     const M = Date.now() - 3 * 3600 * 1000, min = 60000;   /* (o relogio da historia: 3 h atras) */
     const bipe = (pid, time, ts, extra) => Object.assign({ etiqueta: 'E' + pid, mkt: 'ml', date: hoje, time, ts, user: 'ana', numero: String(pid) }, extra || {});
@@ -142,12 +142,36 @@ const T = require('./_servidor.js');
     assert.strictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(h2)] }, B)).j.fechados, undefined, 'o P nao entregou: o B pode fechar');
     r = await mandar([lote(Q, 2), com(f, Q), com(h2, Q)], B);
     assert.deepStrictEqual([r.j, await loteDe(9712), (await cabecalho(Q))[0]], [{ ok: true }, [Q], 2], 'a entrega e a do Q');
+    /* (Codex #92) RETIDO no P, ENTREGUE no Q, e um terceiro aparelho ainda com a entrega aberta: ela e do Q, nao do P. O terceiro com o
+       mesmo bipe do P (que o dedup ja tirou da lista) e com um bipe dele */
+    const i1 = bipe(9713, '11:04', M + 63.2 * min), i2 = bipe(9713, '11:05', M + 63.5 * min, { user: 'bia' }), i3 = bipe(9713, '11:06', M + 64 * min, { user: 'eva' });
+    const RT = ['9708', '9712', '9713'], S3 = 'lote_ml_' + (M + 75 * min);
+    await mandar([lote(P, 0, { problemas: 3, retidos: RT }), com(i1, P)], A);
+    await mandar([lote(Q, 3), com(f, Q), com(h2, Q), com(i2, Q)], B);
+    assert.deepStrictEqual([await loteDe(9713), (await dados()).filter((x) => x.etiqueta === 'E9713').map((x) => x.ts)], [[Q], [i2.ts]], 'na lista ficou o do Q (o do P saiu pelo dedup)');
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(i3), id(i1)] }, B)).j.fechados, [{ id: id(i3), lote: Q }, { id: id(i1), lote: Q }], 'antes de fechar: e do Q');
+    r = await s.pedir('POST', '/despachar', { blingIds: ['9713'], lote: S3, bipes: { 9713: id(i3) } }, B);
+    assert.ok(await esperar(() => situacao(9713) === 743515));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'despacho-fila.json'), 'utf8')).recibos.filter((x) => String(x.id) === '9713').map((x) => x.lotes), [[Q]], 'a operacao e a do Q');
+    r = await mandar([lote(S3, 2), com(i3, S3), com(i1, S3)], B);
+    assert.deepStrictEqual([r.j.fechados_em_outro_lote, await cabecalho(S3), (await cabecalho(Q))[0]], [[{ id: id(i3), lote: Q }, { id: id(i1), lote: Q }], [1, ['9713'], ['9713']], 3], 'o terceiro lote perde o pacote, uma vez');
+    /* o bipe retido no P que ja estava FORA da lista (o pacote bipado de novo, outra entrega) e entregue no S4: passa pro S4 */
+    const j1 = bipe(9714, '11:05', M + 64.5 * min), j2 = bipe(9714, '13:00', M + 170 * min, { user: 'bia' }), S4 = 'lote_ml_' + (M + 76 * min), S5 = 'lote_ml_' + (M + 172 * min);
+    await mandar([lote(P, 0, { problemas: 4, retidos: RT.concat(['9714']) }), com(j1, P)], A);
+    await mandar([lote(S5, 1), com(j2, S5)], B);
+    r = await mandar([lote(S4, 1), com(j1, S4)], A);
+    assert.deepStrictEqual([r.j, await cabecalho(S4), await loteDe(9714)], [{ ok: true }, [1, [], []], [S5]], 'o S4 entregou: conta');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'scans-fechados-fora.json'), 'utf8'))[id(j1)].lote, S4, 'e a protecao do bipe diz o lote que entregou');
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(f)] }, B)).j.fechados, [{ id: id(f), lote: Q }]);
+    const k1 = bipe(9709, '10:59', M + 59 * min);
+    await mandar([lote(P, 0, { problemas: 5, retidos: RT.concat(['9714', '9709']) }), com(k1, P)], A);
+    assert.strictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(k1)] }, B)).j.fechados, undefined, 'o bipe que o P so reteve: o B pode fechar com ele');
     /* o contrario: entregue no primeiro e retido no segundo — o segundo nao tinha contado: nao desconta */
     const g = bipe(9709, '11:01', M + 61 * min);
-    await mandar([lote(Q, 3), com(f, Q), com(h2, Q), com(g, Q)], B);
+    await mandar([lote(Q, 4), com(f, Q), com(h2, Q), com(i2, Q), com(g, Q)], B);
     const R = 'lote_ml_' + (M + 72 * min);
     await mandar([lote(R, 0, { problemas: 1, retidos: ['9709'] }), com(g, R)], A);
-    assert.deepStrictEqual([await loteDe(9709), await cabecalho(R), (await cabecalho(Q))[0]], [[Q], [0, ['9709'], []], 3]);
+    assert.deepStrictEqual([await loteDe(9709), await cabecalho(R), (await cabecalho(Q))[0]], [[Q], [0, ['9709'], []], 4]);
 
     /* ═══ 6 — o disco recusa: nada confirmado, nada muda ═══ */
     const antes = await dados();

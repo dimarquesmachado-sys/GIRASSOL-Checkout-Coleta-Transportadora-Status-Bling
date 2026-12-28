@@ -531,8 +531,9 @@ function loadFromServer(cb, completo){
           if(!s||s.tipo==='lote'||!s.loteId) return;
           var id=scanIdOf(s), m=meus[id], rt=retidosEm[s.loteId]||[];
           if(!m||m.loteId===s.loteId) return;
-          // (fechado aqui, e o lote de lá só RETEVE o pacote com problema: quem entregou pode ter sido este — o envio daqui decide)
-          if(m.loteId&&(rt.indexOf(numeroDoBipe(m))!==-1||rt.indexOf(String(m.etiqueta))!==-1)) return;
+          // (o lote de lá só RETEVE o pacote com problema: quem entrega pode ser este aparelho — aberto aqui, continua na coleta; fechado
+          // aqui, o envio daqui decide. Codex #92: valia só pro fechado, e o aberto saía da coleta que ia entregá-lo)
+          if(rt.indexOf(numeroDoBipe(m))!==-1||rt.indexOf(String(m.etiqueta))!==-1) return;
           fechadosLa.push({id:id,lote:String(s.loteId)});
         });
         if(fechadosLa.length){

@@ -6,7 +6,9 @@
      2. nem a conferencia responde (fecha sem ela): a resposta do envio corrige o lote do 2o celular — o total na tela e no servidor, o
         bipe no lote certo, o aviso — e o pedido vai pro Bling uma vez so;
      3. o download traz o vinculo: o pacote aberto no 2o celular sai da coleta dele e nao volta quando o app abre de novo;
-     4. duas pessoas, cada uma com o bipe dela do mesmo pacote: quem fecha depois fica sabendo.
+     4. duas pessoas, cada uma com o bipe dela do mesmo pacote: quem fecha depois fica sabendo;
+     5. (Codex #92) o 1o celular RETEVE o pacote com problema: ele continua na coleta do 2o (pela conferencia e pelo download), que o
+        entrega — a entrega conta no lote do 2o.
    Precisa do Playwright com o Chromium (`npm test` pula com aviso quando nao ha).
    uso: node test/navegador/lote-em-dois-aparelhos.js [pasta pra gravar os prints] */
 const path = require('path'), fs = require('fs');
@@ -18,7 +20,7 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
 
 (async () => {
   const pasta = T.pastaNova(), bling = T.pastaNova();
-  const ids = [6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008];
+  const ids = [6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010];
   fs.writeFileSync(path.join(bling, 'bling.json'), JSON.stringify({ pedidos: ids.reduce((o, i) => Object.assign(o, { [i]: 24 }), {}) }));
   const s = await T.subir(pasta, { bling });
   const b = await chromium.launch();
@@ -127,6 +129,29 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
     av = await avisos(F);
     assert.ok(await esperar(async () => (await na()) === 'coletado', 4000), 'e a lista dela é buscada na hora: ninguém bipa de novo o que já foi');
     assert.deepStrictEqual([(await lotes(F)).map((x) => x[0]).filter((l) => antesF.indexOf(l) === -1 && l !== loteE).length, (await F.estado()).sessao, await loteDo(F, 6008), /Lote NÃO fechado: 86008 já foi fechado em outro aparelho/.test(av)], [0, [], [loteE], true], 'a Bia fica sabendo — ' + av);
+
+    /* ═══ 5 — retido no 1º, entregue pelo 2º ═══ */
+    const tGil = await s.entrar('gil');
+    const G = await aparelho('gil', tGil); await G.p.waitForTimeout(2300);
+    await bipar(G, [6009, 6010]);
+    const H = await aparelho('gil', tGil); await H.p.waitForTimeout(2500);
+    assert.deepStrictEqual((await H.estado()).sessao.slice().sort(), ['ETQ-6009', 'ETQ-6010']);
+    await G.p.evaluate(() => { problemaPkgs = ['ETQ-6009']; });
+    const antesG = (await lotes(G)).map((x) => x[0]);
+    await fechar(G);
+    const [loteG, qG] = (await lotes(G)).filter((x) => antesG.indexOf(x[0]) === -1)[0];
+    assert.strictEqual(qG, 1, 'o 1º entregou um e reteve o outro');
+    await esperar(async () => (await noServidor()).some((x) => x.id === loteG));
+    /* só os bipes vêm (o pacote segue pendente na tela do 2º): o entregue sai da coleta, o retido fica */
+    await H.ctx.route('**/sync/data*', async (rt) => { const x = await rt.fetch(); const j = await x.json(); j.packages = []; await rt.fulfill({ response: x, json: j }); });
+    await H.sincronizar();
+    assert.deepStrictEqual([(await H.estado()).sessao, await loteDo(H, 6010), await loteDo(H, 6009)], [['ETQ-6009'], [loteG], [null]], 'pelo download');
+    const antesH = (await lotes(H)).map((x) => x[0]);
+    await fechar(H); await H.p.waitForTimeout(700);
+    const [loteH, qH] = (await lotes(H)).filter((x) => antesH.indexOf(x[0]) === -1)[0] || [];
+    assert.deepStrictEqual([qH, await loteDo(H, 6009)], [1, [loteH]], 'o 2º fechou com ele — ' + await avisos(H));
+    const svF = await noServidor();
+    assert.deepStrictEqual([svF.filter((x) => x.tipo === 'lote' && [loteG, loteH].indexOf(x.id) !== -1).map((x) => [x.id, x.qtd]).sort(), svF.filter((x) => x.tipo !== 'lote' && x.etiqueta === 'ETQ-6009').map((x) => x.loteId)], [[[loteG, 1], [loteH, 1]].sort(), [loteH]], 'dois pacotes, duas entregas, cada uma no lote de quem entregou');
 
     assert.deepStrictEqual(erros, [], 'nenhum erro de script nas telas');
     console.log('ok — o mesmo bipe em dois celulares (Codex A196): um lote só; o segundo fica sabendo antes de fechar, ou tem o total corrigido depois; o pacote sai da coleta pelo download; e o Bling recebe uma vez');

@@ -79,7 +79,8 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   duas pessoas no mesmo pacote são a mesma entrega só quando cada um foi feito
   antes de o lote do outro fechar; bipado de novo depois é coleta nova. O lote que
   só **reteve** o pacote com problema (`retidos`, no cabeçalho) cede o bipe pro que
-  entregou.
+  entregou: ele não conta como "já fechado" nem na conferência nem no download (o
+  pacote continua na coleta aberta que vai entregá-lo).
 - Fotos de etiqueta vão para o Supabase e o base64 local é descartado depois;
   o upload tem retry — **não remover o retry**.
 - Nada de "limpar", "resetar" ou "normalizar" dados existentes.

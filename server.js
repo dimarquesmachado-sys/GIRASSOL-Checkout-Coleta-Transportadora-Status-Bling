@@ -2954,19 +2954,20 @@ function indiceDosFechados() {
   return { porId, porPacote, lotes };
 }
 // em que lote a entrega deste bipe já está? `lote`: o lote que está fechando agora (sem ele, é a pergunta de antes de fechar).
-// → null (em nenhum, ou no próprio) | { lote, retido, porBipe }
+// (Codex #92) Primeiro quem ENTREGOU — o lote deste bipe ou, da mesma entrega, o do outro bipe do pacote (o que só reteve é pulado: o
+// pacote retido no P e entregue no Q é do Q, mesmo com o P antes); só sem nenhum é que conta o lote que RETEVE este bipe.
+// → null (em nenhum, ou no próprio) | { lote, retido }
 function outroLoteDoBipe(indice, id, lote) {
-  const dizer = (x, porBipe) => ({ lote: x.lote, porBipe, retido: reteve(indice.lotes.get(x.lote), numeroDoPacote(x.etiqueta, x.date, x.numero), x.etiqueta) === true });
+  const soReteve = x => reteve(indice.lotes.get(x.lote), numeroDoPacote(x.etiqueta, x.date, x.numero), x.etiqueta) === true;
   const esse = indice.porId.get(id);
-  if (esse) return esse.lote === lote ? null : dizer(esse, true);
+  if (esse && esse.lote === lote) return null;
+  if (esse && !soReteve(esse)) return { lote: esse.lote, retido: false };
   const b = partesDoBipe(id), fecha = lote ? horaDoLote(lote) : Date.now();
-  if (!b) return null;
-  const outro = (indice.porPacote.get(b.etiqueta + '_' + b.date) || [])
-    .filter(x => x.lote !== lote && bipadoAntesDe(b.ts, horaDoLote(x.lote)) && bipadoAntesDe(x.ts, fecha))
+  const outro = b && (indice.porPacote.get(b.etiqueta + '_' + b.date) || [])
+    .filter(x => x.lote !== lote && bipadoAntesDe(b.ts, horaDoLote(x.lote)) && bipadoAntesDe(x.ts, fecha) && !soReteve(x))
     .sort((x, y) => horaDoLote(x.lote) - horaDoLote(y.lote))[0];
-  if (!outro) return null;
-  const r = dizer(outro, false);
-  return r.retido ? null : r;   // (outro bipe, e o lote de lá não entregou o pacote: a entrega é a deste)
+  if (outro) return { lote: outro.lote, retido: false };
+  return esse ? { lote: esse.lote, retido: true } : null;
 }
 // o lote da ENTREGA deste bipe, pro despacho: o que veio no pedido, ou o que já tinha entregado o pacote (sem lote no pedido, não se sabe)
 function loteDaEntrega(indice, bipe, lote) {
@@ -2991,7 +2992,7 @@ app.post('/lote/validar', requireAuth, exigirRetiradas, (req, res) => {
   const ids = Array.isArray(req.body && req.body.bipes) ? req.body.bipes.slice(0, 500) : null;
   if (!ids) return res.status(400).json({ ok: false, erro: 'bipes obrigatório' });
   const indice = indiceDosFechados(), fechados = [];   // (A196)
-  ids.forEach(id => { const x = typeof id === 'string' ? outroLoteDoBipe(indice, id) : null; if (x) fechados.push({ id, lote: x.lote }); });
+  ids.forEach(id => { const x = typeof id === 'string' ? outroLoteDoBipe(indice, id) : null; if (x && !x.retido) fechados.push({ id, lote: x.lote }); });   // (o que o outro lote só RETEVE pode ser entregue neste)
   res.json(Object.assign({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) }, fechados.length ? { fechados } : {}));
 });
 
@@ -3079,12 +3080,14 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
         if (deLa) {
           const daqui = lotesDoEnvio.get(String(s.loteId)) || jaFechados.lotes.get(String(s.loteId));
           // o lote de lá só RETEVE o pacote e o deste envio o ENTREGOU: o bipe vem pra cá, e o de lá deixa de listá-lo
-          if (deLa.retido && cur && cur.loteId && scanIdOf(cur) === scanIdOf(s) && reteve(daqui, numeroDoPacote(s.etiqueta, s.date, s.numero), s.etiqueta) === false) {
-            perdem.push({ s, de: deLa.lote }); map.set(k, s); return;
+          if (deLa.retido && reteve(daqui, numeroDoPacote(s.etiqueta, s.date, s.numero), s.etiqueta) === false) {
+            perdem.push({ s, de: deLa.lote });
+            if (!cur || scanIdOf(cur) === scanIdOf(s)) map.set(k, s);
+            return;
           }
           emOutroLote.push({ id: scanIdOf(s), lote: deLa.lote }); perdem.push({ s, de: String(s.loteId) });
-          // o bipe da outra pessoa (mesmo pacote, mesma entrega) é registro também: fica guardado, no lote certo
-          if (!deLa.porBipe && !(cur && cur.loteId)) map.set(k, Object.assign({}, s, { loteId: deLa.lote }));
+          // o bipe que não está fechado na lista (o da outra pessoa, ou o que o dedup tirou) é registro também: fica guardado, no lote certo
+          if (!(cur && cur.loteId)) map.set(k, Object.assign({}, s, { loteId: deLa.lote }));
           return;
         }
       }
@@ -3150,10 +3153,13 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
     // (Codex #42, 4ª revisão) o bipe FECHADO que o dedup tira (o pacote fechado de novo no dia): continua registro — ver fechadosFora.
     // (5ª revisão) A ORDEM: a proteção vai pro DISCO antes de ele sair da lista; se ela não gravar, ele NÃO sai (fica nos bipes, no disco
     // — dois fechados do mesmo pacote no dia, até a próxima sincronização tentar de novo): nunca a lista sem ele e a proteção só na memória
-    const tirados = all.filter(s => s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && !fechadosFora[scanIdOf(s)]);
+    // (A196) e o que já estava fora e mudou de lote (o de lá só reteve o pacote): a proteção passa a dizer o lote certo
+    const foraEm = s => { const x = fechadosFora[scanIdOf(s)]; return x ? String(x.lote || '') : null; };
+    const tirados = all.filter(s => s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && foraEm(s) !== String(s.loteId).slice(0, 80));
+    const foraAntes = new Map(tirados.map(s => [scanIdOf(s), fechadosFora[scanIdOf(s)]]));
     tirados.forEach(s => { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; });
     const ficam = new Set();
-    if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
+    if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { const x = foraAntes.get(scanIdOf(s)); if (x) fechadosFora[scanIdOf(s)] = x; else delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
     const scansAntes = sharedScans;
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
     const scansGravados = saveScansToDisk();      // só os scans mudaram
