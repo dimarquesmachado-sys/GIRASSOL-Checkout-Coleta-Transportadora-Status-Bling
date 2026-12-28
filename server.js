@@ -3177,10 +3177,12 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
       tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; });
       saveFechadosFora();   // (se nem isto gravar, o índice ignora a proteção de bipe que está na lista: indiceDosFechados)
     }
+    let trocaNaoGravou = false;
     if (scansGravados && mudaram.length) {
       const antesM = new Map(mudaram.map(s => [scanIdOf(s), fechadosFora[scanIdOf(s)]]));
       anotarFora(mudaram);
-      if (!saveFechadosFora()) antesM.forEach((x, id) => { fechadosFora[id] = x; });   // (o aparelho manda de novo, e a troca é refeita)
+      trocaNaoGravou = !saveFechadosFora();
+      if (trocaNaoGravou) antesM.forEach((x, id) => { fechadosFora[id] = x; });
     }
     if (scansGravados) reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42) — só o bipe GRAVADO reaplica
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
@@ -3193,6 +3195,9 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
       console.warn('⚠ sync/scans: os bipes NÃO foram pro disco — nada deste envio foi confirmado (o aparelho manda de novo)');
       return res.status(500).json({ ok: false, error: 'não consegui gravar os bipes — tente de novo' });
     }
+    // (Codex #92) a troca de lote do bipe que já estava fora da lista não gravou: com o 200 o aparelho daria o bipe por recebido e, passados
+    // os dias do reenvio, não o mandaria mais. Erro: ele manda de novo, e repetir não muda o que já foi gravado (os lotes, os bipes)
+    if (trocaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a troca de lote — tente de novo' });
     if (novas.size || barrados) console.log('🔄 sync/scans: ' + (novas.size ? 'retirada(s) nova(s) guardada(s); ' : '') + barrados + ' cópia(s) de bipe retirado barrada(s)' + (comLoteBarrados.length ? ' (' + comLoteBarrados.length + ' com lote: o lote fechou sobre a cópia velha)' : ''));
     // (A203, Codex #56) O RECIBO DAS REMOÇÕES SÓ SAI DEPOIS DE OS BIPES IREM PRO DISCO. Com o recibo o aparelho PARA de mandar a
     // remoção; se a gravação falhou, ela valeu só na memória — um reinício devolveria o bipe e ninguém pediria de novo pra

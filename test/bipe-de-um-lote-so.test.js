@@ -176,6 +176,14 @@ const T = require('./_servidor.js');
     r = await mandar([lote(W0, 1), com(bipe(9703, '10:01', M + min), W0)], A);
     assert.deepStrictEqual([r.st, Object.keys(fora()).filter((k) => /_E9703_/.test(k))], [500, []], 'e a protecao do que ia sair da lista volta');
     fs.rmdirSync(travados);
+    /* (Codex #92) os bipes gravam, a troca de lote nao: erro — com o 200 o aparelho dava o bipe por recebido */
+    const travada = path.join(pasta, 'scans-fechados-fora.json.tmp');
+    fs.mkdirSync(travada);
+    for (let i = 0; i < 2; i++) {
+      r = await mandar([lote(S4, 1), com(j1, S4)], A);
+      assert.deepStrictEqual([r.st, r.j.ok, fora()[id(j1)].lote, await valida()], [500, false, P, antesV], 'a troca nao gravou: nao confirma');
+    }
+    fs.rmdirSync(travada);
     r = await mandar([lote(S4, 1), com(j1, S4)], A);
     assert.deepStrictEqual([r.j, await cabecalho(S4), await loteDe(9714)], [{ ok: true }, [1, [], []], [S5]], 'o disco voltou: o S4 entregou, conta');
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'scans-fechados-fora.json'), 'utf8'))[id(j1)].lote, S4, 'e a protecao do bipe diz o lote que entregou');
