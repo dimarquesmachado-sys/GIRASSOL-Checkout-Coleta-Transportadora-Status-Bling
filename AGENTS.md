@@ -69,6 +69,18 @@ operacionais e fiscais**. Nenhuma sugestão pode resultar em perda deles.
   `fechado` o aparelho desfaz a remoção dele (o registro volta pelo download) e
   guarda o aviso até o "Entendi" (`retiradasFechadas`). A tela diz o estado na
   etiqueta `retPend` do topo ("em envio", "confirmada", "já fechado").
+  **O bipe é de UM lote só** (28/12, A196): vale o primeiro fechamento que chegou ao
+  servidor. O lote que chega depois com o mesmo bipe continua registrado, mas perde
+  o pacote (`recusados`/`descontados`, o `qtd` corrigido uma vez), e o aparelho
+  recebe o vínculo certo: antes de fechar (`fechados`, no `/lote/validar`), na
+  resposta do envio (`fechados_em_outro_lote` + `lotes_corrigidos`) e no download
+  (`adotarLoteDoServidor`, 09). O pacote **continua coletado** — não é recusa. O
+  despacho do segundo lote é a operação do primeiro (`loteDaEntrega`). Bipes de
+  duas pessoas no mesmo pacote são a mesma entrega só quando cada um foi feito
+  antes de o lote do outro fechar; bipado de novo depois é coleta nova. O lote que
+  só **reteve** o pacote com problema (`retidos`, no cabeçalho) cede o bipe pro que
+  entregou: ele não conta como "já fechado" nem na conferência nem no download (o
+  pacote continua na coleta aberta que vai entregá-lo).
 - Fotos de etiqueta vão para o Supabase e o base64 local é descartado depois;
   o upload tem retry — **não remover o retry**.
 - Nada de "limpar", "resetar" ou "normalizar" dados existentes.

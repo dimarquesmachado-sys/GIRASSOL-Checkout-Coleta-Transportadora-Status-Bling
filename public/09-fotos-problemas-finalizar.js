@@ -285,12 +285,23 @@ function conferirLoteNoServidor(){
   // que o servidor disse que foi retirado sai do lote daqui do mesmo jeito.
   var revisao=function(){ return String(activeMkt)+'#'+colSession.join('|')+'#'+problemaPkgs.join('|')+'#'+bipesDoLoteAberto().join('|')+'#'+(encerrandoParcial?1:0); };
   var naConferencia=revisao();
-  function seguir(retirados){
+  function seguir(retirados,fechados){
     if(feito) return;
     feito=true; _conferindoLote=false;
-    if(revisao()!==naConferencia){
+    var mudouAntes=revisao()!==naConferencia;
+    // 28/12/2026 (auditoria do Codex A196) o bipe que outro aparelho JÁ FECHOU num lote: é daquele lote — sai deste, com o aviso
+    var jaLa=(fechados&&fechados.length)?adotarLoteDoServidor(fechados):null, numsLa=jaLa?jaLa.abertos:[];
+    if(mudouAntes){
       if(retirados&&retirados.length) acertarLoteDepoisDaRetirada(tirarBipesRetirados(retirados),true);
       toast('⚠ O lote mudou durante a conferência — confira e feche de novo','err'); beepError();
+      return;
+    }
+    if(numsLa.length){
+      if(retirados&&retirados.length) acertarLoteDepoisDaRetirada(tirarBipesRetirados(retirados),true);
+      toast('⚠ Lote NÃO fechado: '+jaFechadosEmOutro(numsLa)+' deste lote'+(retirados&&retirados.length?' (e '+retirados.length+' foi tirado em outro aparelho)':'')+' — confira e feche de novo','err');
+      beepError();
+      // a lista daqui ainda o mostra pendente (este aparelho não soube do outro lote): busca agora, pra ninguém bipar de novo
+      if(typeof loadFromServer==='function') loadFromServer(function(){ if(activeMkt&&typeof renderPkgList==='function') renderPkgList(); });
       return;
     }
     if(retirados&&retirados.length){
@@ -306,7 +317,7 @@ function conferirLoteNoServidor(){
   var prazo=setTimeout(function(){ seguir(null); },6000);   // o servidor não respondeu em 6 s: fecha (ele barra depois)
   apiFetch('/lote/validar',{method:'POST',body:JSON.stringify({bipes:ids})})
   .then(function(r){ return r&&r.ok ? r.json() : null; })
-  .then(function(d){ clearTimeout(prazo); seguir(d&&Array.isArray(d.retirados)?d.retirados:null); })
+  .then(function(d){ clearTimeout(prazo); seguir(d&&Array.isArray(d.retirados)?d.retirados:null,d&&Array.isArray(d.fechados)?d.fechados:null); })
   .catch(function(){ clearTimeout(prazo); seguir(null); });
 }
 function finalizeColeta(conferido){
@@ -399,7 +410,7 @@ var obs=document.getElementById('obsLote').value.trim();
     }
   }
 });
-scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qtdEntregues,problemas:problemaPkgs.length,obs:obs,fotosVeiculo:fotosVeiculo.slice(),vinculo:1});   // (A234) vinculo: os bipes vão pelo loteId (o histórico nunca deduz pelo horário)
+scans.unshift({tipo:'lote',id:loteId,mkt:activeMkt,date:loteDate,time:now,qtd:qtdEntregues,problemas:problemaPkgs.length,obs:obs,fotosVeiculo:fotosVeiculo.slice(),retidos:problemaPkgs.map(function(c){ return String((pacoteDe[c]&&pacoteDe[c].numero)||c); }),vinculo:1});   // (A196) retidos: os que NÃO entraram no qtd — é por eles que o total se corrige sem descontar duas vezes · (A234) vinculo: os bipes vão pelo loteId (o histórico nunca deduz pelo horário)
   svScans();
   svScans(); // salva loteId nos scans antes de sync
   syncToServer();
@@ -672,6 +683,74 @@ function juntarRecusasDoLote(loc, srv){
   if(dF.length){ loc.descontados=dl.concat(dF); loc.qtd=Math.max(0,(Number(loc.qtd)||0)-dF.length); }
   return true;
 }
+// ═══ O BIPE É DE UM LOTE SÓ (28/12/2026 — auditoria do Codex A196: "Dois aparelhos fecham o mesmo bipe em dois lotes") ═══
+// O servidor diz em que lote cada bipe está fechado (`lista`: [{ id, lote }] — do /lote/validar, do /sync/scans e do download): vale o
+// primeiro fechamento que chegou lá. Aqui:
+//   · o bipe ABERTO passa a ser desse lote e sai da coleta em andamento (antes este aparelho ignorava o vínculo, porque já "tinha" a
+//     chave do minuto, e fechava o mesmo pacote de novo);
+//   · o bipe que este aparelho fechou em OUTRO lote troca de lote, e o lote daqui fica com o total certo (o registro dele continua, com
+//     as fotos). O pacote continua coletado: a entrega é uma só, a do primeiro lote.
+// `corrigidos`: os cabeçalhos que o servidor já corrigiu. → { abertos: [números], trocados: [números] }
+function jaFechadosEmOutro(nums){ return nums.join(', ')+(nums.length>1?' já foram fechados em outro aparelho e saíram':' já foi fechado em outro aparelho e saiu'); }
+function numeroDoBipe(s){
+  for(var i=0;i<packages.length;i++){ if(packages[i]&&packages[i].etiqueta===s.etiqueta&&packages[i].date===s.date&&packages[i].numero) return String(packages[i].numero); }
+  return String(s.numero||s.etiqueta);
+}
+function tirarDoLoteAqui(loteId,s){
+  var n=numeroDoBipe(s);
+  for(var i=0;i<scans.length;i++){
+    var L=scans[i];
+    if(!L||L.tipo!=='lote'||L.id!==loteId) continue;
+    if((L.recusados||[]).map(String).indexOf(n)!==-1) return;   // já saiu deste lote: não desconta de novo
+    var rt=Array.isArray(L.retidos)?L.retidos.map(String):null;
+    var retido=rt?(rt.indexOf(n)!==-1||rt.indexOf(String(s.etiqueta))!==-1):packages.some(function(p){ return p&&p.etiqueta===s.etiqueta&&p.date===s.date&&p.status==='problema'; });
+    if(!retido){ L.qtd=Math.max(0,(Number(L.qtd)||0)-1); L.descontados=(L.descontados||[]).concat([n]); }
+    L.recusados=(L.recusados||[]).concat([n]); delete L._sv;
+    return;
+  }
+}
+function adotarLoteDoServidor(lista,corrigidos){
+  var r={abertos:[],trocados:[]}, abertos=[], mexeu=false, onde={};
+  (Array.isArray(corrigidos)?corrigidos:[]).forEach(function(srv){
+    for(var i=0;i<scans.length;i++){ if(srv&&scans[i]&&scans[i].tipo==='lote'&&scans[i].id===srv.id&&juntarRecusasDoLote(scans[i],srv)) mexeu=true; }
+  });
+  (Array.isArray(lista)?lista:[]).forEach(function(x){ if(x&&typeof x.id==='string'&&typeof x.lote==='string'&&x.lote) onde[x.id]=x.lote; });
+  for(var j=0;j<scans.length;j++){
+    var s=scans[j];
+    if(!s||s.tipo==='lote') continue;
+    var certo=onde[scanIdOf(s)];
+    if(!certo||s.loteId===certo) continue;
+    var era=s.loteId;
+    s.loteId=certo; mexeu=true;
+    if(era){ tirarDoLoteAqui(era,s); r.trocados.push(numeroDoBipe(s)); }
+    else abertos.push(s);
+  }
+  if(mexeu) svScans();
+  // o aberto que estava na coleta em andamento daqui (a do dia dela, não a do relógio) sai dela — a não ser que o pacote tenha outro
+  // bipe aberto nesta coleta: aí quem decide é a conferência do fechamento (o servidor sabe se é a mesma entrega)
+  var dia=colSessionDate||todayStr();
+  abertos.forEach(function(s){
+    var ix=colSession.indexOf(s.etiqueta);
+    if(ix===-1||s.date!==dia) return;
+    if(scans.some(function(x){ return x&&x.tipo!=='lote'&&!x.loteId&&x.etiqueta===s.etiqueta&&x.date===dia&&(!x.user||x.user===currentUser); })) return;
+    colSession.splice(ix,1);
+    var ip=problemaPkgs.indexOf(s.etiqueta); if(ip!==-1) problemaPkgs.splice(ip,1);
+    r.abertos.push(numeroDoBipe(s));
+  });
+  if(r.abertos.length){
+    if(typeof salvarSessaoColeta==='function') salvarSessaoColeta();
+    var ca=document.getElementById('confirmArea'); if(ca&&!colSession.length) ca.classList.remove('show');
+    if(activeMkt&&typeof renderPkgList==='function') renderPkgList();
+  }
+  return r;
+}
+// o /sync/scans disse que bipes deste aparelho já eram de outro lote: troca e avisa
+function trocarLotesDoRecibo(d){
+  if(!d||!Array.isArray(d.fechados_em_outro_lote)||!d.fechados_em_outro_lote.length) return;
+  var r=adotarLoteDoServidor(d.fechados_em_outro_lote,d.lotes_corrigidos);
+  if(r.trocados.length) toast('⚠ '+r.trocados.join(', ')+(r.trocados.length>1?' já estavam fechados em outro aparelho: contam':' já estava fechado em outro aparelho: conta')+' só naquele lote. O total do lote daqui foi corrigido','warn');
+}
+
 // (o /sync/scans devolve a identidade do bipe com lote que ele barrou: o pedido dele volta também)
 function recusaPorBipes(ids){
   var porPedido={}, lista=[];
