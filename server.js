@@ -2945,7 +2945,9 @@ function indiceDosFechados() {
     if (!porPacote.has(k)) porPacote.set(k, []);
     porPacote.get(k).push({ lote, etiqueta, date, numero, ts: Number(ts) || 0 });
   };
-  Object.keys(fechadosFora).forEach(id => { const l = fechadosFora[id] && fechadosFora[id].lote, p = l ? partesDoBipe(id) || {} : null; if (p) anotar(id, p.etiqueta, p.date, p.ts, String(l)); });
+  /* (a lista manda: a proteção de um bipe que ESTÁ na lista é resto de uma gravação que falhou no meio) */
+  const naLista = new Set(sharedScans.filter(s => s && s.tipo !== 'lote').map(scanIdOf));
+  Object.keys(fechadosFora).filter(id => !naLista.has(id)).forEach(id => { const l = fechadosFora[id] && fechadosFora[id].lote, p = l ? partesDoBipe(id) || {} : null; if (p) anotar(id, p.etiqueta, p.date, p.ts, String(l)); });
   sharedScans.forEach(s => {
     if (!s) return;
     if (s.tipo === 'lote') lotes.set(String(s.id), s);
@@ -2992,7 +2994,8 @@ app.post('/lote/validar', requireAuth, exigirRetiradas, (req, res) => {
   const ids = Array.isArray(req.body && req.body.bipes) ? req.body.bipes.slice(0, 500) : null;
   if (!ids) return res.status(400).json({ ok: false, erro: 'bipes obrigatório' });
   const indice = indiceDosFechados(), fechados = [];   // (A196)
-  ids.forEach(id => { const x = typeof id === 'string' ? outroLoteDoBipe(indice, id) : null; if (x && !x.retido) fechados.push({ id, lote: x.lote }); });   // (o que o outro lote só RETEVE pode ser entregue neste)
+  // (o bipe retirado não vai em `fechados`, mesmo com o pacote entregue por outra pessoa: ele não entra em lote nenhum — vai em `retirados`)
+  ids.forEach(id => { const x = typeof id === 'string' && !bipeRetiradoSemLote(id) ? outroLoteDoBipe(indice, id) : null; if (x && !x.retido) fechados.push({ id, lote: x.lote }); });   // (o que o outro lote só RETEVE pode ser entregue neste)
   res.json(Object.assign({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) }, fechados.length ? { fechados } : {}));
 });
 
@@ -3153,13 +3156,15 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
     // (Codex #42, 4ª revisão) o bipe FECHADO que o dedup tira (o pacote fechado de novo no dia): continua registro — ver fechadosFora.
     // (5ª revisão) A ORDEM: a proteção vai pro DISCO antes de ele sair da lista; se ela não gravar, ele NÃO sai (fica nos bipes, no disco
     // — dois fechados do mesmo pacote no dia, até a próxima sincronização tentar de novo): nunca a lista sem ele e a proteção só na memória
-    // (A196) e o que já estava fora e mudou de lote (o de lá só reteve o pacote): a proteção passa a dizer o lote certo
-    const foraEm = s => { const x = fechadosFora[scanIdOf(s)]; return x ? String(x.lote || '') : null; };
-    const tirados = all.filter(s => s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s && foraEm(s) !== String(s.loteId).slice(0, 80));
-    const foraAntes = new Map(tirados.map(s => [scanIdOf(s), fechadosFora[scanIdOf(s)]]));
-    tirados.forEach(s => { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; });
+    const perderam = all.filter(s => s.tipo !== 'lote' && s.loteId && winners.get(s.etiqueta + '_' + s.date) !== s);
+    const tirados = perderam.filter(s => !fechadosFora[scanIdOf(s)]);
+    // (A196) o que já estava fora e mudou de lote (o de lá só reteve o pacote): a proteção passa a dizer o lote certo — DEPOIS de os bipes
+    // gravarem (Codex #92): ele não sai da lista agora, então não há o que proteger antes; sem os bipes no disco, nada muda
+    const mudaram = perderam.filter(s => fechadosFora[scanIdOf(s)] && String(fechadosFora[scanIdOf(s)].lote || '') !== String(s.loteId).slice(0, 80));
+    const anotarFora = l => l.forEach(s => { fechadosFora[scanIdOf(s)] = { em: Date.now(), lote: String(s.loteId).slice(0, 80) }; });
+    anotarFora(tirados);
     const ficam = new Set();
-    if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { const x = foraAntes.get(scanIdOf(s)); if (x) fechadosFora[scanIdOf(s)] = x; else delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
+    if (tirados.length && !saveFechadosFora()) tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; ficam.add(s); });
     const scansAntes = sharedScans;
     sharedScans = all.filter(s => s.tipo==='lote' || winners.get(s.etiqueta+'_'+s.date)===s || ficam.has(s));
     const scansGravados = saveScansToDisk();      // só os scans mudaram
@@ -3168,7 +3173,16 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
     // reinício ele sumia. Agora a memória volta pros bipes GRAVADOS — menos o bipe aberto que tem retirada guardada (a retirada
     // foi pro arquivo DELA, acima: é a mesma limpeza de quando o servidor sobe) — e a resposta é erro (abaixo).
     if (!scansGravados) sharedScans = scansAntes.filter(s => !(s && s.tipo !== 'lote' && !s.loteId && scansRetirados[scanIdOf(s)]));
-    else reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42) — só o bipe GRAVADO reaplica
+    if (!scansGravados && tirados.length) {   // (Codex #92) os bipes não gravaram: ninguém saiu da lista — a proteção também volta
+      tirados.forEach(s => { delete fechadosFora[scanIdOf(s)]; });
+      saveFechadosFora();   // (se nem isto gravar, o índice ignora a proteção de bipe que está na lista: indiceDosFechados)
+    }
+    if (scansGravados && mudaram.length) {
+      const antesM = new Map(mudaram.map(s => [scanIdOf(s), fechadosFora[scanIdOf(s)]]));
+      anotarFora(mudaram);
+      if (!saveFechadosFora()) antesM.forEach((x, id) => { fechadosFora[id] = x; });   // (o aparelho manda de novo, e a troca é refeita)
+    }
+    if (scansGravados) reaplicarColetaAdiada();   // o bipe novo chegou depois do "coletado" dele (Codex #42) — só o bipe GRAVADO reaplica
     // A retirada só é confirmada ao aparelho DEPOIS de gravada no disco. A que não gravou não ficou nem na memória
     // (acima): quem mandou recebe erro e manda de novo no próximo envio — e o bipe dela continua aqui até lá.
     if (retiradaNaoGravou) return res.status(500).json({ ok: false, error: 'não consegui gravar a retirada — tente de novo' });

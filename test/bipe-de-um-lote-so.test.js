@@ -24,7 +24,7 @@ const T = require('./_servidor.js');
   try {
     let A = await s.entrar('ana'), B = await s.entrar('bia');
     const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-    const ids = [9701, 9702, 9703, 9704, 9705, 9706, 9707, 9708, 9709, 9710, 9711, 9712, 9713, 9714];
+    const ids = [9701, 9702, 9703, 9704, 9705, 9706, 9707, 9708, 9709, 9710, 9711, 9712, 9713, 9714, 9715];
     const pacote = (id, extra) => Object.assign({ blingId: id, numero: String(id), etiqueta: 'E' + id, mkt: 'ml', status: 'pendente', date: hoje }, extra || {});
     const M = Date.now() - 3 * 3600 * 1000, min = 60000;   /* (o relogio da historia: 3 h atras) */
     const bipe = (pid, time, ts, extra) => Object.assign({ etiqueta: 'E' + pid, mkt: 'ml', date: hoje, time, ts, user: 'ana', numero: String(pid) }, extra || {});
@@ -109,6 +109,10 @@ const T = require('./_servidor.js');
     assert.deepStrictEqual([r.j.total, r.j.pendentes], [1, undefined], 'reconciliacao: nao fica esperando um bipe que ja tem dono');
     r = await s.pedir('PATCH', '/bling/pedidos/vendas/9711/situacoes/743515?reconciliacao=1&lote=' + Y + '&bipe=' + encodeURIComponent(id(b11)), undefined, B);
     assert.strictEqual(r.st, 200, 'o plano B da reconciliacao: idem — ' + JSON.stringify(r.j));
+    /* o B tirou o dele, e o A entregou o pacote: e retirado, nao "fechado" (o aparelho nao liga um bipe retirado a um lote) */
+    const cR = bipe(9704, '10:07', M + 7 * min, { user: 'bia' });
+    await s.pedir('POST', '/sync/scans', { scans: [], removedKeys: [], retiradas: [id(cR)] }, B);
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(cR)] }, B)).j, { ok: true, retirados: [id(cR)] });
     /* bipado DE NOVO depois de o X fechar: acao nova */
     const d1 = bipe(9705, '10:07', M + 7 * min), d2 = bipe(9705, '10:40', M + 40 * min), Z = 'lote_ml_' + (M + 50 * min);
     await mandar([com(d1, X)], A);
@@ -159,8 +163,19 @@ const T = require('./_servidor.js');
     const j1 = bipe(9714, '11:05', M + 64.5 * min), j2 = bipe(9714, '13:00', M + 170 * min, { user: 'bia' }), S4 = 'lote_ml_' + (M + 76 * min), S5 = 'lote_ml_' + (M + 172 * min);
     await mandar([lote(P, 0, { problemas: 4, retidos: RT.concat(['9714']) }), com(j1, P)], A);
     await mandar([lote(S5, 1), com(j2, S5)], B);
+    /* (Codex #92) os bipes não gravam no meio da troca: nada muda — nem na memória, nem no disco */
+    const fora = () => JSON.parse(fs.readFileSync(path.join(pasta, 'scans-fechados-fora.json'), 'utf8')), travados = path.join(pasta, 'shared-scans.json.tmp');
+    const valida = async () => (await s.pedir('POST', '/lote/validar', { bipes: [id(j1)] }, B)).j.fechados, antesV = await valida();
+    assert.deepStrictEqual(antesV, [{ id: id(j1), lote: S5 }], 'quem ainda o tivesse aberto agora: ja saiu no S5');
+    fs.mkdirSync(travados);
     r = await mandar([lote(S4, 1), com(j1, S4)], A);
-    assert.deepStrictEqual([r.j, await cabecalho(S4), await loteDe(9714)], [{ ok: true }, [1, [], []], [S5]], 'o S4 entregou: conta');
+    assert.deepStrictEqual([r.st, fora()[id(j1)].lote, await cabecalho(S4), await valida()], [500, P, null, antesV], 'o S4 nao entrou: o bipe continua como o P o reteve');
+    const W0 = 'lote_ml_' + (M + 21 * min);   /* (o 9703 está no Y, com o b3: este perde o dedup e sairia da lista) */
+    r = await mandar([lote(W0, 1), com(bipe(9703, '10:01', M + min), W0)], A);
+    assert.deepStrictEqual([r.st, Object.keys(fora()).filter((k) => /_E9703_/.test(k))], [500, []], 'e a protecao do que ia sair da lista volta');
+    fs.rmdirSync(travados);
+    r = await mandar([lote(S4, 1), com(j1, S4)], A);
+    assert.deepStrictEqual([r.j, await cabecalho(S4), await loteDe(9714)], [{ ok: true }, [1, [], []], [S5]], 'o disco voltou: o S4 entregou, conta');
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pasta, 'scans-fechados-fora.json'), 'utf8'))[id(j1)].lote, S4, 'e a protecao do bipe diz o lote que entregou');
     assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(f)] }, B)).j.fechados, [{ id: id(f), lote: Q }]);
     const k1 = bipe(9709, '10:59', M + 59 * min);
@@ -183,6 +198,14 @@ const T = require('./_servidor.js');
     r = await mandar([lote(W, 1), com(g, W)], A);
     assert.deepStrictEqual([r.st, await cabecalho(W)], [200, [0, ['9709'], ['9709']]], 'o disco voltou: agora sim');
     assert.strictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(g)] })).st, 401, 'sem sessao: nao responde');
+    /* (Codex #92) o servidor caiu entre as duas gravacoes: a protecao diz "fechado", e o bipe esta ABERTO na lista — a lista manda */
+    const z = bipe(9715, '11:30', Date.now() - 5 * min);
+    await mandar([z], A);
+    await s.parar();
+    const arqFora = path.join(pasta, 'scans-fechados-fora.json');
+    fs.writeFileSync(arqFora, JSON.stringify(Object.assign(JSON.parse(fs.readFileSync(arqFora, 'utf8')), { [id(z)]: { em: Date.now(), lote: W } })));
+    s = await T.subir(pasta, { bling }); B = await s.entrar('bia');
+    assert.deepStrictEqual((await s.pedir('POST', '/lote/validar', { bipes: [id(z), id(g)] }, B)).j.fechados, [{ id: id(g), lote: Q }], 'o aberto continua aberto');
     fim = true;
     console.log('OK bipe-de-um-lote-so');
   } finally { s.parar(); }
