@@ -283,6 +283,7 @@ function syncToServer(confirmadoPeloBling,listaParcial,idsDaConsulta){
     // aparelho: este fechou sobre a cópia velha) — o pedido dele volta pra pendente aqui (09 › recusaPorBipes)
     if(typeof r.json==='function') r.json().then(function(d){
       if(d&&Array.isArray(d.recusados_no_lote)&&d.recusados_no_lote.length&&typeof recusaPorBipes==='function') recusaPorBipes(d.recusados_no_lote);
+      if(typeof trocarLotesDoRecibo==='function') trocarLotesDoRecibo(d);   // (28/12, A196) o bipe que já era de outro lote (09)
       // (A203) o recibo das remoções: o que o servidor atendeu (e gravou) não é mandado de novo
       if(d&&Array.isArray(d.remocoes_atendidas)&&d.remocoes_atendidas.length){
         remocoesPend = remocoesPend.filter(function(id){ return d.remocoes_atendidas.indexOf(id) === -1; });
@@ -520,6 +521,25 @@ function loadFromServer(cb, completo){
         serverScans.forEach(function(L){ if(L&&L.tipo==='lote'&&lotesAqui[L.id]&&juntarRecusasDoLote(lotesAqui[L.id],L)) juntou=true; });
         if(juntou) console.log('📥 recusas de lote vindas do servidor juntadas aqui');
       }catch(eJ){ console.warn('⚠ recusas do lote:',eJ&&eJ.message); }
+      // 28/12/2026 (auditoria do Codex A196) o bipe que este aparelho tem ABERTO (ou fechou em outro lote) e o servidor tem fechado: o
+      // vínculo do servidor entra ANTES de juntar — a comparação por chave, abaixo, "já tinha" o minuto e jogava o vínculo fora
+      try{
+        var fechadosLa=[], meus={}, retidosEm={};
+        scans.forEach(function(s){ if(s&&s.tipo!=='lote') meus[scanIdOf(s)]=s; });
+        serverScans.forEach(function(L){ if(L&&L.tipo==='lote'&&Array.isArray(L.retidos)) retidosEm[L.id]=L.retidos.map(String); });
+        serverScans.forEach(function(s){
+          if(!s||s.tipo==='lote'||!s.loteId) return;
+          var id=scanIdOf(s), m=meus[id], rt=retidosEm[s.loteId]||[];
+          if(!m||m.loteId===s.loteId) return;
+          // (fechado aqui, e o lote de lá só RETEVE o pacote com problema: quem entregou pode ter sido este — o envio daqui decide)
+          if(m.loteId&&(rt.indexOf(numeroDoBipe(m))!==-1||rt.indexOf(String(m.etiqueta))!==-1)) return;
+          fechadosLa.push({id:id,lote:String(s.loteId)});
+        });
+        if(fechadosLa.length){
+          var ad=adotarLoteDoServidor(fechadosLa);
+          if(ad.abertos.length) toast('↩ '+jaFechadosEmOutro(ad.abertos)+' desta coleta','warn');
+        }
+      }catch(eF){ console.warn('⚠ bipes fechados em outro aparelho:',eF&&eF.message); }
       var localIds={};
       scans.forEach(function(s){
         var key=(s.tipo==='lote'?s.id:s.etiqueta+'_'+s.date+'_'+s.time);

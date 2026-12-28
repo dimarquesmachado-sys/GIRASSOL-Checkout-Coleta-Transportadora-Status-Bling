@@ -1496,13 +1496,15 @@ function erroBipeRetirado(id) { const e = new Error('o bipe do pedido #' + id + 
 async function vetoDoDespachoPeloApp(id, reconciliacao, lote, bipe, ctx) {
   id = String(id);
   if (despachoDeBipeRetirado(id, bipe)) return recusaPelaRetirada(id);   // (sem ler o Bling)
+  const loteDoPedido = lote;
+  lote = loteDaEntrega(null, bipe, lote);   // (A196) o bipe já é de OUTRO lote aqui: a operação é a desse lote, não uma nova
   // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada (a mesma ordem do /despachar)
   if (reconciliacao && lote && !operacaoConcluida(id, lote) && (operacaoInvalidada(id, lote) || loteSemRecibo(lote)))
     return operacaoInvalidada(id, lote) ? { status: 409, corpo: { error: 'despacho invalidado (o pedido saiu de Verificado depois da coleta) — só uma coleta nova despacha', recusado: true, mudou: true } }
       : { status: 409, corpo: { error: 'lote mais velho que os recibos guardados — não dá pra saber se já foi despachado; confira no Bling', recusado: true, expirado: true } };
   // (15/12 — item E1: A195) a reconciliação do pacote que o servidor conhece só passa com a coleta FECHADA aqui; o lote é o do bipe
   if (reconciliacao && !(lote && operacaoConcluida(id, lote))) {
-    const c = coletaDoPedido(id, lote, bipe);
+    const c = coletaDoPedido(id, lote, lote === loteDoPedido ? bipe : undefined);   // (A196: no outro lote o bipe do pacote pode ser o da outra pessoa)
     if (c.conhecido && !c.lote) return { status: 409, corpo: { error: 'reconciliação sem a coleta fechada no servidor (' + c.falta + ') — não despachei; a reconciliação volta depois', recusado: true, pendente_coleta: true } };
     if (c.lote) { lote = c.lote; if (!(typeof bipe === 'string' && idDeRetiradaValido(bipe))) bipe = c.bipe; }
   }
@@ -1798,20 +1800,25 @@ app.post('/despachar', requireAuth, exigirRetiradas, (req, res) => {
   // A RECONCILIAÇÃO do app (pedido "coletado" que o Bling ainda mostra em Verificado) não ressuscita um despacho
   // que foi INVALIDADO (o pedido saiu de Verificado e voltou): só uma coleta NOVA vale — o envio sem a marca (o
   // fechamento de um lote), ou a reconciliação de OUTRO lote, que não o invalidado (reconciliacaoBarrada).
+  // (28/12, A196) o bipe que já estava fechado aqui em OUTRO lote (dois aparelhos fecharam o mesmo): a operação é a DESSE lote — se já foi
+  // despachada, não repete; se está na fila, não ganha um segundo lote. O aparelho recebe a resposta pelo lote dele, como sempre.
+  const indiceF = lote && Object.keys(bipes).length ? indiceDosFechados() : null;
+  const doPedido = id => (indiceF ? loteDaEntrega(indiceF, bipes[id], lote) : lote);
   if (reconciliacao === true) {
     // (15/12, A195) do pacote que o servidor conhece, só a coleta FECHADA aqui (coletaDoPedido) — e o lote é o do bipe fechado
     ids = ids.filter(id => {
       // (PR #49, Codex) o que o LOTE informado já decide vem antes de exigir a coleta fechada aqui: a operação desse lote já
       // concluída, invalidada ou velha demais pra saber — o aparelho larga o despacho guardado dela mesmo que a sincronização do
       // pacote/bipes não tenha chegado (sem isso só voltava `pendentes`, e a proteção ficava pra sempre)
-      if (lote && operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; }
-      if (lote && operacaoInvalidada(id, lote)) { invalidados.push(id); return false; }
-      if (lote && loteSemRecibo(lote)) { expirados.push(id); return false; }
-      const c = coletaDoPedido(id, lote, bipes[id]);
+      const loteD = doPedido(id);
+      if (loteD && operacaoConcluida(id, loteD)) { jaDespachados.push(id); return false; }
+      if (loteD && operacaoInvalidada(id, loteD)) { invalidados.push(id); return false; }
+      if (loteD && loteSemRecibo(loteD)) { expirados.push(id); return false; }
+      const c = coletaDoPedido(id, loteD, loteD === lote ? bipes[id] : undefined);   // (A196: no outro lote o bipe pode ser o da outra pessoa)
       if (c.conhecido && !c.lote) { pendentes.push({ id, motivo: c.falta }); return false; }
       if (c.lote) { lotePorId[id] = c.lote; bipePorId[id] = c.bipe; }
-      if (operacaoConcluida(id, c.lote || lote)) { jaDespachados.push(id); return false; }   // (A202) já despachada: não repete
-      if (loteSemRecibo(c.lote || lote)) { expirados.push(id); return false; }   // (PR #48) mais velho que os recibos: não dá pra saber
+      if (operacaoConcluida(id, c.lote || loteD)) { jaDespachados.push(id); return false; }   // (A202) já despachada: não repete
+      if (loteSemRecibo(c.lote || loteD)) { expirados.push(id); return false; }   // (PR #48) mais velho que os recibos: não dá pra saber
       return true;
     });
     if (pendentes.length) console.warn('⏳ Reconciliação: ' + pendentes.length + ' pedido(s) sem a coleta fechada no servidor — pendentes, não enfileirados');
@@ -1820,11 +1827,13 @@ app.post('/despachar', requireAuth, exigirRetiradas, (req, res) => {
     ids = livres;
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
   } else if (lote) {
+    ids.forEach(id => { const l = doPedido(id); if (l !== lote) lotePorId[id] = l; });   // (A196)
+    const loteD = id => lotePorId[id] || lote;
     // (15/12, A202) a operação deste lote que já foi despachada (o recibo): não repete
-    ids = ids.filter(id => { if (operacaoConcluida(id, lote)) { jaDespachados.push(id); return false; } if (loteSemRecibo(lote)) { expirados.push(id); return false; } return true; });
+    ids = ids.filter(id => { if (operacaoConcluida(id, loteD(id))) { jaDespachados.push(id); return false; } if (loteSemRecibo(loteD(id))) { expirados.push(id); return false; } return true; });
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
     // o MESMO envio de novo (o lote cuja operação já foi invalidada): não é coleta nova — não volta pra fila
-    const livres = ids.filter(id => { if (operacaoInvalidada(id, lote)) { invalidados.push(id); return false; } return true; });
+    const livres = ids.filter(id => { if (operacaoInvalidada(id, loteD(id))) { invalidados.push(id); return false; } return true; });
     if (livres.length !== ids.length) console.warn('↩ /despachar: ' + (ids.length - livres.length) + ' pedido(s) do lote ' + lote + ' já tinham o despacho invalidado — não foram reenfileirados');
     ids = livres;
     if (ids.length === 0) return responder({ ok: true, total: 0, naFila: despachoFila.length });
@@ -2896,13 +2905,94 @@ function mesclarLote(cur, s) {
   return n;
 }
 
+// 28/12/2026 (auditoria do Codex A196 — "Dois aparelhos fecham o mesmo bipe em dois lotes"): O BIPE É DE UM LOTE SÓ, o do primeiro
+// fechamento que chegou aqui. O caso: o A fechou o bipe no lote X; o B, com o mesmo bipe ainda aberto, fechou no Y. O servidor guardava o
+// bipe em X e aceitava o cabeçalho do Y com a entrega contada: um pacote, duas entregas no histórico. Agora:
+//   · o /lote/validar diz, antes de fechar, os bipes que já estão fechados (`fechados`, com o lote);
+//   · o /sync/scans não troca o vínculo, tira o pacote do lote que chegou depois (tirarDoLote) e diz qual foi (`fechados_em_outro_lote`,
+//     com o lote certo e o cabeçalho corrigido). O lote que chegou depois continua registrado, com as fotos e o total certo;
+//   · o /despachar e o plano B tratam a operação como a do lote em que o bipe está: a mesma entrega não vira uma operação nova.
+// Repetir o MESMO fechamento (o mesmo bipe, o mesmo lote) não é conflito: responde ok, como sempre.
+// DUAS PESSOAS BIPANDO O MESMO PACOTE (cada uma com o bipe dela) é a mesma entrega quando as duas coletas estavam abertas ao mesmo
+// tempo: cada bipe foi feito ANTES de o lote do outro fechar (a hora do fechamento vem no id do lote). O pacote bipado de novo DEPOIS do
+// fechamento é ação nova (voltou e saiu outra vez), e segue como sempre.
+// O PACOTE RETIDO com problema também ganha o lote no fechamento, mas não foi entregue nele (`retidos`, no cabeçalho): se outro lote o
+// entregou, o bipe vai pro lote que ENTREGOU.
+// (o relógio tem que fazer sentido: o bipe é das 36 h antes do fechamento — sem isso, não se compara)
+const bipadoAntesDe = (ts, fecha) => ts > 0 && fecha > 0 && ts <= fecha && fecha - ts < 36 * 3600000;
+const horaDoLote = l => { const m = /_(\d{13})$/.exec(String(l || '')); return m ? Number(m[1]) : null; };
+function partesDoBipe(id) {
+  const m = /^S_(.+)_(\d{4}-\d{2}-\d{2})_[^_|]*\|(\d{1,16})$/.exec(String(id || ''));
+  return m ? { etiqueta: m[1], date: m[2], ts: Number(m[3]) } : null;
+}
+function numeroDoPacote(etiqueta, date, reserva) {
+  const p = sharedPackages.find(q => q && q.etiqueta === etiqueta && q.date === date);
+  return String((p && p.numero) || reserva || etiqueta);
+}
+// o lote RETEVE este pacote (não entrou no qtd dele)? true | false | null (a tela antiga não dizia: não dá pra saber)
+function reteve(lote, numero, etiqueta) {
+  if (!lote || !Array.isArray(lote.retidos)) return null;
+  const l = lote.retidos.map(String);
+  return l.indexOf(String(numero)) !== -1 || l.indexOf(String(etiqueta)) !== -1;
+}
+// o que está fechado aqui: por bipe (inclusive o que o dedup tirou da lista: fechadosFora) e por pacote do dia
+function indiceDosFechados() {
+  const porId = new Map(), porPacote = new Map(), lotes = new Map();
+  const anotar = (id, etiqueta, date, ts, lote, numero) => {
+    porId.set(id, { lote, etiqueta, date, numero });
+    if (!etiqueta || !horaDoLote(lote)) return;
+    const k = etiqueta + '_' + date;
+    if (!porPacote.has(k)) porPacote.set(k, []);
+    porPacote.get(k).push({ lote, etiqueta, date, numero, ts: Number(ts) || 0 });
+  };
+  Object.keys(fechadosFora).forEach(id => { const l = fechadosFora[id] && fechadosFora[id].lote, p = l ? partesDoBipe(id) || {} : null; if (p) anotar(id, p.etiqueta, p.date, p.ts, String(l)); });
+  sharedScans.forEach(s => {
+    if (!s) return;
+    if (s.tipo === 'lote') lotes.set(String(s.id), s);
+    else if (s.loteId) anotar(scanIdOf(s), s.etiqueta, s.date, s.ts, String(s.loteId), s.numero);
+  });
+  return { porId, porPacote, lotes };
+}
+// em que lote a entrega deste bipe já está? `lote`: o lote que está fechando agora (sem ele, é a pergunta de antes de fechar).
+// → null (em nenhum, ou no próprio) | { lote, retido, porBipe }
+function outroLoteDoBipe(indice, id, lote) {
+  const dizer = (x, porBipe) => ({ lote: x.lote, porBipe, retido: reteve(indice.lotes.get(x.lote), numeroDoPacote(x.etiqueta, x.date, x.numero), x.etiqueta) === true });
+  const esse = indice.porId.get(id);
+  if (esse) return esse.lote === lote ? null : dizer(esse, true);
+  const b = partesDoBipe(id), fecha = lote ? horaDoLote(lote) : Date.now();
+  if (!b) return null;
+  const outro = (indice.porPacote.get(b.etiqueta + '_' + b.date) || [])
+    .filter(x => x.lote !== lote && bipadoAntesDe(b.ts, horaDoLote(x.lote)) && bipadoAntesDe(x.ts, fecha))
+    .sort((x, y) => horaDoLote(x.lote) - horaDoLote(y.lote))[0];
+  if (!outro) return null;
+  const r = dizer(outro, false);
+  return r.retido ? null : r;   // (outro bipe, e o lote de lá não entregou o pacote: a entrega é a deste)
+}
+// o lote da ENTREGA deste bipe, pro despacho: o que veio no pedido, ou o que já tinha entregado o pacote (sem lote no pedido, não se sabe)
+function loteDaEntrega(indice, bipe, lote) {
+  if (!lote || typeof bipe !== 'string') return lote;
+  const x = outroLoteDoBipe(indice || indiceDosFechados(), bipe, lote);
+  return x && !x.retido ? x.lote : lote;
+}
+// tira o pacote de um lote (o cabeçalho): ele fica dito em `recusados`; o que tinha entrado no qtd (não era problema) é descontado, uma
+// vez só (`descontados`) — as mesmas listas da recusa da retirada, que o mesclarLote e o aparelho já sabem somar. → o cabeçalho novo
+function tirarDoLote(lote, numero, comProblema) {
+  const lista = v => (Array.isArray(v) ? v.map(String) : []), n = String(numero);
+  if (lista(lote.recusados).indexOf(n) !== -1) return lote;
+  const novo = Object.assign({}, lote, { recusados: lista(lote.recusados).concat([n]) });
+  if (!comProblema) { novo.descontados = lista(lote.descontados).concat([n]); novo.qtd = Math.max(0, (Number(lote.qtd) || 0) - 1); }
+  return novo;
+}
+
 // 14/12 (revisão do Codex de 14/12) — ANTES DE FECHAR O LOTE, o aparelho pergunta: dos bipes deste lote (as identidades),
 // quais já foram retirados em outro aparelho? → { ok, retirados: [identidade…] }. Com algum, o lote não fecha: o aparelho
 // tira o pacote da sessão e avisa (pra mandar, é bipar de novo). Sem rede, o lote fecha — e o servidor barra depois.
 app.post('/lote/validar', requireAuth, exigirRetiradas, (req, res) => {
   const ids = Array.isArray(req.body && req.body.bipes) ? req.body.bipes.slice(0, 500) : null;
   if (!ids) return res.status(400).json({ ok: false, erro: 'bipes obrigatório' });
-  res.json({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) });
+  const indice = indiceDosFechados(), fechados = [];   // (A196)
+  ids.forEach(id => { const x = typeof id === 'string' ? outroLoteDoBipe(indice, id) : null; if (x) fechados.push({ id, lote: x.lote }); });
+  res.json(Object.assign({ ok: true, retirados: ids.filter(id => typeof id === 'string' && bipeRetiradoSemLote(id)) }, fechados.length ? { fechados } : {}));
 });
 
 // 19/12 (auditoria do Codex A203 — "o aparelho antigo ainda apaga o novo bipe do mesmo minuto"): a limpeza por CHAVE (o
@@ -2969,6 +3059,9 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
     if (retiradaNaoGravou) novas.forEach(id => { delete scansRetirados[id]; });
     const seguros = new Set();   // os bipes cuja retirada NÃO gravou: ficam
     aTirar.forEach(x => { if (retiradaNaoGravou && novas.has(x.id)) seguros.add(x.k); else map.delete(x.k); });
+    // (A196) os bipes deste envio que já estão fechados aqui em outro lote: { s, id, lote (o certo), de (o que perde o pacote) }
+    const jaFechados = indiceDosFechados(), emOutroLote = [], perdem = [];
+    const lotesDoEnvio = new Map(); scans.forEach(s => { if (s && s.tipo === 'lote') lotesDoEnvio.set(String(s.id), s); });
     scans.forEach(s => {
       if(!s) return;
       // a cópia velha de um bipe RETIRADO não volta (o que já tem lote AQUI nunca é barrado: é registro)
@@ -2981,6 +3074,20 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
         // (Codex #42, 4ª revisão) — nem se ESSE bipe já fechou aqui e o dedup o tirou da lista (fechadosFora): é registro
         if (!(cur && cur.loteId && scanIdOf(cur) === scanIdOf(s)) && !fechadosFora[scanIdOf(s)]) { barrados++; comLoteBarrados.push(scanIdOf(s)); return; }
       }
+      if (s.tipo !== 'lote' && s.loteId) {
+        const deLa = outroLoteDoBipe(jaFechados, scanIdOf(s), String(s.loteId));
+        if (deLa) {
+          const daqui = lotesDoEnvio.get(String(s.loteId)) || jaFechados.lotes.get(String(s.loteId));
+          // o lote de lá só RETEVE o pacote e o deste envio o ENTREGOU: o bipe vem pra cá, e o de lá deixa de listá-lo
+          if (deLa.retido && cur && cur.loteId && scanIdOf(cur) === scanIdOf(s) && reteve(daqui, numeroDoPacote(s.etiqueta, s.date, s.numero), s.etiqueta) === false) {
+            perdem.push({ s, de: deLa.lote }); map.set(k, s); return;
+          }
+          emOutroLote.push({ id: scanIdOf(s), lote: deLa.lote }); perdem.push({ s, de: String(s.loteId) });
+          // o bipe da outra pessoa (mesmo pacote, mesma entrega) é registro também: fica guardado, no lote certo
+          if (!deLa.porBipe && !(cur && cur.loteId)) map.set(k, Object.assign({}, s, { loteId: deLa.lote }));
+          return;
+        }
+      }
       if(!cur) { map.set(k, s); return; }
       // Cliente atualiza: lote sempre (pode ganhar obs/fotos), scan se ganhou loteId
       if(s.tipo==='lote') { map.set(k, mesclarLote(cur, s)); return; }
@@ -2988,6 +3095,16 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
       // 13/12: a MESMA chave (o mesmo minuto) com `ts` MAIS NOVO é outro bipe do pacote — bipou de novo logo
       // depois de cancelar. Fica o mais novo (a mesma regra do dedup abaixo), se nenhum dos dois tem lote.
       if(!cur.loteId && !s.loteId && (Number(s.ts) || 0) > (Number(cur.ts) || 0)) { map.set(k, s); return; }
+    });
+    // (A196) o lote que não ficou com o bipe perde o pacote. Se ele era problema NAQUELE lote (não entrou no qtd), quem diz é o próprio
+    // lote (`retidos`); a tela antiga não diz: vale o estado do pacote. (Sem o cabeçalho aqui não há o que corrigir.)
+    const lotesCorrigidos = new Map();
+    perdem.forEach(x => {
+      const kl = 'L_' + x.de, lote = map.get(kl);
+      if (!lote) return;
+      const p = sharedPackages.find(q => q && q.etiqueta === x.s.etiqueta && q.date === x.s.date), numero = numeroDoPacote(x.s.etiqueta, x.s.date, x.s.numero), r = reteve(lote, numero, x.s.etiqueta);
+      const novo = tirarDoLote(lote, numero, r === null ? !!(p && p.status === 'problema') : r);
+      map.set(kl, novo); lotesCorrigidos.set(kl, novo);
     });
     // Remoções intencionais do cliente (cancelar bipagem, fechar card, expirar 25min)
     // 13/12 — a chave do bipe só vai até o MINUTO, e a lista de chaves removidas fica no aparelho (as últimas 300)
@@ -3066,6 +3183,12 @@ app.post('/sync/scans', requireAuth, exigirRetiradas, (req, res) => {
     if (atendidas.length) recibo.remocoes_atendidas = atendidas;
     if (Array.isArray(removedKeys) && removedKeys.length) recibo.chaves_atendidas = true;
     if (reciboRetiradas.length) recibo.retiradas_recibo = reciboRetiradas;   // (A197) — a que o disco recusou já respondeu 500 acima
+    // (A196) os bipes que já eram de outro lote, com o lote certo, e o cabeçalho corrigido dos que chegaram depois
+    if (emOutroLote.length) {
+      recibo.fechados_em_outro_lote = emOutroLote;
+      recibo.lotes_corrigidos = [...lotesCorrigidos.values()].map(l => ({ tipo: 'lote', id: l.id, recusados: l.recusados, descontados: l.descontados || [] }));
+      console.log('🔄 sync/scans: ' + emOutroLote.length + ' bipe(s) já estavam fechados em outro lote (vale o primeiro; o lote que chegou depois foi corrigido)');
+    }
     const tarde = reciboRetiradas.filter(x => x.estado === 'fechado').length;
     if (tarde) console.log('🔄 sync/scans: ' + tarde + ' retirada(s) chegaram TARDE — o bipe já estava fechado num lote aqui (nada foi tirado; o aparelho avisa)');
     if (comLoteBarrados.length || Object.keys(recibo).length) return res.json(Object.assign({ ok: true }, comLoteBarrados.length ? { recusados_no_lote: comLoteBarrados } : {}, recibo));
