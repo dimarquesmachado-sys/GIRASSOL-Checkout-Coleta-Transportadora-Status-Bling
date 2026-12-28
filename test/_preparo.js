@@ -107,7 +107,7 @@ function blingDeMentira(pasta) {
       if (!(m[1] in st.pedidos)) return resposta(404, { error: { type: 'RESOURCE_NOT_FOUND' } });
       if (st.pedidos[m[1]] === Number(m[2])) return resposta(400, { error: { description: 'A venda possui a mesma situação' } });
       st.pedidos[m[1]] = Number(m[2]);
-      gravar(arq, JSON.stringify(st));
+      gravar(arq + '.novo', JSON.stringify(st)); fs.renameSync(arq + '.novo', arq);   /* (inteiro de uma vez: o teste le este arquivo enquanto o Bling de mentira grava) */
       if (st.patch === 'sem_corpo') return resposta(204, '');   /* (o Bling de verdade: 204, sem corpo — r.json() falha) */
       return resposta(200, {});
     }
