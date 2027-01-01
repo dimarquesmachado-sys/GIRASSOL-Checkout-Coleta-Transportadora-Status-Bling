@@ -3438,6 +3438,7 @@ function renovarCanceladosSePreciso() {
 //   física"): `lote_fechado` — o lote de algum bipe deste pedido já FECHOU? true = foi num lote fechado;
 //   false = está bipado, mas nenhum lote dele fechou (o pacote está no galpão, ou sendo carregado: ainda dá
 //   pra tirar do lote); null = não há bipe. Campo novo, só soma: quem não o conhece segue lendo `bipado`.
+//   `retido` — o pacote ficou no galpão com problema: pelo estado dele, ou pelo lote que o reteve (01/01/2027, GW04).
 //   29/11: o pedido que SAIU DA LISTA ainda pendente (o Bling tira o cancelado de Verificado
 //   e o app o remove) continua conhecido por 7 dias: status 'pendente', saiu_da_lista=true,
 //   e `bipado` conferido do mesmo jeito. Sem isso, justo o cancelado virava "nunca vi".
@@ -3484,6 +3485,23 @@ app.get('/info/expedido', (req, res) => {
       lote_fechado: bipes.length ? bipes.some(s => !!s.loteId) : null,
       retido: p.status === 'problema', ciclo, bipes_de_antes: todos.length - bipes.length };
     if (!ciclo && todos.length) pedidos[id].vinculo_incerto = true;
+    // 01/01/2027 (auditoria do GPT, GW04) — O RETIDO APARECIA COMO EXPEDIDO. O fechamento manda o lote e o pacote em dois envios: entre um e
+    // outro (ou com a rede caindo no meio) o pacote ainda está 'pendente' aqui e o bipe dele já tem o lote — "lote fechado" virava entrega, e
+    // o aviso do cancelado sumia no Mover. O próprio lote diz quem ele RETEVE (`retidos`): vale a palavra dele, sem esperar o pacote. O pacote
+    // que outro lote entregou não é retido. E o lote que não chegou aqui, ou o antigo que teve problema sem dizer de quem, não prova entrega:
+    // `vinculo_incerto` (quem pergunta trata como "não sei"). O 'coletado' segue a regra dele: só pega aqui com o bipe fechado (coletaDoPedido).
+    const fechados = p.status === 'pendente' ? bipes.filter(s => s.loteId) : [];
+    if (fechados.length) {
+      // (por volume: cada etiqueta do pedido. Ficou UM no galpao, o pedido nao saiu inteiro; o mesmo volume em dois lotes: entregou, entregou)
+      const volumes = new Map();
+      fechados.forEach(s => {
+        const lote = sharedScans.find(l => l && l.tipo === 'lote' && String(l.id) === String(s.loteId)), r = reteve(lote, num, s.etiqueta);
+        volumes.set(s.etiqueta, (volumes.get(s.etiqueta) || []).concat([r !== null ? r : lote && !(Number(lote.problemas) > 0) ? false : null]));
+      });
+      const diz = [...volumes.values()];
+      if (diz.some(v => v.every(r => r === true))) pedidos[id].retido = true;
+      else if (diz.some(v => !v.includes(false))) pedidos[id].vinculo_incerto = true;
+    }
     if (saiu) pedidos[id].saiu_da_lista = true;
   });
   res.json({ ok: true, guarda_dias: 45, pacotes: sharedPackages.length, pedidos });
