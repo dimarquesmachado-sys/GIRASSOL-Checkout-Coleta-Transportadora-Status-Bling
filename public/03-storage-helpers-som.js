@@ -140,11 +140,12 @@ function aplicarReciboRetiradas(lista){
 //   2º — acertarLoteDepoisDaRetirada, DEPOIS de juntar: o pacote cujo bipe saiu e que não ficou com outro bipe de
 //        hoje, sem lote, deste usuário (o que acabou de chegar do servidor conta) sai do lote em andamento daqui,
 //        com o aviso. → quantos pacotes saíram do lote
+var retiradosVistos={};   // (Codex #94) as retiradas que o servidor contou (voltam a cada download): a busca diz "o bipe foi desfeito", e não "ninguém bipou"
 function tirarBipesRetirados(ids){
   var fora=[];
   if(!ids||!ids.length) return fora;
   var mapa={}, i;
-  for(i=0;i<ids.length;i++) mapa[String(ids[i])]=1;
+  for(i=0;i<ids.length;i++){ mapa[String(ids[i])]=1; retiradosVistos[String(ids[i])]=1; }
   for(i=scans.length-1;i>=0;i--){
     var s=scans[i];
     if(!s||s.tipo==='lote'||s.loteId||!mapa[scanIdOf(s)]) continue;   // lote fechado é registro: fica

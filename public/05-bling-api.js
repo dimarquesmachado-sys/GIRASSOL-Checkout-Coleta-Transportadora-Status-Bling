@@ -438,7 +438,7 @@ function motivoDoPacote(p){
   if(p.date!==hoje) return { cor:'var(--am)', txt:'❔ Sem bipe no dia '+dia+' neste aparelho: não dá pra dizer que saiu' };
   // (a coleta que expira ou se fecha também desfaz o bipe, sem ninguém tirar nada do carro: não se diz onde o pacote está — Codex #94)
   var ini='S_'+p.etiqueta+'_'+p.date+'_';
-  if((typeof removedScanIds!=='undefined'?removedScanIds:[]).some(function(id){ return String(id).indexOf(ini)===0; })) return { cor:'var(--am)', txt:'↩ Foi bipado e o bipe foi desfeito: confira onde o pacote está' };
+  if(removedScanIds.concat(Object.keys(retiradosVistos)).some(function(id){ return String(id).indexOf(ini)===0; })) return { cor:'var(--am)', txt:'↩ Foi bipado e o bipe foi desfeito: confira onde o pacote está' };
   if(p.obs) return { cor:'var(--am)', txt:'↩ Voltou pra pendente: '+p.obs };   // (o que o sistema anotou ao devolver o pacote pra pendente)
   return { cor:'var(--am)', txt:'⏳ No galpão: ninguém bipou ainda' };
 }

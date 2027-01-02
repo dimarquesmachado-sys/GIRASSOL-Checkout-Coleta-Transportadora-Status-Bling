@@ -39,6 +39,9 @@ assert.ok(/^📤 Está no lote das 12:00/.test(diz({}, { scans: [lote({ retidos:
 const dois = [lote({ retidos: ['700'] }), lote({ id: 'L2', time: '12:00' }), bipe({ loteId: 'L2', ts: 20, time: '11:50' }), bipe({ loteId: 'L1', ts: 10 })];
 assert.ok(/^📤 Está no lote das 12:00/.test(diz({}, { scans: dois }))); assert.ok(/às 10:40 por bia/.test(diz({}, { scans: [bipe({ ts: 20, time: '10:40', user: 'bia' }), bipe({ ts: 10 })] })));
 assert.ok(/o lote das 11:00 fechou sem ele/.test(diz({}, { scans: [lote({ retidos: ['E1'] }), lote({ id: 'L2', time: '12:00' }), bipe({ etiqueta: 'E2', loteId: 'L2', ts: 20 }), bipe({ loteId: 'L1', ts: 10 })] })), 'a hora é a do lote que reteve');
+/* (Codex #94) a retirada feita em OUTRO aparelho, que chega pelo download — com ou sem o bipe aqui */
+for (const scans of [[bipe()], []]) { const n = scans.length; por({ scans }); vm.runInContext('retiradosVistos={};', M); assert.strictEqual(M.tirarBipesRetirados(['S_E1_' + hoje + '_10:05|1', 'S_E9_' + hoje + '_10:05|1']).length, n);
+  assert.strictEqual(M.motivoDoPacote(pac({})).txt, '↩ Foi bipado e o bipe foi desfeito: confira onde o pacote está'); assert.ok(/ninguém bipou/.test(M.motivoDoPacote(pac({ etiqueta: 'E2' })).txt)); vm.runInContext('retiradosVistos={};', M); }
 /* (Codex #94) voltou pra pendente depois do lote (o despacho invalidado): é coleta nova, não espera — com o liberarProtegidos de verdade */
 { const t = ler('09-fotos-problemas-finalizar.js'), i = t.indexOf('function liberarProtegidos('); vm.runInContext(t.slice(i, t.indexOf('\n}\n', i) + 3), M);
   por({ pacs: [pac({ status: 'coletado', colT: '11:00', colTs: 5, protegidoDespacho: 'L1' })], scans: noLote }); M.syncToServer = () => {}; assert.strictEqual(M.liberarProtegidos('L1', [500]), 1);
