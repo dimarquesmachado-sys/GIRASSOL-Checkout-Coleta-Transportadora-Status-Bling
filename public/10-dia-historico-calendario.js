@@ -2,6 +2,8 @@
 function diaPkgRow(p){
   var statusColor=p.status==='coletado'?'var(--gr)':p.status==='problema'?'var(--rd)':'var(--am)';
   var colT=p.colT?'<span class="dia-pkg-time">'+esc(p.colT)+'</span>':'';
+  // (02/01/2027) por que ele não saiu — ou saiu e o aviso ficou no aparelho. O entregue normal e o que ninguém bipou não repetem o título da seção
+  var mot=motivoDoPacote(p); if(/^(✅|⏳)/.test(mot.txt)) mot=null;
   return '<div class="dia-pkg-row">'+
     '<div class="dia-pkg-status" style="background:'+statusColor+'"></div>'+
     '<div class="dia-pkg-info">'+
@@ -10,6 +12,7 @@ function diaPkgRow(p){
         (p.numLoja?'<span style="font-size:10px;font-family:var(--mono);color:var(--bl)"> · 🛒'+esc(p.numLoja)+'</span>':'')+
       '</div>'+
       '<div class="dia-pkg-dest">'+esc(p.destinatario)+'</div>'+
+      (mot?'<div style="font-size:11px;line-height:1.35;color:'+mot.cor+'">'+esc(mot.txt)+'</div>':'')+
     '</div>'+
     colT+
   '</div>';

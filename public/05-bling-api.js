@@ -389,7 +389,57 @@ function buscarNoBling(termo, input){
   });
 }
 
+// ═══ O MOTIVO DO PACOTE — UMA FRASE SÓ (02/01/2027, auditoria do GPT) ═══
+// "Mostrar os quatro (sem sincronizar, retido, retirado, entregue), e não concluir entrega por idade ou por consulta que falhou."
+// Antes a busca dizia "✅ Bipado" pro pacote que o lote RETEVE no galpão, e juntava o bipe de outro dia ao pacote de hoje.
+// Vale o que está registrado: o estado do pacote, os bipes do CICLO dele (o dia: a mesma régua do /info/expedido do servidor) e a
+// palavra do lote sobre quem ele reteve. O que não se sabe é dito como "não dá pra dizer" — nunca vira entregue.
+function bipesDoCiclo(p){
+  var n=String(p&&p.numero!=null?p.numero:''); if(!n||!p.date) return [];
+  return scans.filter(function(s){ return s&&s.tipo!=='lote'&&s.date===p.date&&String(s.numero==null?'':s.numero)===n; });
+}
+function loteDoBipe(s){ return (s&&s.loteId&&scans.find(function(l){ return l&&l.tipo==='lote'&&String(l.id)===String(s.loteId); }))||null; }
+// o lote reteve este bipe? true | false | null (o lote não está aqui, ou é antigo, teve problema e não diz de quem)
+function loteReteve(s){
+  var l=loteDoBipe(s); if(!l) return null;
+  if(Array.isArray(l.retidos)){ var r=l.retidos.map(String); return r.indexOf(String(s.numero))!==-1||r.indexOf(String(s.etiqueta))!==-1; }
+  return Number(l.problemas)>0?null:false;
+}
+// → { cor, txt }
+function motivoDoPacote(p){
+  var hoje=todayStr(), dia=String(p.date||'').split('-').reverse().slice(0,2).join('/'), noDia=p.date===hoje?'':' de '+dia;
+  var bipes=bipesDoCiclo(p), fech=bipes.filter(function(s){ return s.loteId; }), abertos=bipes.filter(function(s){ return !s.loteId; });
+  var semEnviar=fech.some(function(s){ return !s._sv; });   // (`_sv`: o servidor já tem este bipe — 12-sync-init.js)
+  if(p.status==='coletado'){
+    var d=null, hora=p.colT?' às '+p.colT:'';
+    if(typeof despachosPendentes==='function') despachosPendentes().forEach(function(x){ if(x.blingIds.indexOf(String(p.blingId))!==-1) d=x; });
+    if((d&&!d.recebido)||semEnviar) return { cor:'var(--am)', txt:'📤 Saiu no carro'+hora+noDia+', mas este aparelho ainda não avisou o sistema. Deixe o app aberto, com internet' };
+    return { cor:'var(--gr)', txt:'✅ Entregue ao motorista'+hora+noDia+(d?' · o Bling ainda vai confirmar':'') };
+  }
+  if(pedidoCancelado(p)) return { cor:'var(--rd)', txt:'🚫 Cancelado no Bling: não entregar' };
+  if(p.status==='problema') return { cor:'var(--rd)', txt:'🚫 Ficou no galpão'+(p.obs?': '+p.obs:', com problema') };
+  if(fech.length){
+    // por volume (cada etiqueta do pedido): ficou UM, o pedido não saiu inteiro; o mesmo volume em dois lotes: entregou, entregou
+    var vols={}, retido=false, incerto=false, ult=loteDoBipe(fech[fech.length-1]);
+    fech.forEach(function(s){ var k='v'+s.etiqueta; (vols[k]=vols[k]||[]).push(loteReteve(s)); });
+    Object.keys(vols).forEach(function(k){ var v=vols[k]; if(v.every(function(r){ return r===true; })) retido=true; else if(v.indexOf(false)===-1) incerto=true; });
+    if(retido) return { cor:'var(--rd)', txt:'🚫 Ficou no galpão: o lote'+(ult&&ult.time?' das '+ult.time:'')+' fechou sem ele' };
+    if(incerto) return { cor:'var(--am)', txt:'❔ Não dá pra dizer se saiu: o lote dele não chegou aqui. Procure o pacote no galpão' };
+    if(!abertos.length) return { cor:'var(--am)', txt:'📤 Está no lote'+(ult&&ult.time?' das '+ult.time:'')+', que ainda não terminou de chegar no sistema' };
+  }
+  if(abertos.length){ var b=abertos[abertos.length-1]; return { cor:'var(--am)', txt:'📷 Bipado'+(b.time?' às '+b.time:'')+noDia+(b.user?' por '+b.user:'')+': o lote ainda não fechou' }; }
+  // (de outro dia, sem bipe aqui: pode ter saído e o registro não estar neste aparelho — não se conclui nada pela idade)
+  if(p.date!==hoje) return { cor:'var(--am)', txt:'❔ Sem bipe no dia '+dia+' neste aparelho: não dá pra dizer que saiu' };
+  var ini='S_'+p.etiqueta+'_'+p.date+'_';
+  if((typeof removedScanIds!=='undefined'?removedScanIds:[]).some(function(id){ return String(id).indexOf(ini)===0; })) return { cor:'var(--am)', txt:'↩ No galpão: foi bipado e depois retirado' };
+  if(p.obs) return { cor:'var(--am)', txt:'↩ No galpão: '+p.obs };   // (o que o sistema anotou ao devolver o pacote pra pendente)
+  return { cor:'var(--am)', txt:'⏳ No galpão: ninguém bipou ainda' };
+}
+
 function mostrarResultadoBusca(pkg, scan, termo){
+  // o bipe do CICLO do pacote achado; o de outro dia aparece como "antes", nunca como se fosse o de agora
+  var doCiclo = pkg ? bipesDoCiclo(pkg) : [], antes = false;
+  if(pkg){ if(doCiclo.length) scan = doCiclo[doCiclo.length-1]; else antes = true; }
   var mktInfo = pkg ? (MKT[pkg.mkt]||{n:pkg.mkt,icon:'📦'}) : {n:'',icon:''};
   
   // Encontra lote se foi bipado
@@ -410,9 +460,8 @@ function mostrarResultadoBusca(pkg, scan, termo){
     html += '<div style="margin-top:8px;color:var(--tx)">'+esc(pkg.destinatario)+'</div>';
     
     // Status
-    var statusColor = pkg.status==='coletado' ? 'var(--gr)' : pkg.status==='problema' ? 'var(--rd)' : 'var(--am)';
-    var statusText = pkg.status==='coletado' ? '✅ Coletado' : pkg.status==='problema' ? '⚠️ Problema' : '⏳ Pendente';
-    html += '<div style="margin-top:10px;padding:8px 12px;background:'+statusColor+'22;color:'+statusColor+';border-radius:8px;font-weight:600;display:inline-block">'+esc(statusText)+'</div>';
+    var mot = motivoDoPacote(pkg);
+    html += '<div style="margin-top:10px;padding:8px 12px;background:var(--s2);border-left:3px solid '+mot.cor+';color:'+mot.cor+';border-radius:8px;font-weight:600;line-height:1.35">'+esc(mot.txt)+'</div>';
     
     // Detalhes
     html += '<div style="margin-top:12px;font-size:13px;color:var(--th)">';
@@ -426,17 +475,18 @@ function mostrarResultadoBusca(pkg, scan, termo){
   
   // Info do lote se foi bipado
   if(loteInfo){
-    html += '<div style="background:var(--gr)22;padding:12px;border-radius:10px;margin-bottom:12px">';
-    html += '<div style="font-weight:600;color:var(--gr)">✅ Bipado no lote</div>';
+    var ret = loteReteve(scan), corL = (ret===true||antes) ? 'var(--th)' : 'var(--gr)';
+    html += '<div style="background:var(--s1);padding:12px;border-radius:10px;margin-bottom:12px">';
+    html += '<div style="font-weight:600;color:'+corL+'">'+(ret===true ? '🚫 O lote fechou sem ele' : antes ? '🗂 Bipado antes, noutro lote' : '✅ Bipado no lote')+'</div>';
     html += '<div style="font-size:13px;color:var(--th);margin-top:6px">';
     html += '📅 '+esc(loteInfo.date)+' às '+esc(loteInfo.time)+'<br>';
     html += '📦 '+loteInfo.qtd+' pacotes no lote';
     html += '</div></div>';
   } else if(scan){
-    html += '<div style="background:var(--gr)22;padding:12px;border-radius:10px;margin-bottom:12px">';
-    html += '<div style="font-weight:600;color:var(--gr)">✅ Bipado</div>';
+    html += '<div style="background:var(--s1);padding:12px;border-radius:10px;margin-bottom:12px">';
+    html += '<div style="font-weight:600;color:'+(antes?'var(--th)':'var(--gr)')+'">'+(antes?'🗂 Bipado antes':'✅ Bipado')+'</div>';
     html += '<div style="font-size:13px;color:var(--th);margin-top:6px">';
-    html += '📅 '+scan.date+' às '+scan.time;
+    html += '📅 '+esc(scan.date)+' às '+esc(scan.time);
     html += '</div></div>';
   }
   
