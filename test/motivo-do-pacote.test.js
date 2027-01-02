@@ -35,6 +35,15 @@ assert.strictEqual(diz({ status: 'problema' }, {}), '🚫 Ficou no galpão, com 
 for (const q of ['700', 'E1']) assert.strictEqual(diz({}, { scans: [lote({ retidos: [q] }), bipe({ loteId: 'L1' })] }), '🚫 Ficou no galpão: o lote das 11:00 fechou sem ele');
 assert.ok(/^🚫 Ficou/.test(diz({}, { scans: [lote({ retidos: ['E2'] }), bipe({ loteId: 'L1' }), bipe({ etiqueta: 'E2', loteId: 'L1' })] })), 'um volume ficou: não saiu inteiro');
 assert.ok(/^📤 Está no lote das 12:00/.test(diz({}, { scans: [lote({ retidos: ['700'] }), lote({ id: 'L2', time: '12:00' }), bipe({ loteId: 'L1' }), bipe({ loteId: 'L2' })] })), 'o de antes reteve, o de depois entregou');
+/* (Codex #94) o mais novo é pela hora do registro, não pela posição: a lista do aparelho põe o novo na frente */
+const dois = [lote({ retidos: ['700'] }), lote({ id: 'L2', time: '12:00' }), bipe({ loteId: 'L2', ts: 20, time: '11:50' }), bipe({ loteId: 'L1', ts: 10 })];
+assert.ok(/^📤 Está no lote das 12:00/.test(diz({}, { scans: dois }))); assert.ok(/às 10:40 por bia/.test(diz({}, { scans: [bipe({ ts: 20, time: '10:40', user: 'bia' }), bipe({ ts: 10 })] })));
+assert.ok(/o lote das 11:00 fechou sem ele/.test(diz({}, { scans: [lote({ retidos: ['E1'] }), lote({ id: 'L2', time: '12:00' }), bipe({ etiqueta: 'E2', loteId: 'L2', ts: 20 }), bipe({ loteId: 'L1', ts: 10 })] })), 'a hora é a do lote que reteve');
+/* (Codex #94) voltou pra pendente depois do lote (o despacho invalidado): é coleta nova, não espera — com o liberarProtegidos de verdade */
+{ const t = ler('09-fotos-problemas-finalizar.js'), i = t.indexOf('function liberarProtegidos('); vm.runInContext(t.slice(i, t.indexOf('\n}\n', i) + 3), M);
+  por({ pacs: [pac({ status: 'coletado', colT: '11:00', colTs: 5, protegidoDespacho: 'L1' })], scans: noLote }); M.syncToServer = () => {}; assert.strictEqual(M.liberarProtegidos('L1', [500]), 1);
+  assert.strictEqual(M.motivoDoPacote(M.packages[0]).txt, '↩ Voltou pra pendente depois do lote das 11:00: confira onde o pacote está. Se está no galpão, bipe de novo');
+  assert.ok(/^📤 Está no lote/.test(diz({ colTs: 1 }, { scans: [lote(), bipe({ loteId: 'L1', ts: 9 })] })), 'voltou antes e foi bipado de novo: é o lote de agora chegando'); }
 /* o que não se sabe não vira entrega: o lote que não está aqui, e o antigo com problema que não diz de quem */
 for (const l of [[], [lote({ retidos: undefined, problemas: 1 })]]) assert.ok(/^❔ Não dá pra dizer se saiu/.test(diz({}, { scans: l.concat([bipe({ loteId: 'L1' })]) })));
 assert.ok(/^📤 Está no lote das 11:00/.test(diz({}, { scans: [lote({ retidos: undefined }), bipe({ loteId: 'L1' })] })), 'o antigo sem problema nenhum');
@@ -43,11 +52,14 @@ assert.strictEqual(diz({ date: ontem }, {}), '❔ Sem bipe no dia ' + dOntem + '
 assert.strictEqual(diz({}, { scans: [lote({ date: ontem }), bipe({ date: ontem, loteId: 'L1' })] }), '⏳ No galpão: ninguém bipou ainda');
 /* no carro com o lote aberto; retirado; cancelado; devolvido pra pendente pelo sistema; e o de outro número */
 assert.strictEqual(diz({}, { scans: [bipe()] }), '📷 Bipado às 10:05 por ana: o lote ainda não fechou');
-assert.strictEqual(diz({}, { tirados: ['S_E1_' + hoje + '_10:05|1'] }), '↩ No galpão: foi bipado e depois retirado');
+assert.strictEqual(diz({}, { tirados: ['S_E1_' + hoje + '_10:05|1'] }), '↩ Foi bipado e o bipe foi desfeito: confira onde o pacote está');
 assert.strictEqual(diz({}, { tirados: ['S_E1_' + ontem + '_10:05|1', 'S_E11_' + hoje + '_10:05|1'] }), '⏳ No galpão: ninguém bipou ainda');
 assert.strictEqual(diz({}, { scans: [bipe()], canc: { 500: true } }), '🚫 Cancelado no Bling: não entregar');
 assert.ok(/^✅/.test(diz(saiu, { canc: { 500: true } })), 'o cancelado que já saiu, saiu');
-assert.strictEqual(diz({ obs: 'tirado do lote em outro aparelho' }, {}), '↩ No galpão: tirado do lote em outro aparelho');
+assert.ok(/já está num lote fechado\. Confira/.test(diz({}, { scans: noLote, canc: { 500: true } }))); assert.ok(/não entregar/.test(diz({}, { scans: [lote({ retidos: ['700'] }), bipe({ loteId: 'L1' })], canc: { 500: true } })));
+assert.ok(/^📷 Bipado às 14:00/.test(diz({}, { scans: [bipe({ ts: 30, time: '14:00' }), lote({ retidos: ['700'] }), bipe({ loteId: 'L1', ts: 10 })] })), 'retido de manhã e bipado de novo agora: vale o de agora');
+assert.ok(/^📤 Está no lote/.test(diz({}, { scans: [bipe({ etiqueta: 'E2', ts: 5 }), lote(), bipe({ loteId: 'L1', ts: 10 })] })));
+assert.strictEqual(diz({ obs: 'tirado do lote em outro aparelho' }, {}), '↩ Voltou pra pendente: tirado do lote em outro aparelho');
 assert.strictEqual(diz({}, { scans: [bipe({ numero: '7001' })] }), '⏳ No galpão: ninguém bipou ainda');
 
 /* ═══ a busca: a frase no quadro, o retido nunca como "Bipado no lote", o bipe de antes dito como antes ═══ */
@@ -59,6 +71,7 @@ h = busca({}, { scans: [lote({ date: ontem }), bipe({ date: ontem, loteId: 'L1' 
 h = busca({}, { scans: [bipe({ date: ontem })] }); assert.ok(/🗂 Bipado antes</.test(h) && !/✅/.test(h));
 h = busca({}, { scans: [bipe({ date: ontem, time: '08:00' }), bipe({ time: '10:30' })] }); assert.ok(/✅ Bipado</.test(h) && /às 10:30/.test(h) && !/08:00/.test(h), 'o bipe do dia do pacote, não o primeiro que achar');
 h = busca({ status: 'problema', obs: '<img src=x onerror=alert(1)>' }, {}); assert.ok(!/<img src=x/.test(h), 'o que a pessoa escreveu não vira código');
+h = busca(saiu, { scans: dois }); assert.ok(/Entregue/.test(h) && /✅ Bipado no lote/.test(h) && /às 12:00/.test(h) && !/fechou sem ele/.test(h), 'o lote de agora, não o que reteve antes');
 /* ═══ o Dia: o motivo embaixo de quem ficou; o entregue normal e o que ninguém bipou não repetem o título da seção ═══ */
 const linha = (p, o) => { por(o); return M.diaPkgRow(pac(p)); };
 assert.ok(/Ficou no galpão: não coube/.test(linha({ status: 'problema', obs: 'não coube' }, {}))); assert.ok(/ainda não avisou/.test(linha(saiu, { scans: noLote, desp: d(0) })));

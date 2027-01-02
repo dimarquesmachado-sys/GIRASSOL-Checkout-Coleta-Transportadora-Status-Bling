@@ -396,7 +396,9 @@ function buscarNoBling(termo, input){
 // palavra do lote sobre quem ele reteve. O que não se sabe é dito como "não dá pra dizer" — nunca vira entregue.
 function bipesDoCiclo(p){
   var n=String(p&&p.numero!=null?p.numero:''); if(!n||!p.date) return [];
-  return scans.filter(function(s){ return s&&s.tipo!=='lote'&&s.date===p.date&&String(s.numero==null?'':s.numero)===n; });
+  // do mais velho pro mais novo, pela hora do registro (Codex #94): a lista do aparelho guarda o novo na frente, e a do servidor não promete ordem
+  return scans.filter(function(s){ return s&&s.tipo!=='lote'&&s.date===p.date&&String(s.numero==null?'':s.numero)===n; })
+    .sort(function(a,b){ return (Number(a.ts)||0)-(Number(b.ts)||0)||(String(a.time||'')<String(b.time||'')?-1:1); });
 }
 function loteDoBipe(s){ return (s&&s.loteId&&scans.find(function(l){ return l&&l.tipo==='lote'&&String(l.id)===String(s.loteId); }))||null; }
 // o lote reteve este bipe? true | false | null (o lote não está aqui, ou é antigo, teve problema e não diz de quem)
@@ -416,23 +418,28 @@ function motivoDoPacote(p){
     if((d&&!d.recebido)||semEnviar) return { cor:'var(--am)', txt:'📤 Saiu no carro'+hora+noDia+', mas este aparelho ainda não avisou o sistema. Deixe o app aberto, com internet' };
     return { cor:'var(--gr)', txt:'✅ Entregue ao motorista'+hora+noDia+(d?' · o Bling ainda vai confirmar':'') };
   }
-  if(pedidoCancelado(p)) return { cor:'var(--rd)', txt:'🚫 Cancelado no Bling: não entregar' };
+  if(pedidoCancelado(p)) return { cor:'var(--rd)', txt:'🚫 Cancelado no Bling: '+(p.status!=='problema'&&fech.some(function(s){ return loteReteve(s)!==true; })?'mas já está num lote fechado. Confira se ele saiu':'não entregar') };
   if(p.status==='problema') return { cor:'var(--rd)', txt:'🚫 Ficou no galpão'+(p.obs?': '+p.obs:', com problema') };
+  // (bipado de novo depois do lote que o reteve: vale o de agora)
+  var b=abertos[abertos.length-1], uf=fech[fech.length-1];
+  if(b&&(!uf||(Number(b.ts)||0)>=(Number(uf.ts)||0))) return { cor:'var(--am)', txt:'📷 Bipado'+(b.time?' às '+b.time:'')+noDia+(b.user?' por '+b.user:'')+': o lote ainda não fechou' };
   if(fech.length){
     // por volume (cada etiqueta do pedido): ficou UM, o pedido não saiu inteiro; o mesmo volume em dois lotes: entregou, entregou
-    var vols={}, retido=false, incerto=false, ult=loteDoBipe(fech[fech.length-1]);
-    fech.forEach(function(s){ var k='v'+s.etiqueta; (vols[k]=vols[k]||[]).push(loteReteve(s)); });
-    Object.keys(vols).forEach(function(k){ var v=vols[k]; if(v.every(function(r){ return r===true; })) retido=true; else if(v.indexOf(false)===-1) incerto=true; });
-    if(retido) return { cor:'var(--rd)', txt:'🚫 Ficou no galpão: o lote'+(ult&&ult.time?' das '+ult.time:'')+' fechou sem ele' };
+    var vols={}, retido=null, incerto=false, novo=fech[fech.length-1], das=function(s){ var l=loteDoBipe(s); return l&&l.time?' das '+l.time:''; };
+    fech.forEach(function(s){ var k='v'+s.etiqueta; (vols[k]=vols[k]||[]).push(s); });
+    Object.keys(vols).forEach(function(k){ var v=vols[k].map(loteReteve); if(v.every(function(r){ return r===true; })) retido=vols[k][v.length-1]; else if(v.indexOf(false)===-1) incerto=true; });
+    if(retido) return { cor:'var(--rd)', txt:'🚫 Ficou no galpão: o lote'+das(retido)+' fechou sem ele' };
     if(incerto) return { cor:'var(--am)', txt:'❔ Não dá pra dizer se saiu: o lote dele não chegou aqui. Procure o pacote no galpão' };
-    if(!abertos.length) return { cor:'var(--am)', txt:'📤 Está no lote'+(ult&&ult.time?' das '+ult.time:'')+', que ainda não terminou de chegar no sistema' };
+    // (Codex #94) voltou pra pendente DEPOIS de bipado neste lote (o servidor invalidou o despacho, o pedido voltou à lista): esperar não resolve, é coleta nova
+    if(Number(p.colTs)>0&&Number(novo.ts)>0&&Number(p.colTs)>=Number(novo.ts)) return { cor:'var(--am)', txt:'↩ Voltou pra pendente depois do lote'+das(novo)+(p.obs?' ('+p.obs+')':'')+': confira onde o pacote está. Se está no galpão, bipe de novo' };
+    return { cor:'var(--am)', txt:'📤 Está no lote'+das(novo)+', e o fechamento ainda não chegou inteiro aqui. Se não mudar em alguns minutos, confira o pacote' };
   }
-  if(abertos.length){ var b=abertos[abertos.length-1]; return { cor:'var(--am)', txt:'📷 Bipado'+(b.time?' às '+b.time:'')+noDia+(b.user?' por '+b.user:'')+': o lote ainda não fechou' }; }
   // (de outro dia, sem bipe aqui: pode ter saído e o registro não estar neste aparelho — não se conclui nada pela idade)
   if(p.date!==hoje) return { cor:'var(--am)', txt:'❔ Sem bipe no dia '+dia+' neste aparelho: não dá pra dizer que saiu' };
+  // (a coleta que expira ou se fecha também desfaz o bipe, sem ninguém tirar nada do carro: não se diz onde o pacote está — Codex #94)
   var ini='S_'+p.etiqueta+'_'+p.date+'_';
-  if((typeof removedScanIds!=='undefined'?removedScanIds:[]).some(function(id){ return String(id).indexOf(ini)===0; })) return { cor:'var(--am)', txt:'↩ No galpão: foi bipado e depois retirado' };
-  if(p.obs) return { cor:'var(--am)', txt:'↩ No galpão: '+p.obs };   // (o que o sistema anotou ao devolver o pacote pra pendente)
+  if((typeof removedScanIds!=='undefined'?removedScanIds:[]).some(function(id){ return String(id).indexOf(ini)===0; })) return { cor:'var(--am)', txt:'↩ Foi bipado e o bipe foi desfeito: confira onde o pacote está' };
+  if(p.obs) return { cor:'var(--am)', txt:'↩ Voltou pra pendente: '+p.obs };   // (o que o sistema anotou ao devolver o pacote pra pendente)
   return { cor:'var(--am)', txt:'⏳ No galpão: ninguém bipou ainda' };
 }
 
